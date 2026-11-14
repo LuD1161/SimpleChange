@@ -1,11 +1,11 @@
 {
-  "event_id": "c1b8a811-c422-4b4d-8db2-63e179cf7fb3",
+  "event_id": "2a66b6b7-48d2-4a1a-9975-2f12065d6cbb",
   "scenario": "baseline",
   "why": "SSO console sign-in; carries tlsDetails",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "sybil@example.com"
+    "value": "bob@example.com"
   },
   "confidence": "high",
   "clickops": false,

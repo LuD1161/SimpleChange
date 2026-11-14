@@ -1,11 +1,11 @@
 {
-  "event_id": "29ae375a-c3b1-4342-8b9e-26ed2bf9b7e3",
+  "event_id": "1343db50-a13a-4fda-921a-2a15daf33bc0",
   "scenario": "baseline",
   "why": "Read-only Describe call from an SSO ReadOnlyAccess CLI session",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "sybil@example.com"
+    "value": "olivia@example.com"
   },
   "confidence": "high",
   "clickops": false,

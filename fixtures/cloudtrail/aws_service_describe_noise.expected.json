@@ -1,11 +1,11 @@
 {
-  "event_id": "b27d2839-8eaf-4d92-af1b-d73fb0ef93ce",
+  "event_id": "af5e6b46-d089-483e-8994-ddf0c878b8e7",
   "scenario": "baseline",
   "why": "Read-only DescribeInstances by an AWS service principal: noise, not a change",
   "write": false,
   "actor": {
     "kind": "aws_service",
-    "value": "cloudformation.amazonaws.com"
+    "value": "config.amazonaws.com"
   },
   "confidence": "high",
   "clickops": false,

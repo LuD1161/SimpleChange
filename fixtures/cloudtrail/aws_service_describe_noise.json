@@ -1,25 +1,25 @@
 {
-  "awsRegion": "us-east-1",
+  "awsRegion": "us-west-2",
   "eventCategory": "Management",
-  "eventID": "b27d2839-8eaf-4d92-af1b-d73fb0ef93ce",
+  "eventID": "af5e6b46-d089-483e-8994-ddf0c878b8e7",
   "eventName": "DescribeInstances",
   "eventSource": "ec2.amazonaws.com",
-  "eventTime": "2026-10-25T13:11:11Z",
+  "eventTime": "2026-10-25T15:26:28Z",
   "eventType": "AwsApiCall",
   "eventVersion": "1.10",
   "managementEvent": true,
   "readOnly": true,
   "recipientAccountId": "111111111111",
-  "requestID": "75a330b3-b7b8-419a-8e3d-a4273706b6bf",
+  "requestID": "c50cd3a7-0e24-4546-a2bd-5b12144c24cc",
   "requestParameters": {
     "filterSet": {},
     "instancesSet": {}
   },
   "responseElements": null,
-  "sourceIPAddress": "cloudformation.amazonaws.com",
-  "userAgent": "cloudformation.amazonaws.com",
+  "sourceIPAddress": "config.amazonaws.com",
+  "userAgent": "config.amazonaws.com",
   "userIdentity": {
-    "invokedBy": "cloudformation.amazonaws.com",
+    "invokedBy": "config.amazonaws.com",
     "type": "AWSService"
   }
 }
