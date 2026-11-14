@@ -1,0 +1,15 @@
+{
+  "event_id": "2a64548c-8fbb-4332-97c4-30bad49eb3f2",
+  "scenario": "baseline",
+  "why": "Read-only call signed by an IAM user access key",
+  "write": false,
+  "actor": {
+    "kind": "person",
+    "value": "bob@example.com"
+  },
+  "confidence": "low",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

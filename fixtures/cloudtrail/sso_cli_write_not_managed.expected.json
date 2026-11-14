@@ -1,0 +1,15 @@
+{
+  "event_id": "eb1d8b58-4305-4c5a-a3ab-93883a6e9cf5",
+  "scenario": "baseline",
+  "why": "Write from an SSO CLI session (aws-cli user agent, no console flag) on a resource Terraform does not manage",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "heidi@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "detections": []
+}

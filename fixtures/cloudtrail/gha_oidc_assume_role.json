@@ -1,0 +1,52 @@
+{
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "691bee66-3337-4b65-a361-3cac30b20e29",
+  "eventName": "AssumeRoleWithWebIdentity",
+  "eventSource": "sts.amazonaws.com",
+  "eventTime": "2026-10-26T02:39:14Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": true,
+  "recipientAccountId": "111111111111",
+  "requestID": "129d03b0-aba0-420a-9e1c-5c703969de98",
+  "requestParameters": {
+    "durationSeconds": 3600,
+    "roleArn": "arn:aws:iam::111111111111:role/github-actions-terraform",
+    "roleSessionName": "GitHubActions"
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:iam::111111111111:role/github-actions-terraform",
+      "accountId": "111111111111",
+      "type": "AWS::IAM::Role"
+    }
+  ],
+  "responseElements": {
+    "assumedRoleUser": {
+      "arn": "arn:aws:sts::111111111111:assumed-role/github-actions-terraform/GitHubActions",
+      "assumedRoleId": "AROAEXAMPLEWOC3JOJCPQ:GitHubActions"
+    },
+    "audience": "sts.amazonaws.com",
+    "credentials": {
+      "accessKeyId": "ASIAEXAMPLE4W454D6KI",
+      "expiration": "2026-10-26T03:39:14Z"
+    },
+    "provider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+    "subjectFromWebIdentityToken": "repo:example-org/infra:ref:refs/heads/main"
+  },
+  "sourceIPAddress": "198.51.100.224",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "sts.us-east-1.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-sdk-js/3.665.0",
+  "userIdentity": {
+    "identityProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+    "principalId": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com:sts.amazonaws.com:repo:example-org/infra:ref:refs/heads/main",
+    "type": "WebIdentityUser",
+    "userName": "repo:example-org/infra:ref:refs/heads/main"
+  }
+}

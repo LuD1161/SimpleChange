@@ -1,0 +1,17 @@
+{
+  "event_id": "558f3a6d-9c8e-4ee6-83cf-632ea7829373",
+  "scenario": "s3_bucket_made_public",
+  "why": "Bucket policy with Principal \"*\" granting s3:GetObject",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "trent@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "detections": [
+    "s3_bucket_public"
+  ]
+}

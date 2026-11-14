@@ -1,0 +1,17 @@
+{
+  "event_id": "cfe73ce2-c04d-4583-91df-9a93f9cdcc63",
+  "scenario": "root_account_used",
+  "why": "Root console sign-in",
+  "write": false,
+  "actor": {
+    "kind": "root",
+    "value": "222222222222"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": [
+    "root_activity"
+  ]
+}

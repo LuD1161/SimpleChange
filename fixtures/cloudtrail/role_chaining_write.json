@@ -1,0 +1,56 @@
+{
+  "awsRegion": "us-west-2",
+  "eventCategory": "Management",
+  "eventID": "3f2b78ab-8ea2-48a1-a4f5-b8cdb4097902",
+  "eventName": "UpdateFunctionCode20150331v2",
+  "eventSource": "lambda.amazonaws.com",
+  "eventTime": "2026-10-26T03:45:01Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "4b2fe1ff-0b14-4685-bf18-411e05eb1033",
+  "requestParameters": {
+    "functionName": "thumbnailer",
+    "publish": true
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:lambda:us-west-2:111111111111:function:thumbnailer",
+      "accountId": "111111111111",
+      "type": "AWS::Lambda::Function"
+    }
+  ],
+  "responseElements": {
+    "functionArn": "arn:aws:lambda:us-west-2:111111111111:function:thumbnailer",
+    "functionName": "thumbnailer"
+  },
+  "sourceIPAddress": "203.0.113.157",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "lambda.us-west-2.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-cli/2.17.50 md/awscrt#0.21.2 ua/2.0 os/macos#24.1.0 md/arch#arm64 lang/python#3.12.6 md/pyimpl#CPython",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLEADM2VUOVV",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/ops-deploy-role/chained-deploy",
+    "principalId": "AROAEXAMPLE2KQXIFCZIP:chained-deploy",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-10-26T03:44:26Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/ops-deploy-role",
+        "principalId": "AROAEXAMPLE2KQXIFCZIP",
+        "type": "Role",
+        "userName": "ops-deploy-role"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}

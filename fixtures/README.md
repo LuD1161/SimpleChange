@@ -1,0 +1,72 @@
+# Fixtures
+
+Synthetic test data for SimpleChange's normalizer and attribution tests. Everything here is generated, none of it is real: accounts are `111111111111` and `222222222222`, emails end in `@example.com`, IPs are in the RFC 5737 documentation ranges, and access keys contain `EXAMPLE`.
+
+## CloudTrail (`cloudtrail/`)
+
+23 CloudTrail records (eventVersion 1.10), each with an expected-attribution sidecar:
+
+- `<name>.json` is one raw CloudTrail record, exactly as the generator wrote it.
+- `<name>.expected.json` is what a perfect attribution engine would conclude for that record. It is mapped from the generator's ground-truth label, not written by hand.
+
+### Sidecar fields
+
+| Field | Meaning |
+|---|---|
+| `event_id` | `eventID` of the record next to it |
+| `scenario` | The generator scenario the event comes from (`baseline` is routine traffic) |
+| `why` | One line on what the record shows |
+| `write` | The change is state-changing |
+| `actor` | `kind` (`person`, `repo`, `aws_service`, `platform`, `root`, `none`) and `value` (an email, `repo@ref`, a service or role name; `null` for `none`) |
+| `confidence` | `high`, `medium`, `low` or `none`: how sure a perfect system could be |
+| `clickops` | A console session made a write to a resource Terraform manages |
+| `planned_in_code` | A write to a Terraform-managed resource by a CI role. `null` for reads |
+| `actor_is_platform` | The actor is the platform's own remediation role |
+| `via` | Role hops walked to reach the person (role chaining only) |
+| `session_name` | Session name that looks like a username but is not evidence of one |
+| `detections` | Detection ids the event should trigger in SimpleDetect, for reference |
+
+`clickops` and `planned_in_code` depend on Terraform state, which a single record does not contain. The generator labels them against its own fictional company's state, so a test that feeds a record alone cannot reproduce them; supply the matching managed-resource set.
+
+### Scenarios
+
+| Fixture | What the record shows | Expected attribution | Why |
+|---|---|---|---|
+| `sso_console_login` | SSO console sign-in as an `AWSReservedSSO_*` role session, with `tlsDetails` | person `sybil@example.com`, high | Session name is the SSO user; `AWSReservedSSO_` roles are issued only to a signed-in person |
+| `sso_cli_describe` | `DescribeVpcs` from an SSO ReadOnlyAccess session (aws-cli user agent, no console flag) | person `sybil@example.com`, high; read | Same rule; a read, so `planned_in_code` is null |
+| `sso_cli_write_not_managed` | `PutBucketVersioning` from an SSO PowerUserAccess CLI session | person `heidi@example.com`, high; clickops false, planned false | Person is known; no console flag and the bucket is not Terraform-managed, so neither flag applies |
+| `clickops_console_signin` | SSO console sign-in that precedes the ClickOps change | person `niaj@example.com`, high | SSO session name |
+| `clickops_console_write` | `AuthorizeSecurityGroupIngress` with top-level `sessionCredentialFromConsole: "true"` on a Terraform-managed security group | person `niaj@example.com`, high; **clickops true**, planned false | Console session writing to a managed resource (design-v1 section 5). Also triggers `unplanned_change_managed_resource` and `security_group_open_world` |
+| `gha_oidc_assume_role` | `AssumeRoleWithWebIdentity` by the GitHub OIDC provider; `subjectFromWebIdentityToken` is `repo:example-org/infra:ref:refs/heads/main` | repo `example-org/infra@refs/heads/main`, high | The OIDC subject names repo and ref (design-v1 attribution chain, step 1) |
+| `gha_oidc_followup_put_role_policy` | `PutRolePolicy` by the role session the record above created (same access key id) | repo `example-org/infra@refs/heads/main`, high; **planned_in_code true** | Resolved by walking back to the `AssumeRoleWithWebIdentity` that issued the session key; CI role writing to a managed role. The record alone only shows the CI role |
+| `gha_oidc_followup_update_function_configuration` | `UpdateFunctionConfiguration` from the same CI session | repo `example-org/infra@refs/heads/main`, high; planned_in_code true | As above |
+| `terraform_ci_role_write` | `PutParameter` by `github-actions-terraform` (Terraform user agent), outside an incident | repo `example-org/infra@refs/heads/main`, high; planned_in_code true | Same CI role. Its session's `AssumeRoleWithWebIdentity` is not in this set, so a consumer that has only this record knows just the CI role and should say so with lower confidence (design-v1 fallback) |
+| `iam_user_key_describe` | Read by IAM user `deploy-legacy` with a long-lived `AKIA...` key | person `bob@example.com`, low; read | The key is mapped to a person through the user's owner tag, which is not in the record; design-v1 section 5 rates an IAM-user key mapped to a person as low |
+| `iam_user_key_create_user` | `CreateUser` by a long-lived IAM user key | person `bob@example.com`, low; planned false | Same mapping. Triggers nothing by itself here; the full sequence is the `iam_privilege_escalation` scenario |
+| `iam_user_key_create_access_key` | `CreateAccessKey` by the same kind of key | person `bob@example.com`, low; planned false | Same mapping |
+| `iam_user_key_put_parameter_unattributed` | `PutParameter` by untagged IAM user `svc-reporting` | none, confidence none | Nobody to attribute to: shown as unattributed, never guessed |
+| `root_console_login` | Root `ConsoleLogin` in account `222222222222` | root `222222222222`, high; triggers `root_activity` | `userIdentity.type` is `Root` |
+| `root_create_access_key` | Root creates an access key from the console | root `222222222222`, high; triggers `root_activity` | `userIdentity.type` is `Root`; console flag is set but no managed-resource write, so clickops false |
+| `sso_stop_logging` | `StopLogging` on the organisation trail by an SSO administrator | person `heidi@example.com`, high; triggers `logging_disabled` | SSO session name |
+| `s3_put_bucket_policy_public` | `PutBucketPolicy` with `Principal: "*"` and `s3:GetObject` | person `trent@example.com`, high; triggers `s3_bucket_public` | SSO session name |
+| `s3_delete_public_access_block` | `DeleteBucketPublicAccessBlock` by an SSO administrator | person `trent@example.com`, high | SSO session name |
+| `aws_service_describe_noise` | Read-only `DescribeInstances` by an `AWSService` principal | aws_service `cloudformation.amazonaws.com`, high; read | `userIdentity.type` is `AWSService`; a read, not a change |
+| `asg_run_instances` | EC2 `RunInstances` by Auto Scaling through `AWSServiceRoleForAutoScaling` (`invokedBy`, service DNS `sourceIPAddress`, no `tlsDetails`) | aws_service `autoscaling.amazonaws.com`, high; planned false | A service-linked role launching capacity: not a person and not CI. The identity type is `AssumedRole`, so a rule keyed only on `AWSService` misses it |
+| `platform_remediation` | `PutBucketPublicAccessBlock` by the platform's `simplified-remediation` role | platform `simplified-remediation`, high; **actor_is_platform true** | Our own remediation; must never raise an alert |
+| `role_chaining_write` | `UpdateFunctionCode` by `ops-deploy-role`, assumed from `ops-entry-role`, assumed from an SSO session | person `bob@example.com`, **medium**; via `ops-entry-role`, `ops-deploy-role` | `sessionIssuer` shows only the last role; the person is found by walking the chain, which lowers confidence to medium |
+| `username_session_write` | `UpdateFunctionCode` by an `AssumedRole` whose session name is `heidi` but with no mapping | none, confidence none; `session_name` `heidi` | A session name that looks like a username is not evidence of one; do not guess |
+
+## Reproducing the set
+
+The records are produced by the SimpleEvents generator, never edited. `cmd/export-fixtures` in SimpleEvents picks 23 events from a run with pinned inputs (seed 1, 3000 AWS events over 7 days ending `2026-11-01T00:00:00Z`, 3 incidents per scenario) and writes both files for each. Generator pin: SimpleEvents commit `e8944bb4d89e232515db56f7d3c1db102069ff70` (main, after LuD1161/SimpleEvents#49 merged).
+
+```bash
+git clone git@github.com:LuD1161/SimpleEvents.git && cd SimpleEvents
+git checkout e8944bb4d89e232515db56f7d3c1db102069ff70
+go run ./cmd/export-fixtures -out /path/to/SimpleChange/fixtures/cloudtrail     # regenerate
+go run ./cmd/export-fixtures -check /path/to/SimpleChange/fixtures/cloudtrail   # validate and diff against the generator
+```
+
+`-check` fails if any file differs from what the pinned generator writes, so a hand edit is caught, and it applies the same rules the SimpleEvents test enforces: each record parses, `eventVersion` is 1.08 or later, accounts are `111111111111` or `222222222222`, emails are `@example.com`, IPs are RFC 5737 (a service principal may use an `amazonaws.com` DNS name), and every record has a sidecar.
+
+SimpleChange has no Go module yet, so the generator lives in SimpleEvents and this repo holds only the generated JSON. That keeps the modules decoupled: nothing here imports SimpleEvents.

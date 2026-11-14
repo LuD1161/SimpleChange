@@ -1,0 +1,15 @@
+{
+  "event_id": "934deb52-f941-476e-9160-81616fe0cc05",
+  "scenario": "iam_privilege_escalation",
+  "why": "A long-lived IAM user key creates a new IAM user",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "bob@example.com"
+  },
+  "confidence": "low",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "detections": []
+}

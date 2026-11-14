@@ -1,0 +1,15 @@
+{
+  "event_id": "04d23fc5-8d7c-4f0e-8066-8b1e3572fdfc",
+  "scenario": "platform_remediation",
+  "why": "The platform's own remediation role blocks public access: attribute to the platform, never alert",
+  "write": true,
+  "actor": {
+    "kind": "platform",
+    "value": "simplified-remediation"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": true,
+  "detections": []
+}

@@ -1,0 +1,15 @@
+{
+  "event_id": "dc898fbd-206d-4a5e-a086-71dba80c3b77",
+  "scenario": "ci_terraform_apply",
+  "why": "Follow-up write made with the OIDC-assumed CI role, on a Terraform-managed role",
+  "write": true,
+  "actor": {
+    "kind": "repo",
+    "value": "example-org/infra@refs/heads/main"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": true,
+  "actor_is_platform": false,
+  "detections": []
+}

@@ -1,0 +1,15 @@
+{
+  "event_id": "29ae375a-c3b1-4342-8b9e-26ed2bf9b7e3",
+  "scenario": "baseline",
+  "why": "Read-only Describe call from an SSO ReadOnlyAccess CLI session",
+  "write": false,
+  "actor": {
+    "kind": "person",
+    "value": "sybil@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

@@ -1,0 +1,15 @@
+{
+  "event_id": "691bee66-3337-4b65-a361-3cac30b20e29",
+  "scenario": "ci_terraform_apply",
+  "why": "GitHub Actions assumes the CI role over OIDC; the subject names the repo and ref",
+  "write": false,
+  "actor": {
+    "kind": "repo",
+    "value": "example-org/infra@refs/heads/main"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

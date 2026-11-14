@@ -1,0 +1,59 @@
+{
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "bc2ed71e-4aa0-4480-a04f-8fdefb6db0d3",
+  "eventName": "UpdateFunctionConfiguration20150331v2",
+  "eventSource": "lambda.amazonaws.com",
+  "eventTime": "2026-10-26T02:39:40Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "0cac9288-fefe-4e03-b465-90c5ea7260f5",
+  "requestParameters": {
+    "functionName": "orders-api",
+    "memorySize": 1024
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:lambda:us-east-1:111111111111:function:orders-api",
+      "accountId": "111111111111",
+      "type": "AWS::Lambda::Function"
+    }
+  ],
+  "responseElements": {
+    "functionArn": "arn:aws:lambda:us-east-1:111111111111:function:orders-api"
+  },
+  "sourceIPAddress": "198.51.100.224",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "lambda.us-east-1.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "APN/1.0 HashiCorp/1.0 Terraform/1.9.8 (+https://www.terraform.io) terraform-provider-aws/5.72.1",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLE4W454D6KI",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/github-actions-terraform/GitHubActions",
+    "principalId": "AROAEXAMPLEWOC3JOJCPQ:GitHubActions",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-10-26T02:39:14Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/github-actions-terraform",
+        "principalId": "AROAEXAMPLEWOC3JOJCPQ",
+        "type": "Role",
+        "userName": "github-actions-terraform"
+      },
+      "webIdFederationData": {
+        "attributes": {},
+        "federatedProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}

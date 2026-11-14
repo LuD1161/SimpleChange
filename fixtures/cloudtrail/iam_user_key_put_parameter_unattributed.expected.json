@@ -1,0 +1,15 @@
+{
+  "event_id": "1c6860d4-3a2d-410d-abc6-ebda76601553",
+  "scenario": "unattributed_change",
+  "why": "An untagged service IAM user changes an SSM parameter: there is nobody to attribute it to",
+  "write": true,
+  "actor": {
+    "kind": "none",
+    "value": null
+  },
+  "confidence": "none",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "detections": []
+}

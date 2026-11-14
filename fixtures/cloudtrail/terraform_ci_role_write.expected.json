@@ -1,0 +1,15 @@
+{
+  "event_id": "b1a0a04d-7d32-4048-a682-8d8af9623e64",
+  "scenario": "baseline",
+  "why": "Terraform apply through the CI role on a managed resource, outside an incident",
+  "write": true,
+  "actor": {
+    "kind": "repo",
+    "value": "example-org/infra@refs/heads/main"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": true,
+  "actor_is_platform": false,
+  "detections": []
+}

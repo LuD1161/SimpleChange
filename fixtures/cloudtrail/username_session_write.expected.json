@@ -1,0 +1,16 @@
+{
+  "event_id": "d10695dc-6295-428f-b6e1-39114248117c",
+  "scenario": "username_session",
+  "why": "AssumedRole session named like a username with no mapping to a person: do not guess",
+  "write": true,
+  "actor": {
+    "kind": "none",
+    "value": null
+  },
+  "confidence": "none",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "session_name": "heidi",
+  "detections": []
+}

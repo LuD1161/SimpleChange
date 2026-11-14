@@ -1,0 +1,45 @@
+{
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "1c6860d4-3a2d-410d-abc6-ebda76601553",
+  "eventName": "PutParameter",
+  "eventSource": "ssm.amazonaws.com",
+  "eventTime": "2026-10-25T14:48:57Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "50cd871a-bcf1-473a-b33d-d8cf567d4248",
+  "requestParameters": {
+    "name": "/app/feature-flags",
+    "overwrite": true,
+    "type": "SecureString"
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:ssm:us-east-1:111111111111:parameter/app/feature-flags",
+      "accountId": "111111111111",
+      "type": "AWS::SSM::Parameter"
+    }
+  ],
+  "responseElements": {
+    "tier": "Standard",
+    "version": 36
+  },
+  "sourceIPAddress": "192.0.2.187",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "ssm.us-east-1.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/s3#1.66.0",
+  "userIdentity": {
+    "accessKeyId": "AKIAEXAMPLEM6SXLZHSY",
+    "accountId": "111111111111",
+    "arn": "arn:aws:iam::111111111111:user/svc-reporting",
+    "principalId": "AIDAEXAMPLEYD72DOUTPW",
+    "type": "IAMUser",
+    "userName": "svc-reporting"
+  }
+}

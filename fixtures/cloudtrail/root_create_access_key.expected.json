@@ -1,0 +1,17 @@
+{
+  "event_id": "78a3c268-b5e2-4afe-a840-caac302e074c",
+  "scenario": "root_account_used",
+  "why": "Root creates an access key",
+  "write": true,
+  "actor": {
+    "kind": "root",
+    "value": "222222222222"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "detections": [
+    "root_activity"
+  ]
+}

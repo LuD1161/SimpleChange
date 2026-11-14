@@ -1,0 +1,19 @@
+{
+  "event_id": "3f2b78ab-8ea2-48a1-a4f5-b8cdb4097902",
+  "scenario": "role_chaining",
+  "why": "Write by the second role in a chain; sessionIssuer shows only that role, the person is found by walking the earlier AssumeRole calls",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "bob@example.com"
+  },
+  "confidence": "medium",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "via": [
+    "role/ops-entry-role",
+    "role/ops-deploy-role"
+  ],
+  "detections": []
+}

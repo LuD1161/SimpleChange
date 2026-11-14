@@ -1,0 +1,61 @@
+{
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "b1a0a04d-7d32-4048-a682-8d8af9623e64",
+  "eventName": "PutParameter",
+  "eventSource": "ssm.amazonaws.com",
+  "eventTime": "2026-10-25T13:31:21Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "28b9a4d9-eb57-494b-aa5e-18d82dbd202b",
+  "requestParameters": {
+    "name": "/app/feature-flags",
+    "overwrite": true,
+    "type": "SecureString"
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:ssm:us-east-1:111111111111:parameter/app/feature-flags",
+      "accountId": "111111111111",
+      "type": "AWS::SSM::Parameter"
+    }
+  ],
+  "responseElements": {
+    "tier": "Standard",
+    "version": 74
+  },
+  "sourceIPAddress": "198.51.100.170",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "ssm.us-east-1.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "APN/1.0 HashiCorp/1.0 Terraform/1.9.8 (+https://www.terraform.io) terraform-provider-aws/5.72.1",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLEXLQCVRQF3",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/github-actions-terraform/GitHubActions",
+    "principalId": "AROAEXAMPLEFPNGBSWU5Q:GitHubActions",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-10-25T13:21:15Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/github-actions-terraform",
+        "principalId": "AROAEXAMPLEFPNGBSWU5Q",
+        "type": "Role",
+        "userName": "github-actions-terraform"
+      },
+      "webIdFederationData": {
+        "attributes": {},
+        "federatedProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "04d23fc5-8d7c-4f0e-8066-8b1e3572fdfc",
+  "eventName": "PutBucketPublicAccessBlock",
+  "eventSource": "s3.amazonaws.com",
+  "eventTime": "2026-10-27T06:22:12Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "4b3402ba-e398-4c61-97f4-e0643189466c",
+  "requestParameters": {
+    "PublicAccessBlockConfiguration": {
+      "BlockPublicAcls": true,
+      "BlockPublicPolicy": true,
+      "IgnorePublicAcls": true,
+      "RestrictPublicBuckets": true
+    },
+    "bucketName": "example-prod-scratch"
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:s3:::example-prod-scratch",
+      "accountId": "111111111111",
+      "type": "AWS::S3::Bucket"
+    }
+  ],
+  "responseElements": null,
+  "sourceIPAddress": "198.51.100.131",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "s3.us-east-1.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/s3#1.66.0",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLEH23HLTBHJ",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/simplified-remediation/simplified-respond",
+    "principalId": "AROAEXAMPLEOMJR3NIDQ2:simplified-respond",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-10-27T03:19:43Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/simplified-remediation",
+        "principalId": "AROAEXAMPLEOMJR3NIDQ2",
+        "type": "Role",
+        "userName": "simplified-remediation"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}

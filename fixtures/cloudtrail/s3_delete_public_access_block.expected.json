@@ -1,0 +1,15 @@
+{
+  "event_id": "ac7e0804-202c-4b79-a726-e79d99bd5bb8",
+  "scenario": "s3_bucket_made_public",
+  "why": "Public access block removed from a bucket by an SSO administrator on the CLI",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "trent@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": false,
+  "actor_is_platform": false,
+  "detections": []
+}

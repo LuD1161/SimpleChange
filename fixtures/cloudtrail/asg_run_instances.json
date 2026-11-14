@@ -1,0 +1,63 @@
+{
+  "awsRegion": "eu-west-1",
+  "eventCategory": "Management",
+  "eventID": "22b6f243-6df9-4ec6-a913-d0146e162103",
+  "eventName": "RunInstances",
+  "eventSource": "ec2.amazonaws.com",
+  "eventTime": "2026-10-25T18:14:06Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "0fdfc591-b312-43f0-95f1-956465b70a85",
+  "requestParameters": {
+    "instanceType": "c7g.xlarge",
+    "instancesSet": {
+      "items": [
+        {
+          "imageId": "ami-3a9b4dc53f8788c97",
+          "maxCount": 1,
+          "minCount": 1
+        }
+      ]
+    },
+    "subnetId": "subnet-5e59153fce898c6c1"
+  },
+  "responseElements": {
+    "instancesSet": {
+      "items": [
+        {
+          "imageId": "ami-3a9b4dc53f8788c97",
+          "instanceId": "i-65b0f1cb1aa4b5f08",
+          "instanceType": "c7g.xlarge"
+        }
+      ]
+    },
+    "ownerId": "111111111111",
+    "reservationId": "r-7e5efa43acb7df15a"
+  },
+  "sourceIPAddress": "autoscaling.amazonaws.com",
+  "userAgent": "autoscaling.amazonaws.com",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLEYQJM33BZJ",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/AWSServiceRoleForAutoScaling/AutoScaling",
+    "invokedBy": "autoscaling.amazonaws.com",
+    "principalId": "AROAEXAMPLEHADU7X3HXX:AutoScaling",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-10-25T17:15:37Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling",
+        "principalId": "AROAEXAMPLEHADU7X3HXX",
+        "type": "Role",
+        "userName": "AWSServiceRoleForAutoScaling"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "558f3a6d-9c8e-4ee6-83cf-632ea7829373",
+  "eventName": "PutBucketPolicy",
+  "eventSource": "s3.amazonaws.com",
+  "eventTime": "2026-10-25T03:36:14Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.10",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "7d67224f-700b-4a66-a085-24744ce56332",
+  "requestParameters": {
+    "Host": "example-prod-scratch.s3.amazonaws.com",
+    "bucketName": "example-prod-scratch",
+    "bucketPolicy": {
+      "Statement": [
+        {
+          "Action": "s3:GetObject",
+          "Effect": "Allow",
+          "Principal": "*",
+          "Resource": "arn:aws:s3:::example-prod-scratch/*"
+        }
+      ],
+      "Version": "2012-10-17"
+    },
+    "policy": ""
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:s3:::example-prod-scratch",
+      "accountId": "111111111111",
+      "type": "AWS::S3::Bucket"
+    }
+  ],
+  "responseElements": null,
+  "sourceIPAddress": "203.0.113.130",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "s3.us-east-1.amazonaws.com",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-cli/2.17.50 md/awscrt#0.21.2 ua/2.0 os/macos#24.1.0 md/arch#arm64 lang/python#3.12.6 md/pyimpl#CPython",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLES7VOXCCG3",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/trent@example.com",
+    "principalId": "AROAEXAMPLERFKRMHRFTH:trent@example.com",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-10-25T01:45:40Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b",
+        "principalId": "AROAEXAMPLERFKRMHRFTH",
+        "type": "Role",
+        "userName": "AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}
