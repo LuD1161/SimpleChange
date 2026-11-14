@@ -6,7 +6,7 @@
 
 **The wedge.** Connect an AWS account and see unexplained changes within 30 minutes.
 
-![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![milestone](https://img.shields.io/badge/milestone-M1-6366f1?style=for-the-badge) ![events](https://img.shields.io/badge/events-OCSF-0891b2?style=for-the-badge) ![part of](https://img.shields.io/badge/part%20of-Simplified%20Security-111827?style=for-the-badge)
+![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![milestone](https://img.shields.io/badge/milestone-M1-6366f1?style=for-the-badge) ![events](https://img.shields.io/badge/events-OCSF-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge) ![part of](https://img.shields.io/badge/part%20of-Simplified%20Security-111827?style=for-the-badge)
 
 [What it does](#what-it-does) · [Where it fits](#where-it-fits) · [Architecture](#architecture) · [Contract](#contract) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
