@@ -9,12 +9,8 @@
 - Value on day one, without streaming: the backfill shows results progressively, newest first, within minutes of connecting an account.
 - Attribution always carries an explicit confidence level. "Unattributed" is a first-class result — never hidden, dropped, or guessed into a lower-confidence label.
 - M1 gate: the SSO-session and GitHub-OIDC attribution rules must be validated against a real CloudTrail trail (board task T035) before anything ships.
-- Console activity is detected via `additionalEventData.sessionCredentialFromConsole`, not top-level fields; user-agent checks are secondary.
+- Console activity is detected via the **top-level** `sessionCredentialFromConsole` field (CloudTrail eventVersion ≥ 1.08; present only when `true` — absence means false), with console user-agents as a secondary signal only.
 - The read-only ingest role takes `cloudtrail:LookupEvents` (throttled at 2 req/s per account per region; global-service events always live in us-east-1) — the module never asks for write permissions.
-
-> This repo is private today and is intended to become a public open-source repository: **write everything as if it goes public tomorrow.**
-
-Work is tracked on the **central board** in [SimpleSecurity](#) (`board/`, GitHub issues). This repo keeps **no todo list of its own**. The design (`docs/design-v1.md`) and the brief (`simplified-security-handover-plan.md`) also live on the hub.
 
 ## House rules
 
