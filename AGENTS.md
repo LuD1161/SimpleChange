@@ -12,6 +12,18 @@
 - Console activity is detected via the **top-level** `sessionCredentialFromConsole` field (CloudTrail eventVersion ≥ 1.08; present only when `true` — absence means false), with console user-agents as a secondary signal only.
 - The read-only ingest role takes `cloudtrail:LookupEvents` (throttled at 2 req/s per account per region; global-service events always live in us-east-1) — the module never asks for write permissions.
 
+## Evidence and telemetry
+
+We are big on telemetry. These rules apply to every change, PR, ADR and README in this repo.
+
+1. **Claims are data-driven.** "Faster", "more accurate", "fewer false positives", "fixed", "improved": every such claim links to measurements. That means before-and-after numbers from the same harness, the exact command that produced them, and where the raw output lives. No numbers, no claim.
+2. **Capture from day one.** Telemetry that was never captured cannot be recreated later. New components ship their counters, timings and outcome records in the **first** PR, not as a follow-up. If you can't measure it yet, say so explicitly in the PR.
+3. **Transparent and local.** Telemetry is written where the run happens, as plain, documented files (JSONL, CSV) or stdout/stderr. Nothing is sent anywhere by default. Any export is an explicit, documented opt-in. Anyone can read exactly what was recorded.
+4. **Never taint the measurement.** Telemetry must not change the process it measures. If a high-speed generator slows down because of its own telemetry, the numbers are wrong.
+   - Keep it off the hot path: cheap in-memory counters and aggregates, sampling where needed, written once at the end or from a background thread. Never synchronous I/O per event.
+   - Prove it: benchmark with telemetry on versus off. Overhead above the measurement noise is a bug.
+5. **Reproducible numbers.** Every measurement records its inputs: version or commit, seed, arguments, data set, and machine. A number that can't be regenerated isn't evidence.
+
 ## House rules
 
 1. Assume every file, commit, issue, and fixture becomes public. Never include credentials, tokens, real account IDs or ARNs, real customer/employee names, emails, usernames, hostnames, endpoints, or IPs.
