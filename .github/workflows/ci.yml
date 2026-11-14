@@ -1,0 +1,11 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ci:
+    # The shared workflow skips its Go job until go.mod exists.
+    uses: LuD1161/SimpleSecurity/.github/workflows/go-module-ci.yml@main
