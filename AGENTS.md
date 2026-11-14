@@ -12,6 +12,18 @@
 - Console activity is detected via the **top-level** `sessionCredentialFromConsole` field (CloudTrail eventVersion ≥ 1.08; present only when `true` — absence means false), with console user-agents as a secondary signal only.
 - The read-only ingest role takes `cloudtrail:LookupEvents` (throttled at 2 req/s per account per region; global-service events always live in us-east-1) — the module never asks for write permissions.
 
+## Language and Go conventions
+
+Decided in [ADR-0001](#): every module is written in **Go**. the separate UI app (UI, API, workflows) stays TypeScript and is worked on separately.
+
+- **Toolchain:** pinned in `go.mod` (`go` + `toolchain` lines) and used by CI. One module per repo, module path `github.com/LuD1161/<Repo>`.
+- **Quality gates (CI):** `gofmt`, `go vet`, golangci-lint, `go test -race -cover ./...` with a coverage gate, and `go generate ./... && git diff --exit-code`. Stale generated code or docs fail the build.
+- **Types are the contract.** Use vendor-maintained types where they exist (Google API and protobuf types, official SDK types) rather than hand-written structs, so a wrong field is a compile error. The event envelope comes only from SimpleCore's `envelope` package, generated from `envelope.v1.json`. Never redefine it.
+- **Docs are generated.** CLI reference, config reference, and any table that lists scenarios, rules, topics or fields are produced by `go generate` from the code that defines them. Never hand-edit generated files; they say so in a header comment.
+- **Telemetry the Go way:** `sync/atomic` counters and in-memory histograms, written locally at exit or on demand. `pprof` is available behind a flag for profiling. Prove the overhead with `testing.B` benchmarks run with telemetry on and off (see *Evidence and telemetry*).
+- **Errors and logs:** wrap errors with context (`fmt.Errorf("…: %w", err)`). Use structured logs (`log/slog`) to stderr, never secrets in logs.
+- **Dependencies:** standard library first. Each new module dependency is justified in the PR (and in an ADR if it is significant). Run `go mod tidy`. Licenses must be compatible with open source.
+
 ## Evidence and telemetry
 
 We are big on telemetry. These rules apply to every change, PR, ADR and README in this repo.
