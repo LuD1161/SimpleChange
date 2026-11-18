@@ -1,6 +1,13 @@
 <div align="center">
 
-# 🔁 SimpleChange
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/logo-light.svg">
+    <img src="docs/brand/logo-light.svg" alt="SimpleChange" height="64">
+  </picture>
+</h1>
+
 
 ### Who changed what, and was it planned?
 
