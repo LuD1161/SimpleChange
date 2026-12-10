@@ -11,7 +11,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v1+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v2+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -218,5 +218,23 @@ func TestWhenMatches(t *testing.T) {
 		if got := w.matches(c.vals); got != c.want {
 			t.Errorf("case %d: %v", i, got)
 		}
+	}
+}
+
+// pinned is the content hash of each released rule-set version. The store
+// orders rule sets by version alone (a newer version's rows are never
+// replaced by an older one's), so a change to the rules without a version
+// bump would be invisible to that guard. Change the rules, bump "version"
+// in aws_cloudtrail.json, and add the new pin here.
+var pinned = map[string]string{
+	"aws.cloudtrail/v2": "561e29a2634d",
+}
+
+func TestRuleVersionPinned(t *testing.T) {
+	v := MustDefault().NormalizerVersion
+	base, hash, _ := strings.Cut(v, "+")
+	want, ok := pinned[base]
+	if !ok || want != hash {
+		t.Errorf("rule set %s is not pinned (pin for %s: %q). If the rules changed, bump \"version\" in aws_cloudtrail.json and pin the new hash", v, base, want)
 	}
 }

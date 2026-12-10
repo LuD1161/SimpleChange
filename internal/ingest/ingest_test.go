@@ -146,7 +146,7 @@ func TestStopsOnCancelAndStoreError(t *testing.T) {
 
 type failStore struct{ *store.Memory }
 
-func (failStore) ReplaceEvent(context.Context, timeline.EventKey, []timeline.Row) (store.Result, error) {
+func (failStore) ReplaceEvent(context.Context, timeline.EventKey, string, []timeline.Row) (store.Result, error) {
 	return store.Result{}, errors.New("down")
 }
 
@@ -265,5 +265,34 @@ func TestOverlongLineCounted(t *testing.T) {
 	}
 	if ivs, _ := m.Coverage(ctx, "o"); len(ivs) != 1 {
 		t.Errorf("coverage %+v", ivs)
+	}
+}
+
+// Ingest with an older rule set leaves events a newer one wrote as they
+// are, counts them and warns.
+func TestOlderRulesSkipped(t *testing.T) {
+	m := store.NewMemory()
+	rec := ctRecord("p", "2026-10-02T00:00:00Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`)
+	ingestWith := func(version string) (*telemetry.Ingest, string) {
+		rs := rules.MustDefault()
+		cp := *rs
+		cp.NormalizerVersion = version
+		tel := telemetry.NewIngest(now)
+		var logs bytes.Buffer
+		r := New(Options{Normalizer: &normalize.Normalizer{Rules: &cp, Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+			Store: m, Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+		if err := r.JSONL(ctx, strings.NewReader(rec), "x"); err != nil {
+			t.Fatal(err)
+		}
+		return tel, logs.String()
+	}
+	ingestWith("aws.cloudtrail/v5+aaaaaaaaaaaa")
+	tel, logs := ingestWith("aws.cloudtrail/v4+bbbbbbbbbbbb")
+	if tel.EventsSkippedOlderRules.Load() != 1 || tel.RowsWritten.Load() != 0 || !strings.Contains(logs, "newer rule set") {
+		t.Errorf("skipped %d written %d logs %q", tel.EventsSkippedOlderRules.Load(), tel.RowsWritten.Load(), logs)
+	}
+	rows, _ := m.EntityRows(ctx, "o", "arn:aws:s3:::b")
+	if len(rows) != 1 || rows[0].NormalizerVersion != "aws.cloudtrail/v5+aaaaaaaaaaaa" {
+		t.Errorf("rows %+v", rows)
 	}
 }

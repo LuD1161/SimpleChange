@@ -65,10 +65,12 @@ type Ingest struct {
 	RowsDeduplicated      atomic.Uint64 // rows already stored with the same content (re-delivery)
 	RowsReplaced          atomic.Uint64 // rows rewritten because their event was normalized again
 	RowsRemoved           atomic.Uint64 // stale rows dropped by a re-normalize
-	RowsSuccess           atomic.Uint64 // rows with outcome success
-	RowsFailedOutcome     atomic.Uint64 // rows with outcome failure
-	RowsAfterUnknown      atomic.Uint64 // success rows with at least one after_known=false path
-	firstRowNanos         atomic.Int64  // time from run start to the first stored row
+	// events left as stored because a newer rule set wrote them
+	EventsSkippedOlderRules atomic.Uint64
+	RowsSuccess             atomic.Uint64 // rows with outcome success
+	RowsFailedOutcome       atomic.Uint64 // rows with outcome failure
+	RowsAfterUnknown        atomic.Uint64 // success rows with at least one after_known=false path
+	firstRowNanos           atomic.Int64  // time from run start to the first stored row
 
 	evidence [numEvidence]atomic.Uint64
 	lag      [lagBuckets]atomic.Uint64
@@ -241,6 +243,7 @@ func Fields() [][2]string {
 		{"ingest.rows_deduplicated", "Rows already stored with the same content (a re-delivery)."},
 		{"ingest.rows_replaced", "Rows rewritten because their event was normalized again with different results."},
 		{"ingest.rows_removed", "Stale rows a re-normalize dropped."},
+		{"ingest.events_skipped_older_rules", "Events left as stored because their rows were written by a newer rule set (normalizer_version) than this binary's; re-reading old input with an older binary never undoes newer rules."},
 		{"ingest.rows_success", "Rows with outcome success."},
 		{"ingest.rows_failed_outcome", "Rows with outcome failure (stored, never a change)."},
 		{"ingest.rows_after_unknown", "Success rows with at least one path whose new value is not in the log."},
@@ -284,7 +287,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "rows_written": ing.RowsWritten.Load(),
 			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
-			"rows_removed": ing.RowsRemoved.Load(), "rows_success": ing.RowsSuccess.Load(),
+			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),
 			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),
 		}
 		s.Evidence = map[string]uint64{}

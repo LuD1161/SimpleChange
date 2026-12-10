@@ -22,6 +22,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.rows_deduplicated` | Rows already stored with the same content (a re-delivery). |
 | `ingest.rows_replaced` | Rows rewritten because their event was normalized again with different results. |
 | `ingest.rows_removed` | Stale rows a re-normalize dropped. |
+| `ingest.events_skipped_older_rules` | Events left as stored because their rows were written by a newer rule set (normalizer_version) than this binary's; re-reading old input with an older binary never undoes newer rules. |
 | `ingest.rows_success` | Rows with outcome success. |
 | `ingest.rows_failed_outcome` | Rows with outcome failure (stored, never a change). |
 | `ingest.rows_after_unknown` | Success rows with at least one path whose new value is not in the log. |

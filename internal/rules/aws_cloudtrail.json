@@ -1,6 +1,6 @@
 {
   "source": "aws.cloudtrail",
-  "version": 1,
+  "version": 2,
   "entity_types": {
     "s3_bucket": {"summary": "S3 bucket", "streams": ["management"]},
     "iam_role": {"summary": "IAM role", "streams": ["management"]},

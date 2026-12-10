@@ -41,6 +41,8 @@ type Run struct {
 	opt Options
 	tel *telemetry.Ingest
 	bad int
+	// older counts events skipped because a newer rule set wrote them.
+	older int
 	// spans holds, for the input being read, each stream's earliest and
 	// latest eventTime. Coverage is claimed per input and per stream from
 	// these, never across inputs: an October file and a December file say
@@ -165,11 +167,17 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 	}
 	n := r.opt.Normalizer
 	k := timeline.EventKey{Org: n.Org, Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, EventID: rec.EventID}
-	got, err := r.opt.Store.ReplaceEvent(ctx, k, rows)
+	got, err := r.opt.Store.ReplaceEvent(ctx, k, n.Rules.NormalizerVersion, rows)
 	if err != nil {
 		return fmt.Errorf("ingest: event %s: %w", rec.EventID, err)
 	}
+	if got.SkippedOlder > 0 {
+		if r.older++; r.older <= maxLoggedBad {
+			r.opt.Log.Warn("event left as stored: a newer rule set wrote it", "event_id", rec.EventID, "this_version", n.Rules.NormalizerVersion)
+		}
+	}
 	if tel != nil {
+		tel.EventsSkippedOlderRules.Add(uint64(got.SkippedOlder))
 		tel.RowsWritten.Add(uint64(got.Written))
 		tel.RowsDeduplicated.Add(uint64(got.Deduplicated))
 		tel.RowsReplaced.Add(uint64(got.Replaced))

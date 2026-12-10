@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +27,10 @@ type Result struct {
 	Deduplicated int // rows already stored with the same content
 	Replaced     int // of Written, rows that replaced an earlier version
 	Removed      int // stale rows of the event that the new set no longer has
+	// SkippedOlder is 1 when the event was left as stored because its new
+	// rows come from an older rule set than the stored ones (see
+	// ReplaceEvent); nothing else is counted then.
+	SkippedOlder int
 }
 
 // Store is the timeline store.
@@ -34,7 +40,13 @@ type Store interface {
 	// upsert on the row key), changed rows are replaced, and rows of the event
 	// that are not in the new set are removed (re-normalize). Every row must
 	// belong to k and subjects must be unique.
-	ReplaceEvent(ctx context.Context, k timeline.EventKey, rows []timeline.Row) (Result, error)
+	//
+	// version is the normalizer_version that produced rows, given even when
+	// rows is empty; every row must carry it. When the stored rows of k come
+	// from a newer rule set of the same source, the event is left as stored
+	// and Result.SkippedOlder is 1: re-reading old input with an older binary
+	// never undoes what newer rules derived. An empty version is unordered.
+	ReplaceEvent(ctx context.Context, k timeline.EventKey, version string, rows []timeline.Row) (Result, error)
 	// EntityRows returns every row of one subject, in timeline order.
 	EntityRows(ctx context.Context, org, subject string) ([]timeline.Row, error)
 	// Subjects lists the subjects of an org, sorted.
@@ -85,10 +97,10 @@ func sameFacts(a, b *timeline.Row) bool {
 }
 
 // ReplaceEvent implements Store.
-func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, rows []timeline.Row) (Result, error) {
+func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, version string, rows []timeline.Row) (Result, error) {
 	seen := make(map[string]bool, len(rows))
 	for i := range rows {
-		if rows[i].EventKey() != k || seen[rows[i].Subject] {
+		if rows[i].EventKey() != k || seen[rows[i].Subject] || (version != "" && rows[i].NormalizerVersion != version) {
 			return Result{}, fmt.Errorf("%w: %+v", ErrBadRows, k)
 		}
 		seen[rows[i].Subject] = true
@@ -97,6 +109,12 @@ func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, rows []tim
 	defer m.mu.Unlock()
 	var res Result
 	old := m.byEvent[k]
+	if m.olderThanStored(version, old) {
+		// Re-reading old input with an older binary must not undo what a
+		// newer rule set derived: the whole event is left as stored.
+		res.SkippedOlder = 1
+		return res, nil
+	}
 	for _, ok := range old {
 		if !seen[ok.Subject] {
 			m.drop(ok)
@@ -129,6 +147,42 @@ func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, rows []tim
 		m.byEvent[k] = keys
 	}
 	return res, nil
+}
+
+// olderThanStored reports whether version is an older rule set of the same
+// source than any stored row of the event. Versions are
+// "<source>/v<N>+<content hash>"; only N orders them. Versions that cannot
+// be ordered (another source, or another form) are not older.
+func (m *Memory) olderThanStored(version string, stored []timeline.Key) bool {
+	src, n := parseVersion(version)
+	if n < 0 {
+		return false
+	}
+	for _, key := range stored {
+		r, ok := m.rows[key]
+		if !ok {
+			continue
+		}
+		if s, sn := parseVersion(r.NormalizerVersion); s == src && sn > n {
+			return true
+		}
+	}
+	return false
+}
+
+// parseVersion splits "<source>/v<N>[+hash]" into source and N, or returns
+// N = -1 when the version is not in that form.
+func parseVersion(v string) (string, int) {
+	src, rest, ok := strings.Cut(v, "/v")
+	if !ok || src == "" {
+		return "", -1
+	}
+	num, _, _ := strings.Cut(rest, "+")
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 0 {
+		return "", -1
+	}
+	return src, n
 }
 
 func (m *Memory) drop(k timeline.Key) {
@@ -278,7 +332,7 @@ func (m *Memory) Load(r io.Reader) error {
 		}
 	}
 	for _, k := range order {
-		if _, err := m.ReplaceEvent(context.Background(), k, byEvent[k]); err != nil {
+		if _, err := m.ReplaceEvent(context.Background(), k, "", byEvent[k]); err != nil {
 			return err
 		}
 	}

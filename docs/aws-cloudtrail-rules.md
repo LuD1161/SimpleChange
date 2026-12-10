@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 1. Rows carry `normalizer_version` = `aws.cloudtrail/v1+859adaee9e44`.
+Source `aws.cloudtrail`, version 2. Rows carry `normalizer_version` = `aws.cloudtrail/v2+561e29a2634d`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 

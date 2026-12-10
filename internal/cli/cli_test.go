@@ -195,7 +195,7 @@ func TestUsageAndErrors(t *testing.T) {
 	if r := sc(t, "help"); r.code != 0 {
 		t.Errorf("help: %+v", r)
 	}
-	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v1+") {
+	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v2+") {
 		t.Errorf("version: %+v", r)
 	}
 	if r := sc(t, "timeline", "ingest", "-h"); r.code != 0 || !strings.Contains(r.stderr, "-window-from") {
@@ -212,11 +212,11 @@ func TestUsageAndErrors(t *testing.T) {
 		{"timeline", "ingest", "--state", state, "--in", "x", "--mode", "sideways"},
 		{"timeline", "ingest", "--state", state, "--in", "x", "--window-from", "soon"},
 		{"timeline", "ingest", "--state", state, "--telemetry", "off", "--in", filepath.Join(dir, "missing.jsonl")},
-		{"timeline", "ingest", "--state", bad, "--in", "x"},
-		{"timeline", "export", "--state", bad},
-		{"timeline", "show", "--state", bad, "--entity", "x"},
+		{"timeline", "ingest", "--state", bad, "--telemetry", "off", "--in", "x"},
+		{"timeline", "export", "--state", bad, "--telemetry", "off"},
+		{"timeline", "show", "--state", bad, "--telemetry", "off", "--entity", "x"},
 		{"timeline", "export", "--state", state, "--telemetry", "off", "--out", filepath.Join(bad, "x")},
-		{"timeline", "export", "--state", state, "--cpuprofile", filepath.Join(dir, "no", "such", "dir", "cpu")},
+		{"timeline", "export", "--state", state, "--telemetry", "off", "--cpuprofile", filepath.Join(dir, "no", "such", "dir", "cpu")},
 	} {
 		if r := sc(t, args...); r.code == 0 {
 			t.Errorf("%v succeeded", args)

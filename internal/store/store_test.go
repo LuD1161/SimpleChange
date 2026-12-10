@@ -27,23 +27,23 @@ func TestReplaceEventIdempotent(t *testing.T) {
 	m := NewMemory()
 	r := row("111111111111", "e1", "s", 1)
 	k := r.EventKey()
-	if res, err := m.ReplaceEvent(ctx, k, []timeline.Row{r}); err != nil || res.Written != 1 {
+	if res, err := m.ReplaceEvent(ctx, k, "", []timeline.Row{r}); err != nil || res.Written != 1 {
 		t.Fatalf("first write %+v %v", res, err)
 	}
 	// A re-delivery observed later, from another file and mode, is the same fact.
 	again := r
 	again.ObservedAt, again.RawRef, again.IngestMode = time.Now().Add(time.Hour), "other#L1", timeline.ModeLive
-	if res, _ := m.ReplaceEvent(ctx, k, []timeline.Row{again}); res.Deduplicated != 1 || res.Written != 0 {
+	if res, _ := m.ReplaceEvent(ctx, k, "", []timeline.Row{again}); res.Deduplicated != 1 || res.Written != 0 {
 		t.Errorf("re-delivery %+v", res)
 	}
 	// Re-normalized with a new rule version: replaced, and stale rows of the event removed.
 	two := []timeline.Row{r, row("111111111111", "e1", "s2", 1)}
-	if res, _ := m.ReplaceEvent(ctx, k, two); res.Written != 1 || res.Deduplicated != 1 {
+	if res, _ := m.ReplaceEvent(ctx, k, "", two); res.Written != 1 || res.Deduplicated != 1 {
 		t.Errorf("second subject %+v", res)
 	}
 	v2 := r
 	v2.NormalizerVersion = "v2"
-	res, _ := m.ReplaceEvent(ctx, k, []timeline.Row{v2})
+	res, _ := m.ReplaceEvent(ctx, k, "", []timeline.Row{v2})
 	if res.Replaced != 1 || res.Removed != 1 {
 		t.Errorf("re-normalize %+v", res)
 	}
@@ -53,7 +53,7 @@ func TestReplaceEventIdempotent(t *testing.T) {
 	if rows, _ := m.EntityRows(ctx, "o", "s"); len(rows) != 1 || rows[0].NormalizerVersion != "v2" {
 		t.Errorf("rows %+v", rows)
 	}
-	if res, _ := m.ReplaceEvent(ctx, k, nil); res.Removed != 1 {
+	if res, _ := m.ReplaceEvent(ctx, k, "", nil); res.Removed != 1 {
 		t.Errorf("empty set did not remove: %+v", res)
 	}
 	if subs, _ := m.Subjects(ctx, "o"); len(subs) != 0 {
@@ -67,7 +67,7 @@ func TestRowKeyIncludesTenant(t *testing.T) {
 	m := NewMemory()
 	a, b := row("111111111111", "same-id", "s", 1), row("222222222222", "same-id", "s", 2)
 	for _, r := range []timeline.Row{a, b} {
-		if _, err := m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r}); err != nil {
+		if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,10 +84,10 @@ func TestReplaceEventRejects(t *testing.T) {
 	m := NewMemory()
 	r := row("111111111111", "e1", "s", 1)
 	other := row("111111111111", "e2", "s", 1)
-	if _, err := m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{other}); !errors.Is(err, ErrBadRows) {
+	if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{other}); !errors.Is(err, ErrBadRows) {
 		t.Errorf("foreign row: %v", err)
 	}
-	if _, err := m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r, r}); !errors.Is(err, ErrBadRows) {
+	if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r, r}); !errors.Is(err, ErrBadRows) {
 		t.Errorf("duplicate subject: %v", err)
 	}
 }
@@ -96,11 +96,11 @@ func TestOrderAndSubjects(t *testing.T) {
 	m := NewMemory()
 	for i, sec := range []int{5, 1, 3} {
 		r := row("111111111111", fmt.Sprintf("e%d", i), "s", sec)
-		_, _ = m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r})
+		_, _ = m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r})
 	}
 	other := row("111111111111", "x", "a", 0)
 	other.OrgID = "p"
-	_, _ = m.ReplaceEvent(ctx, other.EventKey(), []timeline.Row{other})
+	_, _ = m.ReplaceEvent(ctx, other.EventKey(), "", []timeline.Row{other})
 	rows, _ := m.EntityRows(ctx, "o", "s")
 	for i := 1; i < len(rows); i++ {
 		if timeline.Compare(&rows[i-1], &rows[i]) >= 0 {
@@ -132,7 +132,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	m := NewMemory()
 	for i := 0; i < 3; i++ {
 		r := row("111111111111", fmt.Sprintf("e%d", i), fmt.Sprintf("s%d", i%2), i)
-		_, _ = m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r})
+		_, _ = m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r})
 	}
 	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	_ = m.AddCoverage(ctx, "o", timeline.Interval{From: t0, To: t0, Status: timeline.CoverageFailed, Reason: "throttled"})
@@ -178,7 +178,7 @@ func TestConcurrentUse(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 50; i++ {
 				r := row("111111111111", fmt.Sprintf("e%d-%d", g, i), fmt.Sprintf("s%d", i%5), i)
-				_, _ = m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r})
+				_, _ = m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r})
 				_, _ = m.EntityRows(ctx, "o", r.Subject)
 				_, _ = m.Subjects(ctx, "o")
 			}
@@ -193,5 +193,58 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	if n != 400 {
 		t.Errorf("%d rows, want 400", n)
+	}
+}
+
+// Re-normalizing with an older rule set must not overwrite or remove rows a
+// newer one wrote, even when the older rules map the event to no rows: the
+// event is skipped and counted. Versions that cannot be ordered (another
+// source, or not in source/vN+hash form) still replace.
+func TestNormalizerDowngradeSkipped(t *testing.T) {
+	const v3, v2 = "aws.cloudtrail/v3+aaaaaaaaaaaa", "aws.cloudtrail/v2+bbbbbbbbbbbb"
+	m := NewMemory()
+	newer := row("111111111111", "e1", "s", 1)
+	newer.NormalizerVersion = v3
+	k := newer.EventKey()
+	if _, err := m.ReplaceEvent(ctx, k, v3, []timeline.Row{newer}); err != nil {
+		t.Fatal(err)
+	}
+	older := newer
+	older.NormalizerVersion = v2
+	older.Action = "delete"
+	res, err := m.ReplaceEvent(ctx, k, v2, []timeline.Row{older})
+	if err != nil || res.SkippedOlder != 1 || res.Written != 0 {
+		t.Errorf("downgrade %+v %v", res, err)
+	}
+	if res, _ := m.ReplaceEvent(ctx, k, v2, nil); res.SkippedOlder != 1 || res.Removed != 0 {
+		t.Errorf("older rules that map the event to no rows removed newer rows: %+v", res)
+	}
+	other := row("111111111111", "e1", "s2", 1)
+	other.NormalizerVersion = v2
+	if res, _ := m.ReplaceEvent(ctx, k, v2, []timeline.Row{older, other}); res.SkippedOlder != 1 {
+		t.Errorf("a downgrade that adds a subject must skip the whole event: %+v", res)
+	}
+	if rows, _ := m.EntityRows(ctx, "o", "s"); len(rows) != 1 || rows[0].NormalizerVersion != v3 || rows[0].Action != newer.Action {
+		t.Errorf("newer row overwritten: %+v", rows)
+	}
+	if rows, _ := m.EntityRows(ctx, "o", "s2"); len(rows) != 0 {
+		t.Errorf("skipped event still wrote %+v", rows)
+	}
+	if _, err := m.ReplaceEvent(ctx, k, v3, []timeline.Row{older}); !errors.Is(err, ErrBadRows) {
+		t.Errorf("a row whose version is not the given one was accepted: %v", err)
+	}
+	same := newer
+	same.NormalizerVersion = "aws.cloudtrail/v3+cccccccccccc"
+	same.Action = "delete"
+	if res, _ := m.ReplaceEvent(ctx, k, same.NormalizerVersion, []timeline.Row{same}); res.SkippedOlder != 0 || res.Replaced != 1 {
+		t.Errorf("same rule version, other content: %+v", res)
+	}
+	if res, _ := m.ReplaceEvent(ctx, k, "aws.cloudtrail/v4+d", nil); res.Removed != 1 {
+		t.Errorf("a newer rule set that maps the event to no rows must remove: %+v", res)
+	}
+	for in, want := range map[string]int{"aws.cloudtrail/v12+x": 12, "aws.cloudtrail/v1": 1, "v2": -1, "aws.cloudtrail/vx+1": -1, "": -1} {
+		if src, n := parseVersion(in); n != want || (n >= 0 && src != "aws.cloudtrail") {
+			t.Errorf("parseVersion(%q) = %q %d, want %d", in, src, n, want)
+		}
 	}
 }

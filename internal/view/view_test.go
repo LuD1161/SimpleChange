@@ -215,7 +215,7 @@ func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
 	rd := &Reader{Store: m, Rules: rs}
 	put := func(rows ...timeline.Row) {
 		for _, r := range rows {
-			if _, err := m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r}); err != nil {
+			if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -348,7 +348,7 @@ func TestArrivalOrderDoesNotMatter(t *testing.T) {
 		rand.New(rand.NewPCG(seed, seed)).Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
 		m := store.NewMemory()
 		for _, r := range shuffled {
-			_, _ = m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r})
+			_, _ = m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r})
 		}
 		_ = m.AddCoverage(ctx, "o", timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"}, From: at(-1), To: at(100), Status: timeline.CoverageBackfilled})
 		got, err := (&Reader{Store: m, Rules: rs}).Entity(ctx, "o", subject)
