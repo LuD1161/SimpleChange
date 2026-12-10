@@ -1,0 +1,366 @@
+// Package telemetry keeps the timeline's counters (ADR-0002 "Telemetry").
+//
+// Every counter is a sync/atomic value held in memory; the hot path does one
+// atomic add per fact and no I/O. A run writes one JSONL summary line at
+// exit (Summary, WriteJSONL). Nothing is sent anywhere.
+//
+// All methods accept a nil receiver and then do nothing, so telemetry can be
+// switched off entirely; the ingest benchmarks compare the two.
+package telemetry
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/bits"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// SchemaVersion names the summary line format, documented in docs/telemetry.md.
+const SchemaVersion = "simple-change.telemetry.v1"
+
+// Evidence kinds: what the record offers to link an actor to a person.
+const (
+	EvidenceIdentityCenter = iota // onBehalfOf.userId and identityStoreArn: links at high confidence
+	EvidenceSessionName           // a role session whose name is self-asserted (low)
+	EvidenceIAMUser               // a long-lived IAM user
+	EvidenceRoot                  // the account root user
+	EvidenceService               // an AWS service or service-linked role
+	EvidenceOther                 // anything else, including no identity
+	numEvidence
+)
+
+// EvidenceNames are the summary keys of the evidence kinds.
+var EvidenceNames = [numEvidence]string{"identity_center", "session_name_self_asserted", "iam_user", "root", "aws_service", "other"}
+
+// lagBuckets is the number of power-of-two lag buckets in seconds:
+// bucket i counts lags in [2^(i-1), 2^i) seconds, bucket 0 lags under 1s,
+// and the last bucket everything from 2^(lagBuckets-2) seconds on (about 2.1
+// years with 27 buckets).
+const lagBuckets = 27
+
+// Ingest holds the counters of one ingest run.
+type Ingest struct {
+	start time.Time
+
+	RecordsRead          atomic.Uint64 // input items read
+	RecordsMalformed     atomic.Uint64 // items that are not valid JSON or lack required CloudTrail fields
+	RecordsNotCloudTrail atomic.Uint64 // valid JSON from another source (skipped in M1)
+	EventsRead           atomic.Uint64 // CloudTrail records read
+	EventsReadOnly       atomic.Uint64 // readOnly calls with no rule: reads are not changes
+	EventsNotChange      atomic.Uint64 // calls the rule set lists as not a change (sign-ins, STS)
+	EventsUnclassified   atomic.Uint64 // writes the rule set does not list: counted, never written
+	EventsClassified     atomic.Uint64 // calls the rule set lists as changes
+	EventsSubjectError   atomic.Uint64 // change rules whose subject could not be filled from the record
+	RowsWritten          atomic.Uint64 // rows inserted or replaced
+	RowsDeduplicated     atomic.Uint64 // rows already stored with the same content (re-delivery)
+	RowsReplaced         atomic.Uint64 // rows rewritten because their event was normalized again
+	RowsRemoved          atomic.Uint64 // stale rows dropped by a re-normalize
+	RowsSuccess          atomic.Uint64 // rows with outcome success
+	RowsFailedOutcome    atomic.Uint64 // rows with outcome failure
+	RowsAfterUnknown     atomic.Uint64 // success rows with at least one after_known=false path
+	firstRowNanos        atomic.Int64  // time from run start to the first stored row
+
+	evidence [numEvidence]atomic.Uint64
+	lag      [lagBuckets]atomic.Uint64
+
+	mu           sync.Mutex
+	unclassified map[string]uint64 // eventSource/eventName -> count; rare path
+}
+
+// NewIngest starts an ingest run's counters.
+func NewIngest(start time.Time) *Ingest {
+	return &Ingest{start: start, unclassified: map[string]uint64{}}
+}
+
+// Evidence counts one row's actor evidence kind.
+func (t *Ingest) Evidence(kind int) {
+	if t != nil {
+		t.evidence[kind].Add(1)
+	}
+}
+
+// Lag records the delay from occurred_at to observed_at.
+func (t *Ingest) Lag(d time.Duration) {
+	if t == nil {
+		return
+	}
+	t.lag[lagBucket(d)].Add(1)
+}
+
+func lagBucket(d time.Duration) int {
+	s := uint64(0)
+	if d > 0 {
+		s = uint64(d / time.Second)
+	}
+	b := bits.Len64(s)
+	if b >= lagBuckets {
+		b = lagBuckets - 1
+	}
+	return b
+}
+
+// Unclassified counts one write the rule set does not list.
+func (t *Ingest) Unclassified(eventSource, eventName string) {
+	if t == nil {
+		return
+	}
+	t.EventsUnclassified.Add(1)
+	t.mu.Lock()
+	t.unclassified[eventSource+"/"+eventName]++
+	t.mu.Unlock()
+}
+
+// RowStored notes that a row was stored, keeping the first time.
+func (t *Ingest) RowStored(now time.Time) {
+	if t == nil {
+		return
+	}
+	t.firstRowNanos.CompareAndSwap(0, int64(now.Sub(t.start))+1)
+}
+
+// Read holds the counters of read-time derivations.
+type Read struct {
+	Entities          atomic.Uint64 // entities built
+	Rows              atomic.Uint64 // rows read
+	Incarnations      atomic.Uint64 // incarnations derived
+	UnknownStart      atomic.Uint64 // incarnations without a create in the stream
+	Befores           atomic.Uint64 // changed paths that got a before status
+	BeforeKnown       atomic.Uint64 // of those, known
+	BeforeUnknownLog  atomic.Uint64 // unknown because the log did not carry an earlier value
+	BeforeUnknownGap  atomic.Uint64 // unknown because coverage has a gap
+	OrderAmbiguous    atomic.Uint64 // rows flagged order_ambiguous
+	ActorHigh         atomic.Uint64 // success rows whose actor resolves to a person at high confidence
+	ActorLow          atomic.Uint64 // success rows with only a self-asserted (low) suggestion
+	ActorNone         atomic.Uint64 // success rows with no linkable actor
+	ExportedRows      atomic.Uint64 // rows written by export
+	ExportSkippedFail atomic.Uint64 // failed-outcome rows export leaves out
+}
+
+// Run describes the run a summary belongs to, so its numbers can be
+// regenerated (AGENTS.md "Reproducible numbers").
+type Run struct {
+	RunID   string    `json:"run_id"`
+	Command string    `json:"command"`
+	Args    []string  `json:"args"`
+	Started time.Time `json:"started_at"`
+	Version string    `json:"version"`
+	Machine Machine   `json:"machine"`
+}
+
+// Machine is where the run happened.
+type Machine struct {
+	GOOS      string `json:"goos"`
+	GOARCH    string `json:"goarch"`
+	CPUs      int    `json:"cpus"`
+	GoVersion string `json:"go_version"`
+}
+
+// NewRun fills the run description.
+func NewRun(id, command string, args []string, started time.Time) Run {
+	return Run{
+		RunID: id, Command: command, Args: args, Started: started.UTC(), Version: BuildVersion(),
+		Machine: Machine{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, CPUs: runtime.NumCPU(), GoVersion: runtime.Version()},
+	}
+}
+
+// BuildVersion is the VCS revision the binary was built from, with a
+// "+dirty" suffix for a modified tree, or "devel" when unknown.
+func BuildVersion() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "devel"
+	}
+	return versionFrom(bi.Settings)
+}
+
+func versionFrom(settings []debug.BuildSetting) string {
+	rev, dirty := "", false
+	for _, s := range settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	if rev == "" {
+		return "devel"
+	}
+	if dirty {
+		rev += "+dirty"
+	}
+	return rev
+}
+
+// Summary is one JSONL line.
+type Summary struct {
+	Schema            string            `json:"schema"`
+	Run               Run               `json:"run"`
+	DurationMS        int64             `json:"duration_ms"`
+	Source            string            `json:"source"`
+	IngestMode        string            `json:"ingest_mode,omitempty"`
+	NormalizerVersion string            `json:"normalizer_version"`
+	Ingest            map[string]uint64 `json:"ingest,omitempty"`
+	Read              map[string]uint64 `json:"read,omitempty"`
+	Evidence          map[string]uint64 `json:"actor_evidence,omitempty"`
+	LagSeconds        map[string]uint64 `json:"lag_seconds_histogram,omitempty"`
+	Unclassified      map[string]uint64 `json:"unclassified_event_names,omitempty"`
+	Shares            map[string]any    `json:"shares"`
+	FirstRowMS        *float64          `json:"time_to_first_row_ms,omitempty"`
+	NotApplicable     []string          `json:"not_applicable,omitempty"`
+}
+
+// Fields documents every counter in a summary, for docs/telemetry.md.
+func Fields() [][2]string {
+	return [][2]string{
+		{"ingest.records_read", "Input items read (lines of JSONL, or elements of a JSON document)."},
+		{"ingest.records_malformed", "Items that are not valid JSON or lack eventID, eventSource, eventName or eventTime."},
+		{"ingest.records_not_cloudtrail", "Valid JSON from another source; skipped in M1 (AWS only)."},
+		{"ingest.events_read", "CloudTrail records read."},
+		{"ingest.events_read_only", "Calls with readOnly=true and no rule: reads are not changes."},
+		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
+		{"ingest.events_unclassified", "Writes the rule set does not list. Counted, never written; names in unclassified_event_names."},
+		{"ingest.events_classified", "Calls the rule set lists as changes."},
+		{"ingest.events_subject_error", "Change rules whose subject could not be built from the record."},
+		{"ingest.rows_written", "Rows inserted or replaced in the store."},
+		{"ingest.rows_deduplicated", "Rows already stored with the same content (a re-delivery)."},
+		{"ingest.rows_replaced", "Rows rewritten because their event was normalized again with different results."},
+		{"ingest.rows_removed", "Stale rows a re-normalize dropped."},
+		{"ingest.rows_success", "Rows with outcome success."},
+		{"ingest.rows_failed_outcome", "Rows with outcome failure (stored, never a change)."},
+		{"ingest.rows_after_unknown", "Success rows with at least one path whose new value is not in the log."},
+		{"actor_evidence.<kind>", "Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other."},
+		{"lag_seconds_histogram.<le>", "Rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...)."},
+		{"read.entities", "Entities built at read time."},
+		{"read.rows", "Rows read."},
+		{"read.incarnations", "Incarnations derived."},
+		{"read.unknown_start", "Incarnations with no create in the stream (unknown-start)."},
+		{"read.befores", "Changed paths given a before status."},
+		{"read.before_known", "Of those, known."},
+		{"read.before_unknown_log", "Unknown because the log never carried an earlier value."},
+		{"read.before_unknown_gap", "Unknown because coverage has a gap between the two rows."},
+		{"read.order_ambiguous", "Rows flagged order_ambiguous."},
+		{"read.actor_high", "Success rows whose actor resolves to a person at high confidence."},
+		{"read.actor_low", "Success rows with only a self-asserted, low-confidence suggestion."},
+		{"read.actor_none", "Success rows with no linkable actor."},
+		{"read.exported_rows", "Rows written by export."},
+		{"read.export_skipped_failed", "Failed-outcome rows export leaves out (the predictions format has no failed rows)."},
+		{"shares.after_unknown", "rows_after_unknown / rows_success."},
+		{"shares.before_unknown", "(befores - before_known) / befores."},
+		{"shares.no_linkable_actor", "actor_none / (actor_high + actor_low + actor_none)."},
+		{"time_to_first_row_ms", "Milliseconds from the start of the run to the first stored row (the ingest analogue of time from connect to first timeline row)."},
+		{"not_applicable", "Counters the ADR lists that this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, T022)."},
+	}
+}
+
+// Summarize builds the summary line. ing or rd may be nil.
+func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *Ingest, rd *Read) Summary {
+	s := Summary{
+		Schema: SchemaVersion, Run: run, DurationMS: end.Sub(run.Started).Milliseconds(),
+		Source: source, IngestMode: mode, NormalizerVersion: normVersion, Shares: map[string]any{},
+	}
+	if ing != nil {
+		s.Ingest = map[string]uint64{
+			"records_read": ing.RecordsRead.Load(), "records_malformed": ing.RecordsMalformed.Load(),
+			"records_not_cloudtrail": ing.RecordsNotCloudTrail.Load(), "events_read": ing.EventsRead.Load(),
+			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
+			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
+			"events_subject_error": ing.EventsSubjectError.Load(), "rows_written": ing.RowsWritten.Load(),
+			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
+			"rows_removed": ing.RowsRemoved.Load(), "rows_success": ing.RowsSuccess.Load(),
+			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),
+		}
+		s.Evidence = map[string]uint64{}
+		for i, n := range EvidenceNames {
+			s.Evidence[n] = ing.evidence[i].Load()
+		}
+		s.LagSeconds = map[string]uint64{}
+		for i := range ing.lag {
+			if v := ing.lag[i].Load(); v > 0 {
+				s.LagSeconds[lagLabel(i)] = v
+			}
+		}
+		ing.mu.Lock()
+		if len(ing.unclassified) > 0 {
+			s.Unclassified = map[string]uint64{}
+			for k, v := range ing.unclassified {
+				s.Unclassified[k] = v
+			}
+		}
+		ing.mu.Unlock()
+		s.Shares["after_unknown"] = share(ing.RowsAfterUnknown.Load(), ing.RowsSuccess.Load())
+		if f := ing.firstRowNanos.Load(); f > 0 {
+			ms := float64(f-1) / 1e6
+			s.FirstRowMS = &ms
+		}
+		s.NotApplicable = []string{"backfill_pages", "throttle_waits"}
+	}
+	if rd != nil {
+		s.Read = map[string]uint64{
+			"entities": rd.Entities.Load(), "rows": rd.Rows.Load(), "incarnations": rd.Incarnations.Load(),
+			"unknown_start": rd.UnknownStart.Load(), "befores": rd.Befores.Load(), "before_known": rd.BeforeKnown.Load(),
+			"before_unknown_log": rd.BeforeUnknownLog.Load(), "before_unknown_gap": rd.BeforeUnknownGap.Load(),
+			"order_ambiguous": rd.OrderAmbiguous.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
+			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(),
+			"export_skipped_failed": rd.ExportSkippedFail.Load(),
+		}
+		b := rd.Befores.Load()
+		s.Shares["before_unknown"] = share(b-rd.BeforeKnown.Load(), b)
+		s.Shares["no_linkable_actor"] = share(rd.ActorNone.Load(), rd.ActorHigh.Load()+rd.ActorLow.Load()+rd.ActorNone.Load())
+	}
+	return s
+}
+
+func lagLabel(i int) string {
+	if i == lagBuckets-1 {
+		return fmt.Sprintf("ge_%d", uint64(1)<<(i-1))
+	}
+	return fmt.Sprintf("lt_%d", uint64(1)<<i)
+}
+
+// share is num/den, or nil (JSON null) when den is 0.
+func share(num, den uint64) any {
+	if den == 0 {
+		return nil
+	}
+	return float64(num) / float64(den)
+}
+
+// WriteJSONL appends the summary as one line to w.
+func WriteJSONL(w io.Writer, s Summary) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	if _, err := w.Write(append(b, '\n')); err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	return nil
+}
+
+// AppendFile appends the summary to a JSONL file, creating it and its
+// directory as needed.
+func AppendFile(path string, s Summary) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	if err := WriteJSONL(f, s); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	return nil
+}

@@ -1,0 +1,186 @@
+// Package timeline defines the stored facts of the entity change timeline
+// (ADR-0002 v3.1): one Row per entity changed by one source event, and the
+// coverage intervals that say which streams were read for which time span.
+//
+// A Row holds only what the source record says. Everything a later event can
+// change (which person an identity belongs to, which lifetime of a reused name
+// a row belongs to, the value before a change) is derived when reading, in
+// package view, and is never stored here.
+package timeline
+
+import (
+	"cmp"
+	"encoding/json"
+	"time"
+)
+
+// SourceCloudTrail is the source id of AWS CloudTrail rows.
+const SourceCloudTrail = "aws.cloudtrail"
+
+// Outcome says whether the source call succeeded. Only success rows are
+// changes: failed rows are stored because a run of denied attempts is worth
+// seeing, but they never move a value or start or end an incarnation.
+type Outcome string
+
+// Outcomes.
+const (
+	OutcomeSuccess Outcome = "success"
+	OutcomeFailure Outcome = "failure"
+)
+
+// Mode is how a row reached us. Both modes share one write path; the mode is
+// recorded only so the two paths can be measured separately.
+type Mode string
+
+// Ingest modes.
+const (
+	ModeBackfill Mode = "backfill"
+	ModeLive     Mode = "live"
+)
+
+// Actions are the normalized verbs of ADR-0002.
+var Actions = []string{"create", "update", "delete", "grant", "revoke", "add_member", "remove_member", "enable", "disable", "rename"}
+
+// Path ops. An absent op means OpSet.
+const (
+	OpSet    = "set"
+	OpAdd    = "add"
+	OpRemove = "remove"
+)
+
+// AnyPath is the path of a change whose record says only that something
+// changed.
+const AnyPath = "*"
+
+// EventKey identifies one source event. Re-normalizing an event replaces all
+// of its rows at once.
+type EventKey struct {
+	Org     string
+	Source  string
+	Tenant  string
+	EventID string
+}
+
+// Key is the row key (ADR-0002 v3.1): (org_id, source, source_tenant,
+// source_event_id, subject). The tenant guards against two tenants of one
+// source reusing an event id.
+type Key struct {
+	EventKey
+	Subject string
+}
+
+// Changed is one changed path. There is no before value: it is derived when
+// reading.
+type Changed struct {
+	Path string `json:"path"`
+	// Op is set, add or remove; empty means set.
+	Op string `json:"op,omitempty"`
+	// After is the new value as the record carries it, when AfterKnown.
+	After      json.RawMessage `json:"after,omitempty"`
+	AfterKnown bool            `json:"after_known"`
+}
+
+// Actor is who made the change, exactly as the record states it. No person
+// key is stored: the person is resolved when reading.
+type Actor struct {
+	// SourceIdentity is the identity the record gives (userIdentity.arn for
+	// CloudTrail, or the service or principal id when there is no ARN).
+	SourceIdentity string `json:"source_identity"`
+	// Type is the record's identity type (AssumedRole, IAMUser, Root, ...).
+	Type string `json:"type,omitempty"`
+	// AssertedIdentity is a name the caller chose, such as an AssumeRole
+	// session name. Self-asserted: never proof of who the caller is.
+	AssertedIdentity string `json:"asserted_identity,omitempty"`
+	// IssuerARN is the role that issued the session, for role sessions.
+	IssuerARN string `json:"issuer_arn,omitempty"`
+	// OnBehalfOfUserID and IdentityStoreARN are the IAM Identity Center
+	// fields that prove the person behind a session.
+	OnBehalfOfUserID string `json:"on_behalf_of_user_id,omitempty"`
+	IdentityStoreARN string `json:"identity_store_arn,omitempty"`
+	// Evidence lists the record fields present that support a link.
+	Evidence []string `json:"evidence,omitempty"`
+}
+
+// Row is one entity changed by one source event: the stored fact.
+type Row struct {
+	OrgID         string `json:"org_id"`
+	Subject       string `json:"subject"`
+	EntityKey     string `json:"entity_key"`
+	EntityType    string `json:"entity_type"`
+	Source        string `json:"source"`
+	SourceTenant  string `json:"source_tenant"`
+	SourceRegion  string `json:"source_region,omitempty"`
+	SourceEventID string `json:"source_event_id"`
+	// EventClass is the stream class the event belongs to (management or
+	// data for CloudTrail); coverage is tracked per class.
+	EventClass   string    `json:"event_class"`
+	OccurredAt   time.Time `json:"occurred_at"`
+	ObservedAt   time.Time `json:"observed_at"`
+	Outcome      Outcome   `json:"outcome"`
+	ErrorCode    string    `json:"error_code,omitempty"`
+	Action       string    `json:"action"`
+	SourceAction string    `json:"source_action"`
+	Changed      []Changed `json:"changed,omitempty"`
+	Actor        Actor     `json:"actor"`
+	Related      []string  `json:"related,omitempty"`
+	CausationID  string    `json:"causation_id,omitempty"`
+	RawRef       string    `json:"raw_ref,omitempty"`
+	// NormalizerVersion is the rule-set version that wrote the row.
+	NormalizerVersion string `json:"normalizer_version"`
+	IngestMode        Mode   `json:"ingest_mode"`
+}
+
+// Key returns the row key.
+func (r *Row) Key() Key {
+	return Key{EventKey: r.EventKey(), Subject: r.Subject}
+}
+
+// EventKey returns the key of the event the row came from.
+func (r *Row) EventKey() EventKey {
+	return EventKey{Org: r.OrgID, Source: r.Source, Tenant: r.SourceTenant, EventID: r.SourceEventID}
+}
+
+// Succeeded reports whether the row is a change.
+func (r *Row) Succeeded() bool { return r.Outcome == OutcomeSuccess }
+
+// Compare is the total order inside one source (ADR-0002 "Ordering"):
+// (occurred_at, source, source_event_id), then tenant and subject so that
+// the order is total even across tenants.
+func Compare(a, b *Row) int {
+	if c := a.OccurredAt.Compare(b.OccurredAt); c != 0 {
+		return c
+	}
+	return cmp.Or(
+		cmp.Compare(a.Source, b.Source),
+		cmp.Compare(a.SourceEventID, b.SourceEventID),
+		cmp.Compare(a.SourceTenant, b.SourceTenant),
+		cmp.Compare(a.Subject, b.Subject),
+	)
+}
+
+// CoverageStatus is the state of one coverage interval.
+type CoverageStatus string
+
+// Coverage statuses (ADR-0002 "Backfill, live and coverage").
+const (
+	CoverageBackfilled    CoverageStatus = "backfilled"
+	CoverageNotBackfilled CoverageStatus = "not_backfilled"
+	CoverageFailed        CoverageStatus = "failed"
+)
+
+// Stream is one readable stream: a source, tenant, region and event class.
+type Stream struct {
+	Source     string `json:"source"`
+	Tenant     string `json:"source_tenant"`
+	Region     string `json:"region,omitempty"`
+	EventClass string `json:"event_class"`
+}
+
+// Interval is a span of one stream with a status. From and To are inclusive.
+type Interval struct {
+	Stream
+	From   time.Time      `json:"from"`
+	To     time.Time      `json:"to"`
+	Status CoverageStatus `json:"status"`
+	Reason string         `json:"reason,omitempty"`
+}
