@@ -19,10 +19,6 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
-// PreWindow is the SimpleEvents schema v1 id of a lifetime that began before
-// the oldest log.
-const PreWindow = "pre-window"
-
 // Row is one predictions line.
 type Row struct {
 	Source        string    `json:"source"`
@@ -60,10 +56,6 @@ type Actor struct {
 func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
 	var out []Row
 	for _, e := range entities {
-		first := ""
-		if inc := firstIncarnation(e); inc != nil && !inc.StartKnown {
-			first = inc.ID
-		}
 		for i := range e.Rows {
 			rv := &e.Rows[i]
 			r := &rv.Row
@@ -73,15 +65,11 @@ func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
 				}
 				continue
 			}
+			// Incarnation ids are the ADR-0002 ids as derived: the create's
+			// occurred_at, or unknown-start:<first row occurred_at> when the
+			// create is not in the log (before the oldest log, or after a
+			// delete with no create seen).
 			inc := rv.Incarnation
-			// SimpleEvents schema v1 names the first lifetime of an entity
-			// whose create we never saw "pre-window". ADR-0002 v3.1 calls it
-			// unknown-start:<first row time>; both mean the same lifetime,
-			// and later unknown-start lifetimes (after a delete) keep their
-			// id in both.
-			if inc == first && first != "" {
-				inc = PreWindow
-			}
 			out = append(out, Row{
 				Source: r.Source, SourceEventID: r.SourceEventID, Subject: r.Subject, EntityKey: r.EntityKey,
 				OccurredAt: view.FormatTime(r.OccurredAt), Action: r.Action, SourceAction: r.SourceAction,
@@ -105,13 +93,6 @@ func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
 		tel.ExportedRows.Add(uint64(len(out)))
 	}
 	return out
-}
-
-func firstIncarnation(e *view.Entity) *view.Incarnation {
-	if len(e.Incarnations) == 0 {
-		return nil
-	}
-	return &e.Incarnations[0]
 }
 
 func changed(rv *view.RowView) []Changed {

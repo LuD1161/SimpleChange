@@ -56,8 +56,8 @@ func TestRows(t *testing.T) {
 		t.Fatalf("%d rows, counters %d %d", len(rows), tel.ExportSkippedFail.Load(), tel.ExportedRows.Load())
 	}
 	want := map[string]string{
-		"a": PreWindow,                                        // first lifetime without a create
-		"b": PreWindow,                                        // its delete
+		"a": view.UnknownStartPrefix + "2026-10-25T00:00:00Z", // first lifetime without a create
+		"b": view.UnknownStartPrefix + "2026-10-25T00:00:00Z", // its delete
 		"i": view.UnknownStartPrefix + "2026-10-25T00:03:00Z", // after a delete: keeps unknown-start
 		"c": "2026-10-25T00:04:00Z",
 		"d": "2026-10-25T00:04:00Z",

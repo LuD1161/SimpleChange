@@ -141,7 +141,7 @@ func TestRowAfterDeleteStartsUnknownStart(t *testing.T) {
 		t.Errorf("incarnations %v", got)
 	}
 	if b := before(t, e, "p0", "Tagging"); b.Known || b.Reason != BeforeLifetimeStart {
-		t.Errorf("first row of a pre-window lifetime: before %+v", b)
+		t.Errorf("first row of an unknown-start lifetime: before %+v", b)
 	}
 }
 
@@ -309,7 +309,7 @@ func TestOpsAndWholeEntity(t *testing.T) {
 		known bool
 		from  string
 	}{
-		"x0": {"attachedPolicies", false, ""},  // pre-window collection: unknown
+		"x0": {"attachedPolicies", false, ""},  // unknown-start collection: unknown
 		"x1": {"attachedPolicies", false, ""},  // add to an unknown collection stays unknown
 		"x2": {"attachedPolicies", true, "c1"}, // a create starts every path known
 		"x3": {"attachedPolicies", true, "x2"}, // known + known add

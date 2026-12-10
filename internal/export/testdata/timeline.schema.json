@@ -47,7 +47,7 @@
     },
     "incarnation": {
       "type": "string",
-      "description": "Which lifetime of a reusable name the row belongs to: the occurred_at of its create row, pre-window when the lifetime began before the oldest log, or unknown-start:\u003ctime\u003e when it began inside a coverage gap. Absent for entities without incarnations (people)."
+      "description": "Which lifetime of a reusable name the row belongs to: the occurred_at of its create row, or unknown-start:\u003coccurred_at of its first row\u003e when its create is not in the stream (the lifetime began before the oldest log, or inside a coverage gap). A row after a delete with no create in between starts a new lifetime, unknown-start:\u003cthat row's occurred_at\u003e. Absent for entities without incarnations (people)."
     },
     "changed": {
       "type": "array",

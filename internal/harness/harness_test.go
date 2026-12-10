@@ -2,7 +2,9 @@
 // planted ground truth (ADR-0002 "Test harness and data").
 //
 // It needs a simple-events binary built from a version that has
-// `generate --timeline-truth` and `score-timeline`. Point SIMPLE_EVENTS_BIN at
+// `generate --timeline-truth` and `score-timeline` with Identity Center user
+// context and unknown-start incarnations (commit 70b2a5f or later; earlier
+// truth uses pre-window ids and role-name links). Point SIMPLE_EVENTS_BIN at
 // it (or put simple-events on PATH); without one the test is skipped, with a
 // message that says how to run it. `make harness` runs it.
 package harness
@@ -45,25 +47,26 @@ var generateArgs = []string{
 // of scope: reported per story as not covered, never scored as misses.
 const m1Source = "aws.cloudtrail"
 
-// The run is scored twice. The structural pass scores against truth with
-// the expected actor links removed, and gates every structural metric
-// exactly: the corpus is fixed-seed and the M1 rule set covers every AWS
-// call the stories plant, so any miss, extra row, wrong merge or split, wrong
-// lifetime or wrong before value is a regression, not noise. That is why
-// recall and precision are gated at 1.0 rather than at a softer threshold.
+// The run is scored once, against AWS truth with its actor links, and every
+// gate is exact: the corpus is fixed-seed and the M1 rule set covers every
+// AWS call the stories plant, so any miss, extra row, wrong merge or split,
+// wrong lifetime or wrong before value is a regression, not noise. That is
+// why recall and precision are gated at 1.0 rather than at a softer
+// threshold.
 //
-// The full pass keeps the actor links and gates only wrong and self-asserted
-// links. Missing links are reported, not gated: ADR-0002 v3 requires
-// onBehalfOf.userId and identityStoreArn for a high-confidence link, and the
-// SimpleEvents truth at 79294a1 still links AWSReservedSSO_ sessions by role
-// name, in records that carry neither field.
+// Actor links are gated exactly too: no wrong link, no self-asserted link
+// and no missing link. From SimpleEvents 70b2a5f the truth derives every AWS
+// actor link from the record's Identity Center user context
+// (onBehalfOf.userId and identityStoreArn), the evidence ADR-0002 v3 requires
+// for a high-confidence link, so every truth link is one M1 must make, and a
+// role merely named AWSReservedSSO_ must link to no one.
 var (
 	structuralOver = []string{
 		"wrong_merges=0", "wrong_splits=0", "incarnation_errors=0", "before_errors=0", "before_from_errors=0",
 		"action_errors=0", "op_errors=0", "flag_errors=0", "extra=0", "missed=0", "self_asserted_links=0",
 	}
 	structuralUnder = []string{"row_recall=1", "row_precision=1"}
-	actorOver       = []string{"actor_links_wrong=0", "self_asserted_links=0"}
+	actorOver       = []string{"actor_links_wrong=0", "self_asserted_links=0", "actor_links_missing=0"}
 )
 
 // DefaultOut is where each run's score line is appended, relative to the
@@ -78,10 +81,10 @@ func binary(t *testing.T) string {
 	}
 	if bin == "" {
 		t.Skip("timeline harness skipped: no simple-events binary. Build one with `generate --timeline-truth` and " +
-			"`score-timeline` (SimpleEvents commit 79294a1 or later) and run: SIMPLE_EVENTS_BIN=/path/to/simple-events make harness")
+			"`score-timeline` (SimpleEvents commit 70b2a5f or later) and run: SIMPLE_EVENTS_BIN=/path/to/simple-events make harness")
 	}
 	if err := exec.Command(bin, "score-timeline", "-h").Run(); err != nil {
-		t.Skipf("timeline harness skipped: %s has no score-timeline command (%v); it needs SimpleEvents 79294a1 or later", bin, err)
+		t.Skipf("timeline harness skipped: %s has no score-timeline command (%v); it needs SimpleEvents 70b2a5f or later", bin, err)
 	}
 	return bin
 }
@@ -124,12 +127,11 @@ type Line struct {
 	Gates          map[string][]string        `json:"gates"`
 	Passed         bool                       `json:"passed"`
 	Failures       []string                   `json:"failures"`
-	Metrics        map[string]float64         `json:"metrics"`            // full pass
-	MetricsNA      []string                   `json:"metrics_na"`         // full pass
-	ByStoryFull    map[string]json.RawMessage `json:"by_story_full"`      // full pass: errors include missing actor links
-	Structural     map[string]float64         `json:"structural_metrics"` // structural pass
-	ByStory        map[string]json.RawMessage `json:"by_story"`           // structural pass
-	NotCovered     map[string]int             `json:"not_covered"`        // story -> truth rows of other sources
+	Metrics        map[string]float64         `json:"metrics"`
+	MetricsNA      []string                   `json:"metrics_na"`
+	ByStory        map[string]json.RawMessage `json:"by_story"` // errors include actor link errors
+	AWSTruthRows   int                        `json:"aws_truth_rows"`
+	NotCovered     map[string]int             `json:"not_covered"` // story -> truth rows of other sources
 	OrderAgnostic  bool                       `json:"arrival_order_independent"`
 	IngestDuration float64                    `json:"ingest_seconds"`
 }
@@ -173,10 +175,9 @@ func TestTimelineTruth(t *testing.T) {
 	}
 
 	// Scope the truth to M1's source.
-	scoped, noLinks := filepath.Join(dir, "truth-aws.jsonl"), filepath.Join(dir, "truth-aws-nolinks.jsonl")
-	notCovered := splitTruth(t, truth, scoped, noLinks)
-	structural, structErr := score(t, bin, noLinks, preds, structuralOver, structuralUnder)
-	full, _ := score(t, bin, scoped, preds, actorOver, nil)
+	scoped := filepath.Join(dir, "truth-aws.jsonl")
+	awsRows, notCovered := splitTruth(t, truth, scoped)
+	res, stderr := score(t, bin, scoped, preds, append(slices.Clone(structuralOver), actorOver...), structuralUnder)
 
 	seVersion, _ := exec.Command(bin, "version").Output()
 	line := Line{
@@ -185,12 +186,11 @@ func TestTimelineTruth(t *testing.T) {
 		Normalizer: rules.MustDefault().NormalizerVersion, GenerateArgs: generateArgs,
 		Machine:  map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version()},
 		Scope:    "truth rows with source " + m1Source,
-		Gates:    map[string][]string{"structural_fail_over": structuralOver, "structural_fail_under": structuralUnder, "actor_fail_over": actorOver},
-		Passed:   structural.Gates.Passed && full.Gates.Passed && orderAgnostic,
-		Failures: append(slices.Clone(structural.Gates.Failures), full.Gates.Failures...),
-		Metrics:  full.Report.Metrics, MetricsNA: full.Report.MetricsNA, ByStoryFull: full.Report.ByScenario,
-		Structural: structural.Report.Metrics, ByStory: structural.Report.ByScenario,
-		NotCovered: notCovered, OrderAgnostic: orderAgnostic, IngestDuration: ingestSecs,
+		Gates:    map[string][]string{"fail_over": append(slices.Clone(structuralOver), actorOver...), "fail_under": structuralUnder},
+		Passed:   res.Gates.Passed && orderAgnostic,
+		Failures: res.Gates.Failures,
+		Metrics:  res.Report.Metrics, MetricsNA: res.Report.MetricsNA, ByStory: res.Report.ByScenario,
+		AWSTruthRows: awsRows, NotCovered: notCovered, OrderAgnostic: orderAgnostic, IngestDuration: ingestSecs,
 	}
 	out := os.Getenv("TIMELINE_SCORE_OUT")
 	if out == "" {
@@ -200,19 +200,23 @@ func TestTimelineTruth(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("score line appended to %s", out)
-	t.Logf("structural: %s", metricsText(structural.Report.Metrics))
-	t.Logf("actors:     %s", metricsText(pick(full.Report.Metrics, "actor_")))
-	for _, st := range sortedKeys(structural.Report.ByScenario) {
-		t.Logf("  %-36s %s", st, compact(structural.Report.ByScenario[st]))
+	t.Logf("AWS truth rows: %d", awsRows)
+	t.Logf("metrics: %s", metricsText(res.Report.Metrics))
+	t.Logf("actors:  %s", metricsText(pick(res.Report.Metrics, "actor_")))
+	for _, st := range sortedKeys(res.Report.ByScenario) {
+		t.Logf("  %-36s %s", st, compact(res.Report.ByScenario[st]))
 	}
 	for _, st := range sortedKeys(notCovered) {
 		t.Logf("  %-36s not covered in M1: %d truth rows from other sources", st, notCovered[st])
 	}
-	for _, m := range append(structural.Report.Merges, structural.Report.Splits...) {
+	for _, m := range append(res.Report.Merges, res.Report.Splits...) {
 		t.Log("  ", m)
 	}
-	if !structural.Gates.Passed || !full.Gates.Passed {
-		t.Errorf("gates failed: %s\n%s", strings.Join(line.Failures, "; "), structErr)
+	if !orderAgnostic {
+		line.Failures = append(line.Failures, "reversed input gave different predictions")
+	}
+	if !res.Gates.Passed {
+		t.Errorf("gates failed: %s\n%s", strings.Join(line.Failures, "; "), stderr)
 	}
 }
 
@@ -259,18 +263,17 @@ func compact(raw json.RawMessage) string {
 	return b.String()
 }
 
-// splitTruth writes the truth rows of M1's source to scoped, and the same
-// rows without their expected actor links to noLinks, and returns, per story,
-// how many rows came from other sources.
-func splitTruth(t *testing.T, truth, scoped, noLinks string) map[string]int {
+// splitTruth keeps the truth rows of M1's source and counts the others per
+// story.
+func splitTruth(t *testing.T, truth, scoped string) (int, map[string]int) {
 	t.Helper()
 	in, err := os.Open(truth)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = in.Close() }()
-	var keep, stripped bytes.Buffer
-	other := map[string]int{}
+	var keep bytes.Buffer
+	n, other := 0, map[string]int{}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
@@ -282,17 +285,9 @@ func splitTruth(t *testing.T, truth, scoped, noLinks string) map[string]int {
 			t.Fatal(err)
 		}
 		if r.Source == m1Source {
+			n++
 			keep.Write(sc.Bytes())
 			keep.WriteByte('\n')
-			var row map[string]any
-			if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
-				t.Fatal(err)
-			}
-			if a, ok := row["actor"].(map[string]any); ok {
-				delete(a, "entity_key")
-			}
-			b, _ := json.Marshal(row)
-			stripped.Write(append(b, '\n'))
 		} else {
 			other[r.Scenario]++
 		}
@@ -303,10 +298,7 @@ func splitTruth(t *testing.T, truth, scoped, noLinks string) map[string]int {
 	if err := os.WriteFile(scoped, keep.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(noLinks, stripped.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return other
+	return n, other
 }
 
 func reverseLines(t *testing.T, from, to string) {
