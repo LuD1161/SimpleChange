@@ -1,0 +1,373 @@
+// Package harness scores SimpleChange's timeline against SimpleEvents'
+// planted ground truth (ADR-0002 "Test harness and data").
+//
+// It needs a simple-events binary built from a version that has
+// `generate --timeline-truth` and `score-timeline`. Point SIMPLE_EVENTS_BIN at
+// it (or put simple-events on PATH); without one the test is skipped, with a
+// message that says how to run it. `make harness` runs it.
+package harness
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LuD1161/SimpleCore/ids"
+
+	"github.com/LuD1161/SimpleChange/internal/cli"
+	"github.com/LuD1161/SimpleChange/internal/rules"
+)
+
+// generateArgs is the fixed corpus: every change story SimpleEvents plants,
+// over the full source mix, with re-deliveries, late events and poison
+// records so the run also exercises dedupe and bad input.
+var generateArgs = []string{
+	"generate", "-n", "20000", "--seed", "3", "--end", "2026-11-01T00:00:00Z",
+	"--sources", "aws=0.5,gcp=0.2,okta=0.2,github=0.05,workspace=0.05",
+	"--scenarios", "change.okta_group_rule,change.s3_bucket_recreated,change.same_second_policy,change.failed_and_interleaved," +
+		"change.self_asserted_session,change.recycled_email,change.recycled_unseen_offboarding,change.person_connected_later",
+	"--duplicates", "0.01", "--late", "0.02", "--poison", "0.002",
+}
+
+// m1Source is the one source M1 reads. Truth rows of other sources are out
+// of scope: reported per story as not covered, never scored as misses.
+const m1Source = "aws.cloudtrail"
+
+// The run is scored twice. The structural pass scores against truth with
+// the expected actor links removed, and gates every structural metric
+// exactly: the corpus is fixed-seed and the M1 rule set covers every AWS
+// call the stories plant, so any miss, extra row, wrong merge or split, wrong
+// lifetime or wrong before value is a regression, not noise. That is why
+// recall and precision are gated at 1.0 rather than at a softer threshold.
+//
+// The full pass keeps the actor links and gates only wrong and self-asserted
+// links. Missing links are reported, not gated: ADR-0002 v3 requires
+// onBehalfOf.userId and identityStoreArn for a high-confidence link, and the
+// SimpleEvents truth at 79294a1 still links AWSReservedSSO_ sessions by role
+// name, in records that carry neither field.
+var (
+	structuralOver = []string{
+		"wrong_merges=0", "wrong_splits=0", "incarnation_errors=0", "before_errors=0", "before_from_errors=0",
+		"action_errors=0", "op_errors=0", "flag_errors=0", "extra=0", "missed=0", "self_asserted_links=0",
+	}
+	structuralUnder = []string{"row_recall=1", "row_precision=1"}
+	actorOver       = []string{"actor_links_wrong=0", "self_asserted_links=0"}
+)
+
+// DefaultOut is where each run's score line is appended, relative to the
+// module root. Override with TIMELINE_SCORE_OUT.
+const DefaultOut = "out/timeline-score.jsonl"
+
+func binary(t *testing.T) string {
+	t.Helper()
+	bin := os.Getenv("SIMPLE_EVENTS_BIN")
+	if bin == "" {
+		bin, _ = exec.LookPath("simple-events")
+	}
+	if bin == "" {
+		t.Skip("timeline harness skipped: no simple-events binary. Build one with `generate --timeline-truth` and " +
+			"`score-timeline` (SimpleEvents commit 79294a1 or later) and run: SIMPLE_EVENTS_BIN=/path/to/simple-events make harness")
+	}
+	if err := exec.Command(bin, "score-timeline", "-h").Run(); err != nil {
+		t.Skipf("timeline harness skipped: %s has no score-timeline command (%v); it needs SimpleEvents 79294a1 or later", bin, err)
+	}
+	return bin
+}
+
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// scoreReport is the part of `score-timeline --json` the harness reads.
+type scoreReport struct {
+	Gates struct {
+		Failures []string `json:"failures"`
+		Passed   bool     `json:"passed"`
+	} `json:"gates"`
+	Report struct {
+		Metrics    map[string]float64         `json:"metrics"`
+		MetricsNA  []string                   `json:"metrics_na"`
+		Merges     []string                   `json:"merges"`
+		Splits     []string                   `json:"splits"`
+		ByScenario map[string]json.RawMessage `json:"by_scenario"`
+	} `json:"report"`
+}
+
+// Line is one run's record in the score file.
+type Line struct {
+	Schema         string                     `json:"schema"`
+	RunID          string                     `json:"run_id"`
+	At             time.Time                  `json:"at"`
+	Commit         string                     `json:"commit"`
+	SimpleEvents   string                     `json:"simple_events_version"`
+	Normalizer     string                     `json:"normalizer_version"`
+	GenerateArgs   []string                   `json:"generate_args"`
+	Machine        map[string]any             `json:"machine"`
+	Scope          string                     `json:"scope"`
+	Gates          map[string][]string        `json:"gates"`
+	Passed         bool                       `json:"passed"`
+	Failures       []string                   `json:"failures"`
+	Metrics        map[string]float64         `json:"metrics"`            // full pass
+	MetricsNA      []string                   `json:"metrics_na"`         // full pass
+	ByStoryFull    map[string]json.RawMessage `json:"by_story_full"`      // full pass: errors include missing actor links
+	Structural     map[string]float64         `json:"structural_metrics"` // structural pass
+	ByStory        map[string]json.RawMessage `json:"by_story"`           // structural pass
+	NotCovered     map[string]int             `json:"not_covered"`        // story -> truth rows of other sources
+	OrderAgnostic  bool                       `json:"arrival_order_independent"`
+	IngestDuration float64                    `json:"ingest_seconds"`
+}
+
+func runCLI(t *testing.T, args ...string) string {
+	t.Helper()
+	var out, errb bytes.Buffer
+	if code := cli.Run(context.Background(), args, &out, &errb); code != 0 {
+		t.Fatalf("simple-change %v: exit %d\n%s", args, code, errb.String())
+	}
+	return errb.String()
+}
+
+func TestTimelineTruth(t *testing.T) {
+	bin := binary(t)
+	dir := t.TempDir()
+	events, truth := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "truth.jsonl")
+	gen := exec.Command(bin, append(slices.Clone(generateArgs), "-o", events, "--timeline-truth", truth)...)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("generate: %v\n%s", err, out)
+	}
+
+	// Ingest and export, once in file order and once in reverse order:
+	// nothing may depend on arrival order.
+	start := time.Now()
+	preds := filepath.Join(dir, "pred.jsonl")
+	tel := filepath.Join(dir, "telemetry.jsonl")
+	t.Log(runCLI(t, "timeline", "ingest", "--state", filepath.Join(dir, "a.jsonl"), "--telemetry", tel, "--in", events))
+	ingestSecs := time.Since(start).Seconds()
+	runCLI(t, "timeline", "export", "--state", filepath.Join(dir, "a.jsonl"), "--telemetry", tel, "--out", preds)
+	reversed := filepath.Join(dir, "reversed.jsonl")
+	reverseLines(t, events, reversed)
+	runCLI(t, "timeline", "ingest", "--state", filepath.Join(dir, "b.jsonl"), "--telemetry", "off", "--in", reversed)
+	predsB := filepath.Join(dir, "pred-b.jsonl")
+	runCLI(t, "timeline", "export", "--state", filepath.Join(dir, "b.jsonl"), "--telemetry", "off", "--out", predsB)
+	a, _ := os.ReadFile(preds)
+	b, _ := os.ReadFile(predsB)
+	orderAgnostic := bytes.Equal(a, b)
+	if !orderAgnostic {
+		t.Error("reversed input gave different predictions: the timeline depends on arrival order")
+	}
+
+	// Scope the truth to M1's source.
+	scoped, noLinks := filepath.Join(dir, "truth-aws.jsonl"), filepath.Join(dir, "truth-aws-nolinks.jsonl")
+	notCovered := splitTruth(t, truth, scoped, noLinks)
+	structural, structErr := score(t, bin, noLinks, preds, structuralOver, structuralUnder)
+	full, _ := score(t, bin, scoped, preds, actorOver, nil)
+
+	seVersion, _ := exec.Command(bin, "version").Output()
+	line := Line{
+		Schema: "simple-change.timeline-score.v1", RunID: ids.New(), At: time.Now().UTC(),
+		Commit: gitDescribe(moduleRoot(t)), SimpleEvents: strings.TrimSpace(string(seVersion)),
+		Normalizer: rules.MustDefault().NormalizerVersion, GenerateArgs: generateArgs,
+		Machine:  map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version()},
+		Scope:    "truth rows with source " + m1Source,
+		Gates:    map[string][]string{"structural_fail_over": structuralOver, "structural_fail_under": structuralUnder, "actor_fail_over": actorOver},
+		Passed:   structural.Gates.Passed && full.Gates.Passed && orderAgnostic,
+		Failures: append(slices.Clone(structural.Gates.Failures), full.Gates.Failures...),
+		Metrics:  full.Report.Metrics, MetricsNA: full.Report.MetricsNA, ByStoryFull: full.Report.ByScenario,
+		Structural: structural.Report.Metrics, ByStory: structural.Report.ByScenario,
+		NotCovered: notCovered, OrderAgnostic: orderAgnostic, IngestDuration: ingestSecs,
+	}
+	out := os.Getenv("TIMELINE_SCORE_OUT")
+	if out == "" {
+		out = filepath.Join(moduleRoot(t), DefaultOut)
+	}
+	if err := appendLine(out, line); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("score line appended to %s", out)
+	t.Logf("structural: %s", metricsText(structural.Report.Metrics))
+	t.Logf("actors:     %s", metricsText(pick(full.Report.Metrics, "actor_")))
+	for _, st := range sortedKeys(structural.Report.ByScenario) {
+		t.Logf("  %-36s %s", st, compact(structural.Report.ByScenario[st]))
+	}
+	for _, st := range sortedKeys(notCovered) {
+		t.Logf("  %-36s not covered in M1: %d truth rows from other sources", st, notCovered[st])
+	}
+	for _, m := range append(structural.Report.Merges, structural.Report.Splits...) {
+		t.Log("  ", m)
+	}
+	if !structural.Gates.Passed || !full.Gates.Passed {
+		t.Errorf("gates failed: %s\n%s", strings.Join(line.Failures, "; "), structErr)
+	}
+}
+
+// score runs score-timeline with gates and returns its JSON report and stderr.
+func score(t *testing.T, bin, truth, preds string, over, under []string) (scoreReport, string) {
+	t.Helper()
+	args := []string{"score-timeline", "--truth", truth, "--predictions", preds, "--json"}
+	for _, g := range over {
+		args = append(args, "--fail-over", g)
+	}
+	for _, g := range under {
+		args = append(args, "--fail-under", g)
+	}
+	cmd := exec.Command(bin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	var exitErr *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &exitErr) {
+		t.Fatalf("score-timeline: %v", runErr)
+	}
+	var rep scoreReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("score-timeline output: %v\n%s\n%s", err, stdout.String(), stderr.String())
+	}
+	return rep, stderr.String()
+}
+
+func pick(m map[string]float64, prefix string) map[string]float64 {
+	out := map[string]float64{}
+	for k, v := range m {
+		if strings.HasPrefix(k, prefix) || k == "self_asserted_links" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func compact(raw json.RawMessage) string {
+	var b bytes.Buffer
+	if json.Compact(&b, raw) != nil {
+		return string(raw)
+	}
+	return b.String()
+}
+
+// splitTruth writes the truth rows of M1's source to scoped, and the same
+// rows without their expected actor links to noLinks, and returns, per story,
+// how many rows came from other sources.
+func splitTruth(t *testing.T, truth, scoped, noLinks string) map[string]int {
+	t.Helper()
+	in, err := os.Open(truth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	var keep, stripped bytes.Buffer
+	other := map[string]int{}
+	sc := bufio.NewScanner(in)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var r struct {
+			Source   string `json:"source"`
+			Scenario string `json:"scenario"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Source == m1Source {
+			keep.Write(sc.Bytes())
+			keep.WriteByte('\n')
+			var row map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
+				t.Fatal(err)
+			}
+			if a, ok := row["actor"].(map[string]any); ok {
+				delete(a, "entity_key")
+			}
+			b, _ := json.Marshal(row)
+			stripped.Write(append(b, '\n'))
+		} else {
+			other[r.Scenario]++
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scoped, keep.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(noLinks, stripped.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return other
+}
+
+func reverseLines(t *testing.T, from, to string) {
+	t.Helper()
+	b, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	slices.Reverse(lines)
+	if err := os.WriteFile(to, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendLine(path string, l Line) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	b, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// gitDescribe is the module's commit, with +dirty for a modified tree, or
+// "unknown" outside a git checkout.
+func gitDescribe(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "unknown"
+	}
+	rev := strings.TrimSpace(string(out))
+	if st, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--untracked-files=no").Output(); err == nil && len(bytes.TrimSpace(st)) > 0 {
+		rev += "+dirty"
+	}
+	return rev
+}
+
+func metricsText(m map[string]float64) string {
+	var parts []string
+	for _, k := range sortedKeys(m) {
+		parts = append(parts, fmt.Sprintf("%s=%g", k, m[k]))
+	}
+	return strings.Join(parts, " ")
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
