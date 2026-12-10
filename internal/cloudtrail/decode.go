@@ -19,15 +19,22 @@ const (
 	KindMalformed             // not valid JSON, or a CloudTrail record that cannot be read
 )
 
-// wire accepts the three shapes a CloudTrail record arrives in, in one
-// decode: the raw record (S3 trail files, SimpleEvents --format raw), the
-// EventBridge envelope ("detail"), and a LookupEvents item, whose record is
-// a JSON string in "CloudTrailEvent".
-type wire struct {
-	Record
-	Detail          *Record `json:"detail"`
-	DetailType      string  `json:"detail-type"`
-	CloudTrailEvent string  `json:"CloudTrailEvent"`
+// probe finds which of the three shapes an object is, without decoding any
+// record field: the raw record (S3 trail files, SimpleEvents --format raw),
+// the EventBridge envelope ("detail"), or a LookupEvents item, whose record
+// is a JSON string in "CloudTrailEvent".
+//
+// Every field is a json.RawMessage on purpose. encoding/json matches names
+// case-insensitively, so a LookupEvents item's own top-level fields
+// ("ReadOnly":"false", "EventTime": epoch seconds) would otherwise land on
+// record fields of another type and fail the whole item. Only the chosen
+// payload is decoded into a Record.
+type probe struct {
+	CloudTrailEvent json.RawMessage `json:"CloudTrailEvent"`
+	DetailType      json.RawMessage `json:"detail-type"`
+	Detail          json.RawMessage `json:"detail"`
+	EventSource     json.RawMessage `json:"eventSource"`
+	EventVersion    json.RawMessage `json:"eventVersion"`
 }
 
 // ErrNotRecord is returned by Parse for valid JSON that is not a CloudTrail
@@ -36,24 +43,30 @@ var ErrNotRecord = errors.New("not a CloudTrail record")
 
 // Parse reads one JSON object in any of the accepted shapes.
 func Parse(data []byte) (*Record, error) {
-	var w wire
-	if err := json.Unmarshal(data, &w); err != nil {
+	var p probe
+	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("cloudtrail: %w", err)
 	}
+	var payload []byte
 	switch {
-	case w.CloudTrailEvent != "":
-		var r Record
-		if err := json.Unmarshal([]byte(w.CloudTrailEvent), &r); err != nil {
+	case len(p.CloudTrailEvent) > 0 && p.CloudTrailEvent[0] == '"':
+		var s string
+		if err := json.Unmarshal(p.CloudTrailEvent, &s); err != nil {
 			return nil, fmt.Errorf("cloudtrail: LookupEvents CloudTrailEvent: %w", err)
 		}
-		return check(&r)
-	case w.Detail != nil && w.DetailType != "":
-		return check(w.Detail)
-	case w.EventSource != "" || w.EventVersion != "":
-		r := w.Record
-		return check(&r)
+		payload = []byte(s)
+	case len(p.DetailType) > 0 && len(p.Detail) > 0 && p.Detail[0] == '{':
+		payload = p.Detail
+	case len(p.EventSource) > 0 || len(p.EventVersion) > 0:
+		payload = data
+	default:
+		return nil, ErrNotRecord
 	}
-	return nil, ErrNotRecord
+	var r Record
+	if err := json.Unmarshal(payload, &r); err != nil {
+		return nil, fmt.Errorf("cloudtrail: %w", err)
+	}
+	return check(&r)
 }
 
 // check requires the fields every timeline row depends on.
@@ -73,40 +86,81 @@ type Item struct {
 	Index int
 }
 
-// maxLine bounds one JSONL line. CloudTrail records are capped well below
-// this; a longer line is reported as malformed rather than read into memory.
+// maxLine bounds one JSONL line. CloudTrail caps a record well below this
+// (256 KB per event); a longer line is skipped and reported as malformed,
+// never read into memory whole and never fatal to the run.
 const maxLine = 16 << 20
+
+// errLineTooLong is the error of a skipped over-long line.
+var errLineTooLong = fmt.Errorf("%w: line over %d bytes", ErrTooLarge, maxLine)
 
 // ReadJSONL calls fn for every non-empty line of r. It never stops on a bad
 // line: each one is reported as KindMalformed or KindNotRecord, so one
-// poison record cannot hide the rest of a file.
+// poison record cannot hide the rest of a file. Only a read error or an
+// error from fn stops it.
 func ReadJSONL(r io.Reader, fn func(Item) error) error {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
-	line := 0
-	for sc.Scan() {
-		line++
-		b := bytes.TrimSpace(sc.Bytes())
-		if len(b) == 0 {
-			continue
+	br := bufio.NewReaderSize(r, 64<<10)
+	var buf []byte
+	line, tooLong := 0, false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(chunk) > maxLine {
+				tooLong, buf = true, buf[:0]
+			} else {
+				buf = append(buf, chunk...)
+			}
 		}
-		if err := fn(classify(b, line)); err != nil {
-			return err
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue // the line goes on
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("cloudtrail: reading line %d: %w", line+1, err)
+		}
+		if len(chunk) > 0 || len(buf) > 0 || tooLong {
+			line++
+			var it Item
+			switch b := bytes.TrimSpace(buf); {
+			case tooLong:
+				it = Item{Kind: KindMalformed, Err: errLineTooLong, Index: line}
+			case len(b) == 0:
+				it.Kind = -1
+			default:
+				it = classify(b, line)
+			}
+			if it.Kind >= 0 {
+				if ferr := fn(it); ferr != nil {
+					return ferr
+				}
+			}
+		}
+		buf, tooLong = buf[:0], false
+		if err != nil {
+			return nil // io.EOF
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return fmt.Errorf("cloudtrail: reading line %d: %w", line+1, err)
-	}
-	return nil
 }
+
+// MaxDocument caps the decompressed size of one JSON document input (.json,
+// .json.gz). A document is decoded whole, so the cap bounds memory: an
+// oversized or decompression-bomb input fails with ErrTooLarge instead of
+// being read. CloudTrail delivers S3 log files far below it; use JSONL for
+// larger inputs, which streams.
+var MaxDocument int64 = 256 << 20
+
+// ErrTooLarge is returned for an input over a size cap.
+var ErrTooLarge = errors.New("cloudtrail: input over the size cap")
 
 // ReadDocument reads one JSON document: a single record, an array of
 // records, a CloudTrail log file ({"Records": [...]}) or a LookupEvents
 // response ({"Events": [...]}).
 func ReadDocument(r io.Reader, fn func(Item) error) error {
-	data, err := io.ReadAll(r)
+	data, err := io.ReadAll(io.LimitReader(r, MaxDocument+1))
 	if err != nil {
 		return fmt.Errorf("cloudtrail: %w", err)
+	}
+	if int64(len(data)) > MaxDocument {
+		return fmt.Errorf("%w: a JSON document over %d bytes", ErrTooLarge, MaxDocument)
 	}
 	data = bytes.TrimSpace(data)
 	var items []json.RawMessage
