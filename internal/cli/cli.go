@@ -50,7 +50,7 @@ type common struct {
 }
 
 func (c *common) register(fs *flag.FlagSet) {
-	fs.StringVar(&c.state, "state", DefaultState, "timeline snapshot file (JSONL) that keeps rows and coverage between runs")
+	fs.StringVar(&c.state, "state", DefaultState, "timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it")
 	fs.StringVar(&c.org, "org", "local", "org id the rows belong to")
 	fs.StringVar(&c.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 	fs.StringVar(&c.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
@@ -278,8 +278,10 @@ func loadState(path string) (*store.Memory, error) {
 	return m, nil
 }
 
-// saveState writes the snapshot to a temporary file and renames it into
-// place, so an interrupted run never leaves a half-written state.
+// saveState writes the snapshot to a temporary file, syncs it to disk and
+// renames it into place, then syncs the directory, so neither an
+// interrupted run nor a power loss leaves a half-written or empty state.
+// The caller holds the state lock (lockState).
 func saveState(path string, m *store.Memory) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -293,11 +295,19 @@ func saveState(path string, m *store.Memory) error {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
 }
 
 // writeTelemetry appends the run summary. Telemetry problems are reported
@@ -348,6 +358,11 @@ func runIngest(e *env, o any) (err error) {
 		tel = telemetry.NewIngest(e.started)
 	}
 	defer func() { e.writeTelemetry(&opts.common, string(mode), tel, nil, err) }()
+	unlock, err := lockState(e.ctx, opts.state)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := loadState(opts.state)
 	if err != nil {
 		return err

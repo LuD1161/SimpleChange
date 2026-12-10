@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -318,4 +320,56 @@ func TestTelemetryOnError(t *testing.T) {
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Errorf("state saved after a failed run: %v", err)
 	}
+}
+
+// Concurrent ingests into one state file each read, change and write the
+// whole snapshot. Without a lock, the last writer drops the others' rows.
+func TestConcurrentIngestKeepsEveryRow(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	const n = 12
+	var wg sync.WaitGroup
+	codes := make([]int, n)
+	for i := range n {
+		in := filepath.Join(dir, fmt.Sprintf("in%d.jsonl", i))
+		rec := fmt.Sprintf(`{"eventVersion":"1.10","eventID":"e%d","eventTime":"2026-10-25T00:00:%02dZ","eventSource":"s3.amazonaws.com","eventName":"CreateBucket","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b%d"},"userIdentity":{"type":"Root","arn":"arn:aws:iam::111111111111:root"}}`, i, i, i)
+		if err := os.WriteFile(in, []byte(rec+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = sc(t, "timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in).code
+		}()
+	}
+	wg.Wait()
+	for i, c := range codes {
+		if c != 0 {
+			t.Fatalf("ingest %d exited %d", i, c)
+		}
+	}
+	out := sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--out", "-")
+	if got := strings.Count(out.stdout, "\n"); got != n {
+		t.Errorf("state holds %d rows after %d concurrent ingests, want %d", got, n, n)
+	}
+}
+
+// The lock is exclusive: a second holder waits until the first lets go.
+func TestStateLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "s.jsonl")
+	unlock, err := lockState(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := lockState(ctx, path); err == nil {
+		t.Fatal("a second lock was granted while the first is held")
+	}
+	unlock()
+	unlock2, err := lockState(context.Background(), path)
+	if err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+	unlock2()
 }

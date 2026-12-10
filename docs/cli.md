@@ -32,7 +32,7 @@ simple-change timeline ingest --in events.jsonl
   -org string
     	org id the rows belong to (default "local")
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs (default ".simple-change/timeline.jsonl")
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -window-from string
@@ -65,7 +65,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -org string
     	org id the rows belong to (default "local")
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs (default ".simple-change/timeline.jsonl")
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
@@ -86,7 +86,7 @@ simple-change timeline export --out pred.jsonl
   -out string
     	output file, - for stdout (default "-")
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs (default ".simple-change/timeline.jsonl")
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
