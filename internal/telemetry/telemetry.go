@@ -58,14 +58,17 @@ type Ingest struct {
 	EventsUnclassified   atomic.Uint64 // writes the rule set does not list: counted, never written
 	EventsClassified     atomic.Uint64 // calls the rule set lists as changes
 	EventsSubjectError   atomic.Uint64 // change rules whose subject could not be filled from the record
-	RowsWritten          atomic.Uint64 // rows inserted or replaced
-	RowsDeduplicated     atomic.Uint64 // rows already stored with the same content (re-delivery)
-	RowsReplaced         atomic.Uint64 // rows rewritten because their event was normalized again
-	RowsRemoved          atomic.Uint64 // stale rows dropped by a re-normalize
-	RowsSuccess          atomic.Uint64 // rows with outcome success
-	RowsFailedOutcome    atomic.Uint64 // rows with outcome failure
-	RowsAfterUnknown     atomic.Uint64 // success rows with at least one after_known=false path
-	firstRowNanos        atomic.Int64  // time from run start to the first stored row
+	// failed calls that named no subject: a failed create whose resource id is
+	// only in the (null) response. No row is written; nothing was created.
+	EventsFailedNoSubject atomic.Uint64
+	RowsWritten           atomic.Uint64 // rows inserted or replaced
+	RowsDeduplicated      atomic.Uint64 // rows already stored with the same content (re-delivery)
+	RowsReplaced          atomic.Uint64 // rows rewritten because their event was normalized again
+	RowsRemoved           atomic.Uint64 // stale rows dropped by a re-normalize
+	RowsSuccess           atomic.Uint64 // rows with outcome success
+	RowsFailedOutcome     atomic.Uint64 // rows with outcome failure
+	RowsAfterUnknown      atomic.Uint64 // success rows with at least one after_known=false path
+	firstRowNanos         atomic.Int64  // time from run start to the first stored row
 
 	evidence [numEvidence]atomic.Uint64
 	lag      [lagBuckets]atomic.Uint64
@@ -232,7 +235,8 @@ func Fields() [][2]string {
 		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
 		{"ingest.events_unclassified", "Writes the rule set does not list. Counted, never written; names in unclassified_event_names."},
 		{"ingest.events_classified", "Calls the rule set lists as changes."},
-		{"ingest.events_subject_error", "Change rules whose subject could not be built from the record."},
+		{"ingest.events_subject_error", "Successful changes whose subject could not be built from the record (a rule or record problem worth a look)."},
+		{"ingest.events_failed_no_subject", "Failed calls with no subject, so no row: a failed create (RunInstances, CreateSecurityGroup) whose resource id would only be in the response, which is null. Nothing was created."},
 		{"ingest.rows_written", "Rows inserted or replaced in the store."},
 		{"ingest.rows_deduplicated", "Rows already stored with the same content (a re-delivery)."},
 		{"ingest.rows_replaced", "Rows rewritten because their event was normalized again with different results."},
@@ -278,7 +282,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"records_not_cloudtrail": ing.RecordsNotCloudTrail.Load(), "events_read": ing.EventsRead.Load(),
 			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
-			"events_subject_error": ing.EventsSubjectError.Load(), "rows_written": ing.RowsWritten.Load(),
+			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "rows_written": ing.RowsWritten.Load(),
 			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
 			"rows_removed": ing.RowsRemoved.Load(), "rows_success": ing.RowsSuccess.Load(),
 			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),

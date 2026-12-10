@@ -380,9 +380,9 @@ func runIngest(e *env, o any) (err error) {
 		return err
 	}
 	if tel != nil {
-		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified, %d not CloudTrail, %d malformed\n",
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified, %d not CloudTrail, %d malformed, %d failed calls with no subject (no row)\n",
 			tel.RecordsRead.Load(), tel.EventsRead.Load(), tel.RowsWritten.Load(), tel.RowsDeduplicated.Load(),
-			tel.EventsUnclassified.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load())
+			tel.EventsUnclassified.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load(), tel.EventsFailedNoSubject.Load())
 	}
 	return nil
 }

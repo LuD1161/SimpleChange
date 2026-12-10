@@ -94,7 +94,12 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 		})
 	}
 	if tel != nil {
-		if len(errs) > 0 {
+		switch {
+		case len(rows) == 0 && outcome == timeline.OutcomeFailure:
+			// A failed call that names its subject only in the response
+			// (a failed create) leaves no row: nothing was created.
+			tel.EventsFailedNoSubject.Add(1)
+		case len(errs) > 0:
 			tel.EventsSubjectError.Add(1)
 		}
 		for i := range rows {

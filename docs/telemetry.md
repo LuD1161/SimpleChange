@@ -16,7 +16,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
 | `ingest.events_unclassified` | Writes the rule set does not list. Counted, never written; names in unclassified_event_names. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |
-| `ingest.events_subject_error` | Change rules whose subject could not be built from the record. |
+| `ingest.events_subject_error` | Successful changes whose subject could not be built from the record (a rule or record problem worth a look). |
+| `ingest.events_failed_no_subject` | Failed calls with no subject, so no row: a failed create (RunInstances, CreateSecurityGroup) whose resource id would only be in the response, which is null. Nothing was created. |
 | `ingest.rows_written` | Rows inserted or replaced in the store. |
 | `ingest.rows_deduplicated` | Rows already stored with the same content (a re-delivery). |
 | `ingest.rows_replaced` | Rows rewritten because their event was normalized again with different results. |

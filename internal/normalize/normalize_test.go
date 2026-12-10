@@ -200,3 +200,17 @@ func TestPolicyVersions(t *testing.T) {
 		t.Errorf("DeletePolicyVersion: %+v", got)
 	}
 }
+
+// A failed create whose subject is only in the response (RunInstances,
+// CreateSecurityGroup) has no subject and so no row. That is expected, not a
+// rule error, and is counted on its own.
+func TestFailedCreateWithoutSubject(t *testing.T) {
+	tel := telemetry.NewIngest(observed)
+	rows, res := newN(tel).Normalize(parse(t, `{`+head+`,"eventSource":"ec2.amazonaws.com","eventName":"RunInstances","errorCode":"Client.UnauthorizedOperation","requestParameters":{"instanceType":"t3.micro"},"responseElements":null}`), "ref", observed)
+	if res != Change || len(rows) != 0 {
+		t.Fatalf("%v %+v", res, rows)
+	}
+	if tel.EventsFailedNoSubject.Load() != 1 || tel.EventsSubjectError.Load() != 0 {
+		t.Errorf("failed no subject %d, subject errors %d", tel.EventsFailedNoSubject.Load(), tel.EventsSubjectError.Load())
+	}
+}
