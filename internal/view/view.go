@@ -217,10 +217,12 @@ type builder struct {
 	states  map[string]pathState
 	initial pathState
 	open    bool
-	// tiePaths are paths written by two or more rows of the current
-	// same-second group; tiePre is each one's state before the group.
+	// tiePaths are the paths whose value after the current same-second
+	// group depends on the order of its rows; tiePre is each one's state
+	// before the group's first update, captured once (tieSeen).
 	tiePaths map[string]tiePath
 	tiePre   map[string]pathState
+	tieSeen  bool
 }
 
 // tiePath is one path written by several rows of a same-second group.
@@ -260,7 +262,7 @@ func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Se
 			j++
 		}
 		grp := rows[i:j]
-		b.tiePaths, b.tiePre = nil, nil
+		b.tiePaths, b.tiePre, b.tieSeen = nil, nil, false
 		if len(grp) > 1 {
 			grp = orderTie(grp, b.open)
 			b.tiePaths, b.tiePre = sharedPaths(grp), map[string]pathState{}
@@ -269,6 +271,7 @@ func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Se
 		for k := range grp {
 			b.add(&grp[k])
 		}
+		b.settleTie(grp[0].OccurredAt)
 		b.flag(first, len(grp) > 1)
 		i = j
 	}
@@ -326,33 +329,58 @@ func orderTie(grp []timeline.Row, open bool) []timeline.Row {
 	return append(out, failed...)
 }
 
-// sharedPaths returns the paths two or more successful rows of a group
-// write.
+// sharedPaths returns the paths whose value after a same-second group
+// depends on the order of its successful updates:
+//
+//   - a path two rows write, unless every write is an add, or every write is
+//     a remove, on one collection: those commute;
+//   - with a whole-entity write ("*") in the group, every path another row
+//     writes. "*" leaves every path unknown, so if it came last the path is
+//     unknown, and if it came first the path holds the other row's value:
+//     the result is one of those, which is unknown.
 func sharedPaths(grp []timeline.Row) map[string]tiePath {
-	by := map[string]tiePath{}
+	type acc struct {
+		tiePath
+		ops map[string]bool
+	}
+	by := map[string]*acc{}
+	var starIDs []string
 	for _, r := range grp {
 		if !r.Succeeded() || r.Action == "create" || r.Action == "delete" {
 			continue
 		}
 		for _, c := range r.Changed {
 			if c.Path == timeline.AnyPath {
+				starIDs = append(starIDs, r.SourceEventID)
 				continue
 			}
-			tp, ok := by[c.Path]
-			if !ok {
-				tp.known = true
+			a := by[c.Path]
+			if a == nil {
+				a = &acc{tiePath: tiePath{known: true}, ops: map[string]bool{}}
+				by[c.Path] = a
 			}
-			tp.ids = append(tp.ids, r.SourceEventID)
-			tp.known = tp.known && c.AfterKnown
-			by[c.Path] = tp
+			op := c.Op
+			if op == "" {
+				op = timeline.OpSet
+			}
+			a.ops[op] = true
+			a.ids = append(a.ids, r.SourceEventID)
+			a.known = a.known && c.AfterKnown
 		}
 	}
-	for p, tp := range by {
-		if len(tp.ids) < 2 {
-			delete(by, p)
+	out := map[string]tiePath{}
+	for p, a := range by {
+		switch {
+		case len(starIDs) > 0:
+			out[p] = tiePath{ids: append(slices.Clone(a.ids), starIDs...), known: false}
+		case len(a.ids) < 2:
+		case len(a.ops) == 1 && (a.ops[timeline.OpAdd] || a.ops[timeline.OpRemove]):
+			// Adds alone, or removes alone, give the same collection in any order.
+		default:
+			out[p] = a.tiePath
 		}
 	}
-	return by
+	return out
 }
 
 // newIncarnation starts a lifetime. Ids are unique within the entity: a
@@ -408,6 +436,18 @@ func (b *builder) add(r *timeline.Row) {
 		}
 		return
 	}
+	if b.tiePaths != nil && !b.tieSeen {
+		// The group's first update: every tie path's value before the
+		// group is its state now, whichever row of the tie touches it first.
+		b.tieSeen = true
+		for p := range b.tiePaths {
+			st, ok := b.states[p]
+			if !ok {
+				st = b.initial
+			}
+			b.tiePre[p] = st
+		}
+	}
 	for j := range rv.Changes {
 		c := &rv.Changes[j]
 		if c.Path == timeline.AnyPath {
@@ -423,7 +463,7 @@ func (b *builder) add(r *timeline.Row) {
 		}
 		tp, tie := b.tiePaths[c.Path]
 		if tie {
-			c.Before = b.tieBefore(r, c.Path, st, tp)
+			c.Before = b.tieBefore(r, c.Path, tp)
 		} else {
 			c.Before = b.before(st, r.OccurredAt)
 		}
@@ -435,25 +475,35 @@ func (b *builder) add(r *timeline.Row) {
 			next.known = c.AfterKnown
 		}
 		next.reason = reasonFor(next.known)
-		if tie {
-			// After the tie the value is whichever write came last.
-			next = pathState{at: r.OccurredAt, reason: BeforeOrderAmbiguous}
-			if tp.known {
-				next.oneOf = tp.ids
-			}
-		}
-		b.states[c.Path] = next
+		b.states[c.Path] = next // a tie path is settled after the group (settleTie)
 	}
 }
 
-// before derives a before value from a path's state at time t.
+// settleTie sets the state of every tie path after a same-second group:
+// whichever write came last, which is one of the tie's values when all are
+// known, and unknown otherwise. It does not depend on the order the rows
+// were applied in.
+func (b *builder) settleTie(at time.Time) {
+	if !b.tieSeen || !b.open {
+		return
+	}
+	for p, tp := range b.tiePaths {
+		st := pathState{at: at, reason: BeforeOrderAmbiguous}
+		if tp.known {
+			st.oneOf = tp.ids
+		}
+		b.states[p] = st
+	}
+}
+
+// before derives a before value from a path's state at time t. A coverage
+// gap since the state was set takes precedence over everything else.
 func (b *builder) before(st pathState, t time.Time) *Before {
 	if st.oneOf != nil || st.reason == BeforeOrderAmbiguous {
-		bf := &Before{Reason: BeforeOrderAmbiguous}
-		if st.oneOf != nil && b.covered(st.at, t) {
-			bf.OneOf = st.oneOf
+		if !b.covered(st.at, t) {
+			return &Before{Reason: BeforeCoverageGap}
 		}
-		return bf
+		return &Before{Reason: BeforeOrderAmbiguous, OneOf: st.oneOf}
 	}
 	bf := &Before{Known: st.known, Reason: st.reason}
 	if st.known {
@@ -469,13 +519,11 @@ func (b *builder) before(st pathState, t time.Time) *Before {
 // tieBefore is the before of one write of a path that other rows of the
 // same second also write: the value before the tie, or one of theirs. It is
 // never a single known row, because the log cannot order the writes.
-func (b *builder) tieBefore(r *timeline.Row, path string, st pathState, tp tiePath) *Before {
-	pre, seen := b.tiePre[path]
-	if !seen {
-		pre = st
-		b.tiePre[path] = pre
+func (b *builder) tieBefore(r *timeline.Row, path string, tp tiePath) *Before {
+	prior := b.before(b.tiePre[path], r.OccurredAt)
+	if prior.Reason == BeforeCoverageGap {
+		return prior
 	}
-	prior := b.before(pre, r.OccurredAt)
 	bf := &Before{Reason: BeforeOrderAmbiguous}
 	if !prior.Known || !tp.known {
 		return bf
@@ -490,8 +538,9 @@ func (b *builder) tieBefore(r *timeline.Row, path string, st pathState, tp tiePa
 }
 
 // flag marks the successful rows of a same-second group when their order
-// matters: different actors, a create or delete among them, or a path two
-// of them write.
+// matters: different actors, a create or delete among them, or a path whose
+// value depends on their order (sharedPaths), including any path written
+// next to a whole-entity write.
 func (b *builder) flag(first int, isTie bool) {
 	if !isTie {
 		return

@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"sort"
 	"testing"
 	"time"
 
@@ -527,4 +528,98 @@ func TestCreateDeleteCreateOneSecond(t *testing.T) {
 // incCreate is the source_event_id of the create row of lifetime i.
 func incCreate(e *Entity, i int) string {
 	return e.Rows[e.Incarnations[i].Rows[0]].Row.SourceEventID
+}
+
+// inOrder sorts rows into stored timeline order (time, then event id), as
+// store.EntityRows returns them.
+func inOrder(rows ...timeline.Row) []timeline.Row {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if !rows[i].OccurredAt.Equal(rows[j].OccurredAt) {
+			return rows[i].OccurredAt.Before(rows[j].OccurredAt)
+		}
+		return rows[i].SourceEventID < rows[j].SourceEventID
+	})
+	return rows
+}
+
+// A whole-entity write ("*") and a write of p in one second, same actor (for
+// example ModifyInstanceAttribute and CreateTags on one instance). If "*"
+// came last, p is unknown afterwards; if p came last, p is the write's
+// value. So p after the second is one of those, which includes an unknown,
+// and the result must not depend on which event id sorts first.
+func TestStarTieWithPathWrite(t *testing.T) {
+	for _, ids := range [][2]string{{"a-star", "b-p"}, {"b-star", "a-p"}} {
+		star, pw := ids[0], ids[1]
+		e := Build("o", subject, inOrder(
+			mk("c0", 0, "create"),
+			mk("p0", 1, "update", path("p", true)),
+			mk(star, 2, "update", path(timeline.AnyPath, false)),
+			mk(pw, 2, "update", path("p", true)),
+			mk("z", 3, "update", path("p", true)),
+		), all, rs, nil)
+		if b := before(t, e, "z", "p"); b.Known || b.Reason != BeforeOrderAmbiguous || len(b.OneOf) != 0 {
+			t.Errorf("%v: z before %+v, want unknown, order_ambiguous", ids, b)
+		}
+		if b := before(t, e, pw, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || len(b.OneOf) != 0 {
+			t.Errorf("%v: %s before %+v, want unknown, order_ambiguous", ids, pw, b)
+		}
+		if !flagged(e, star) || !flagged(e, pw) || flagged(e, "z") {
+			t.Errorf("%v: a same-second whole-entity write is not flagged", ids)
+		}
+	}
+	// A path the tie's other rows do not write is simply unknown after "*".
+	e := Build("o", subject, inOrder(
+		mk("c0", 0, "create"),
+		mk("q0", 1, "update", path("q", true)),
+		mk("s", 2, "update", path(timeline.AnyPath, false)),
+		mk("w", 2, "update", path("p", true)),
+		mk("z", 3, "update", path("q", true)),
+	), all, rs, nil)
+	if b := before(t, e, "z", "q"); b.Known || b.Reason != BeforeNotInLog {
+		t.Errorf("q after a whole-entity write: %+v", b)
+	}
+}
+
+// A coverage gap after a same-second tie is a coverage gap, not an
+// ordering problem: the gap takes precedence.
+func TestGapAfterTie(t *testing.T) {
+	tel := &telemetry.Read{}
+	e := Build("o", subject, inOrder(
+		mk("c0", 0, "create"),
+		mk("w1", 1, "update", path("p", true)),
+		mk("w2", 1, "update", path("p", true)),
+		mk("z", 50, "update", path("p", true)),
+	), covered([2]int{-10, 10}, [2]int{40, 60}), rs, tel)
+	if b := before(t, e, "z", "p"); b.Known || b.Reason != BeforeCoverageGap || len(b.OneOf) != 0 {
+		t.Errorf("z before %+v, want coverage_gap", b)
+	}
+	if tel.BeforeUnknownGap.Load() != 1 {
+		t.Errorf("gap counter %d", tel.BeforeUnknownGap.Load())
+	}
+}
+
+// Two adds (or two removes) on one collection in one second commute: the
+// result is the same in either order, so they are not shown as "one of" and
+// not flagged. An add and a remove, or a set, still conflict.
+func TestCommutingCollectionWrites(t *testing.T) {
+	const col = "attachedPolicies"
+	for name, c := range map[string]struct {
+		a, b      string
+		ambiguous bool
+	}{
+		"two adds":       {timeline.OpAdd, timeline.OpAdd, false},
+		"two removes":    {timeline.OpRemove, timeline.OpRemove, false},
+		"add and remove": {timeline.OpAdd, timeline.OpRemove, true},
+		"set and add":    {timeline.OpSet, timeline.OpAdd, true},
+	} {
+		e := Build("o", subject, inOrder(
+			mk("c0", 0, "create", path(col, true)),
+			mk("x1", 1, "update", pathOp(col, c.a, true)),
+			mk("x2", 1, "update", pathOp(col, c.b, true)),
+		), all, rs, nil)
+		got := flagged(e, "x1") || before(t, e, "x2", col).Reason == BeforeOrderAmbiguous
+		if got != c.ambiguous {
+			t.Errorf("%s: ambiguous %v, want %v (%+v)", name, got, c.ambiguous, before(t, e, "x2", col))
+		}
+	}
 }
