@@ -36,9 +36,9 @@ simple-change timeline ingest --in events.jsonl
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -window-from string
-    	RFC 3339 start of the span the input covers (default: earliest eventTime)
+    	RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file
   -window-to string
-    	RFC 3339 end of the span the input covers (default: latest eventTime)
+    	RFC 3339 end of the span the inputs fully cover; see --window-from
 ```
 
 ## simple-change timeline show

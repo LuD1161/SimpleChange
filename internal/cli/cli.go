@@ -96,8 +96,8 @@ func Commands() []*Command {
 				o.register(fs)
 				fs.Var(&o.in, "in", "input file; repeat for several (.json is one document, anything else JSONL)")
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
-				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the input covers (default: earliest eventTime)")
-				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the input covers (default: latest eventTime)")
+				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
+				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
 				return o
 			},
 			run: runIngest,
