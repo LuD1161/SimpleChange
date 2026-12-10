@@ -1,0 +1,454 @@
+// Package cli implements the simple-change command line.
+package cli
+
+//go:generate go run ../gendocs -out ../../docs
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
+	"strings"
+	"time"
+
+	"github.com/LuD1161/SimpleCore/ids"
+
+	"github.com/LuD1161/SimpleChange/internal/export"
+	"github.com/LuD1161/SimpleChange/internal/ingest"
+	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+	"github.com/LuD1161/SimpleChange/internal/view"
+)
+
+// Default paths, relative to the working directory.
+const (
+	DefaultState     = ".simple-change/timeline.jsonl"
+	DefaultTelemetry = ".simple-change/telemetry.jsonl"
+)
+
+// Command is one subcommand. The CLI reference (docs/cli.md) is generated
+// from Commands.
+type Command struct {
+	Name    string // "timeline ingest"
+	Summary string
+	Example string
+	flags   func(fs *flag.FlagSet) any
+	run     func(e *env, opts any) error
+}
+
+// common flags every timeline command takes.
+type common struct {
+	state, telemetry, org, cpuprofile string
+}
+
+func (c *common) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.state, "state", DefaultState, "timeline snapshot file (JSONL) that keeps rows and coverage between runs")
+	fs.StringVar(&c.org, "org", "local", "org id the rows belong to")
+	fs.StringVar(&c.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
+	fs.StringVar(&c.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
+
+type ingestOpts struct {
+	common
+	in             multi
+	mode           string
+	from, to       string
+	windowFromTime time.Time
+	windowToTime   time.Time
+}
+
+type showOpts struct {
+	common
+	entity string
+	all    bool
+	at     string
+	json   bool
+}
+
+type exportOpts struct {
+	common
+	out string
+}
+
+// Commands lists the subcommands.
+func Commands() []*Command {
+	return []*Command{
+		{
+			Name:    "timeline ingest",
+			Summary: "Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline. Calls the rule set does not list are counted as unclassified, never written.",
+			Example: "simple-change timeline ingest --in events.jsonl",
+			flags: func(fs *flag.FlagSet) any {
+				o := &ingestOpts{}
+				o.register(fs)
+				fs.Var(&o.in, "in", "input file; repeat for several (.json is one document, anything else JSONL)")
+				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
+				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the input covers (default: earliest eventTime)")
+				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the input covers (default: latest eventTime)")
+				return o
+			},
+			run: runIngest,
+		},
+		{
+			Name:    "timeline show",
+			Summary: "Print one entity's timeline: incarnations, each change with its derived before value, flags and actor resolution.",
+			Example: "simple-change timeline show --entity arn:aws:s3:::example-bucket",
+			flags: func(fs *flag.FlagSet) any {
+				o := &showOpts{}
+				o.register(fs)
+				fs.StringVar(&o.entity, "entity", "", "subject as the source names it, for example an ARN (required)")
+				fs.BoolVar(&o.all, "all", false, "show every incarnation, not only the current one")
+				fs.StringVar(&o.at, "at", "", "show the incarnation holding the row at this RFC 3339 time (a stable link)")
+				fs.BoolVar(&o.json, "json", false, "print the derived view as JSON")
+				return o
+			},
+			run: runShow,
+		},
+		{
+			Name:    "timeline export",
+			Summary: "Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.",
+			Example: "simple-change timeline export --out pred.jsonl",
+			flags: func(fs *flag.FlagSet) any {
+				o := &exportOpts{}
+				o.register(fs)
+				fs.StringVar(&o.out, "out", "-", "output file, - for stdout")
+				return o
+			},
+			run: runExport,
+		},
+	}
+}
+
+// FlagSet returns a command's flag set, for docs.
+func (c *Command) FlagSet(out io.Writer) (*flag.FlagSet, any) {
+	fs := flag.NewFlagSet("simple-change "+c.Name, flag.ContinueOnError)
+	fs.SetOutput(out)
+	o := c.flags(fs)
+	return fs, o
+}
+
+type env struct {
+	ctx            context.Context
+	stdout, stderr io.Writer
+	log            *slog.Logger
+	now            func() time.Time
+	args           []string
+	command        string
+	started        time.Time
+	rules          *rules.Set
+}
+
+// Usage is the top-level help text.
+func Usage() string {
+	var b strings.Builder
+	b.WriteString("simple-change: who changed what, and was it planned\n\nUsage:\n")
+	for _, c := range Commands() {
+		fmt.Fprintf(&b, "  simple-change %-16s %s\n", c.Name, firstSentence(c.Summary))
+	}
+	b.WriteString("  simple-change version          print the build version and rule-set version\n")
+	b.WriteString("\nRun `simple-change <command> -h` for a command's flags.\n")
+	return b.String()
+}
+
+func firstSentence(s string) string {
+	if i := strings.Index(s, ". "); i >= 0 {
+		return s[:i+1]
+	}
+	return s
+}
+
+// Run runs the CLI and returns the exit code.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return run(ctx, args, stdout, stderr, time.Now)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func() time.Time) int {
+	rs, err := rules.Default()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "simple-change:", err)
+		return 1
+	}
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		_, _ = fmt.Fprint(stdout, Usage())
+		if len(args) == 0 {
+			return 2
+		}
+		return 0
+	}
+	if args[0] == "version" {
+		_, _ = fmt.Fprintf(stdout, "simple-change %s\nrules %s\n", telemetry.BuildVersion(), rs.NormalizerVersion)
+		return 0
+	}
+	if len(args) < 2 || args[0] != "timeline" {
+		_, _ = fmt.Fprintf(stderr, "simple-change: unknown command %q\n\n%s", strings.Join(args, " "), Usage())
+		return 2
+	}
+	var cmd *Command
+	for _, c := range Commands() {
+		if c.Name == "timeline "+args[1] {
+			cmd = c
+		}
+	}
+	if cmd == nil {
+		_, _ = fmt.Fprintf(stderr, "simple-change: unknown command %q\n\n%s", "timeline "+args[1], Usage())
+		return 2
+	}
+	fs, opts := cmd.FlagSet(stderr)
+	if err := fs.Parse(args[2:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "simple-change %s: unexpected argument %q\n", cmd.Name, fs.Arg(0))
+		return 2
+	}
+	e := &env{ctx: ctx, stdout: stdout, stderr: stderr, now: now, args: args, command: cmd.Name, started: now(), rules: rs,
+		log: slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
+	c := commonOf(opts)
+	if c.cpuprofile != "" {
+		f, err := os.Create(c.cpuprofile)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "simple-change:", err)
+			return 1
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			_ = f.Close()
+			_, _ = fmt.Fprintln(stderr, "simple-change:", err)
+			return 1
+		}
+		defer func() { pprof.StopCPUProfile(); _ = f.Close() }()
+	}
+	if err := cmd.run(e, opts); err != nil {
+		_, _ = fmt.Fprintf(stderr, "simple-change %s: %v\n", cmd.Name, err)
+		var ue usageError
+		if errors.As(err, &ue) {
+			return 2
+		}
+		return 1
+	}
+	return 0
+}
+
+type usageError struct{ msg string }
+
+func (u usageError) Error() string { return u.msg }
+
+func commonOf(o any) *common {
+	switch v := o.(type) {
+	case *ingestOpts:
+		return &v.common
+	case *showOpts:
+		return &v.common
+	case *exportOpts:
+		return &v.common
+	}
+	panic("cli: unknown options type")
+}
+
+// loadState reads the snapshot; a missing file is an empty store.
+func loadState(path string) (*store.Memory, error) {
+	m := store.NewMemory()
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if err := m.Load(f); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return m, nil
+}
+
+// saveState writes the snapshot to a temporary file and renames it into
+// place, so an interrupted run never leaves a half-written state.
+func saveState(path string, m *store.Memory) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".timeline-*.tmp")
+	if err != nil {
+		return err
+	}
+	if err := m.Save(tmp); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// writeTelemetry appends the run summary. Telemetry problems are reported
+// but never fail the command they describe.
+func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *telemetry.Read) {
+	if c.telemetry == "off" {
+		return
+	}
+	run := telemetry.NewRun(ids.New(), e.command, e.args, e.started)
+	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
+	var err error
+	if c.telemetry == "-" {
+		err = telemetry.WriteJSONL(e.stderr, s)
+	} else {
+		err = telemetry.AppendFile(c.telemetry, s)
+	}
+	if err != nil {
+		e.log.Warn("telemetry not written", "err", err)
+	}
+}
+
+func runIngest(e *env, o any) error {
+	opts := o.(*ingestOpts)
+	if len(opts.in) == 0 {
+		return usageError{"--in is required"}
+	}
+	mode := timeline.Mode(opts.mode)
+	if mode != timeline.ModeBackfill && mode != timeline.ModeLive {
+		return usageError{fmt.Sprintf("--mode must be backfill or live, not %q", opts.mode)}
+	}
+	var err error
+	for _, w := range []struct {
+		s string
+		t *time.Time
+	}{{opts.from, &opts.windowFromTime}, {opts.to, &opts.windowToTime}} {
+		if w.s != "" {
+			if *w.t, err = time.Parse(time.RFC3339, w.s); err != nil {
+				return usageError{fmt.Sprintf("bad window time %q: %v", w.s, err)}
+			}
+		}
+	}
+	st, err := loadState(opts.state)
+	if err != nil {
+		return err
+	}
+	var tel *telemetry.Ingest
+	if opts.telemetry != "off" {
+		tel = telemetry.NewIngest(e.started)
+	}
+	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel}
+	r := ingest.New(ingest.Options{Normalizer: n, Store: st, Now: e.now, Log: e.log,
+		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
+	for _, path := range opts.in {
+		if err := r.File(e.ctx, path); err != nil {
+			return err
+		}
+	}
+	if err := r.Finish(e.ctx); err != nil {
+		return err
+	}
+	if err := saveState(opts.state, st); err != nil {
+		return fmt.Errorf("saving state: %w", err)
+	}
+	e.writeTelemetry(&opts.common, string(mode), tel, nil)
+	if tel != nil {
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified, %d not CloudTrail, %d malformed\n",
+			tel.RecordsRead.Load(), tel.EventsRead.Load(), tel.RowsWritten.Load(), tel.RowsDeduplicated.Load(),
+			tel.EventsUnclassified.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load())
+	}
+	return nil
+}
+
+func newReadTel(c *common) *telemetry.Read {
+	if c.telemetry == "off" {
+		return nil
+	}
+	return &telemetry.Read{}
+}
+
+func runShow(e *env, o any) error {
+	opts := o.(*showOpts)
+	if opts.entity == "" {
+		return usageError{"--entity is required"}
+	}
+	st, err := loadState(opts.state)
+	if err != nil {
+		return err
+	}
+	tel := newReadTel(&opts.common)
+	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
+	ent, err := rd.Entity(e.ctx, opts.org, opts.entity)
+	if err != nil {
+		return err
+	}
+	if len(ent.Rows) == 0 {
+		return fmt.Errorf("no rows for %s", opts.entity)
+	}
+	var only *view.Incarnation
+	switch {
+	case opts.at != "":
+		at, err := time.Parse(time.RFC3339Nano, opts.at)
+		if err != nil {
+			return usageError{fmt.Sprintf("bad --at time %q: %v", opts.at, err)}
+		}
+		if only, err = ent.IncarnationAt(at); err != nil {
+			return err
+		}
+	case !opts.all:
+		only = ent.Current()
+	}
+	if opts.json {
+		err = writeJSON(e.stdout, ent, only)
+	} else {
+		err = render(e.stdout, ent, only)
+	}
+	e.writeTelemetry(&opts.common, "", nil, tel)
+	return err
+}
+
+func runExport(e *env, o any) error {
+	opts := o.(*exportOpts)
+	st, err := loadState(opts.state)
+	if err != nil {
+		return err
+	}
+	tel := newReadTel(&opts.common)
+	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
+	ents, err := rd.All(e.ctx, opts.org)
+	if err != nil {
+		return err
+	}
+	rows := export.Rows(ents, tel)
+	w := e.stdout
+	var f *os.File
+	if opts.out != "-" {
+		if err := os.MkdirAll(filepath.Dir(opts.out), 0o755); err != nil {
+			return err
+		}
+		if f, err = os.Create(opts.out); err != nil {
+			return err
+		}
+		w = f
+	}
+	err = export.Write(w, rows)
+	if f != nil {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	e.writeTelemetry(&opts.common, "", nil, tel)
+	_, _ = fmt.Fprintf(e.stderr, "simple-change: exported %d rows on %d entities\n", len(rows), len(ents))
+	return nil
+}

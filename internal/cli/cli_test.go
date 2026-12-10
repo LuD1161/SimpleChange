@@ -1,0 +1,243 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files in testdata/golden")
+
+var fixedNow = func() time.Time { return time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC) }
+
+type result struct {
+	code           int
+	stdout, stderr string
+}
+
+func sc(t *testing.T, args ...string) result {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(context.Background(), args, &out, &errb, fixedNow)
+	return result{code, out.String(), errb.String()}
+}
+
+func fixtureInputs(t *testing.T) []string {
+	t.Helper()
+	paths, err := filepath.Glob("../../fixtures/cloudtrail/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(paths)
+	var args []string
+	for _, p := range paths {
+		if !strings.HasSuffix(p, ".expected.json") {
+			args = append(args, "--in", p)
+		}
+	}
+	return args
+}
+
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", "golden", name)
+	if *update {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run go test ./internal/cli -update to create it)", err)
+	}
+	if string(want) != got {
+		t.Errorf("%s differs from the golden file; run go test ./internal/cli -update and review the diff\n--- got ---\n%s", name, got)
+	}
+}
+
+// The golden end-to-end test: every fixture record through ingest, show and
+// export, compared byte for byte with reviewed output.
+func TestGoldenFixtures(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state.jsonl")
+	tel := filepath.Join(dir, "tel.jsonl")
+	args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", tel}, fixtureInputs(t)...)
+	r := sc(t, args...)
+	if r.code != 0 {
+		t.Fatalf("ingest: %d %s", r.code, r.stderr)
+	}
+	// Ingesting the same records again changes nothing.
+	if r2 := sc(t, args...); r2.code != 0 || !strings.Contains(r2.stderr, "0 rows written") {
+		t.Errorf("re-ingest: %s", r2.stderr)
+	}
+	r = sc(t, "timeline", "export", "--state", state, "--telemetry", tel)
+	if r.code != 0 {
+		t.Fatalf("export: %d %s", r.code, r.stderr)
+	}
+	golden(t, "fixtures.pred.jsonl", r.stdout)
+	for _, entity := range []string{
+		"arn:aws:s3:::example-prod-scratch",
+		"arn:aws:iam::222222222222:root",
+		"arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
+	} {
+		r = sc(t, "timeline", "show", "--state", state, "--telemetry", tel, "--entity", entity)
+		if r.code != 0 {
+			t.Fatalf("show %s: %d %s", entity, r.code, r.stderr)
+		}
+		golden(t, "show-"+strings.NewReplacer(":", "_", "/", "_").Replace(entity)+".txt", r.stdout)
+	}
+	// Telemetry: one line per command, ingest counters as the fixtures dictate.
+	b, err := os.ReadFile(tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("%d telemetry lines, want 6", len(lines))
+	}
+	var first struct {
+		Ingest map[string]uint64 `json:"ingest"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Ingest["events_read"] != 23 || first.Ingest["events_unclassified"] != 0 {
+		t.Errorf("ingest telemetry %v", first.Ingest)
+	}
+}
+
+func TestShowModes(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	in := filepath.Join(dir, "in.jsonl")
+	recs := []string{
+		`{"eventVersion":"1.10","eventID":"e1","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"CreateBucket","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b"},"userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_A_1/kwame@example.com","onBehalfOf":{"userId":"u-1","identityStoreArn":"arn:aws:identitystore::111111111111:identitystore/d-1"}}}`,
+		`{"eventVersion":"1.10","eventID":"e2","eventTime":"2026-10-25T00:01:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b","bucketPolicy":{}},"userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::111111111111:assumed-role/support/hana@example.com"}}`,
+		`{"eventVersion":"1.10","eventID":"e3","eventTime":"2026-10-25T00:01:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b","bucketPolicy":{}},"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/u"}}`,
+		`{"eventVersion":"1.10","eventID":"e4","eventTime":"2026-10-25T00:02:00Z","eventSource":"s3.amazonaws.com","eventName":"DeleteBucket","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b"},"userIdentity":{"type":"Root","arn":"arn:aws:iam::111111111111:root"}}`,
+		`{"eventVersion":"1.10","eventID":"e5","eventTime":"2026-10-25T00:03:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketAcl","errorCode":"NoSuchBucket","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b"},"userIdentity":{"type":"Root","arn":"arn:aws:iam::111111111111:root"}}`,
+		`{"eventVersion":"1.10","eventID":"e6","eventTime":"2026-10-25T00:04:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketTagging","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b","Tagging":{}},"userIdentity":{"type":"AWSService","invokedBy":"config.amazonaws.com"}}`,
+		`{"eventVersion":"1.10","eventID":"e7","eventTime":"2026-10-25T00:05:00Z","eventSource":"ec2.amazonaws.com","eventName":"ModifyInstanceAttribute","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"instanceId":"i-1"},"userIdentity":{}}`,
+	}
+	if err := os.WriteFile(in, []byte(strings.Join(recs, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := sc(t, "timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in, "--mode", "live", "--window-from", "2026-10-24T00:00:00Z", "--window-to", "2026-10-26T00:00:00Z"); r.code != 0 {
+		t.Fatalf("ingest %s", r.stderr)
+	}
+	base := []string{"timeline", "show", "--state", state, "--telemetry", "-", "--entity", "arn:aws:s3:::b"}
+	all := sc(t, append(base, "--all")...)
+	for _, want := range []string{"2 lifetimes", "created 2026-10-25T00:00:00Z", "deleted 2026-10-25T00:02:00Z", "first seen", "high", "self-asserted", "order unknown", "FAILED NoSuchBucket", "outside any lifetime", "aws_service", "root", "iam_user", "coverage from 2026-10-24"} {
+		if !strings.Contains(all.stdout, want) {
+			t.Errorf("show --all lacks %q:\n%s", want, all.stdout)
+		}
+	}
+	if !strings.Contains(all.stderr, `"schema":"simple-change.telemetry.v1"`) {
+		t.Errorf("telemetry to stderr missing: %s", all.stderr)
+	}
+	cur := sc(t, base...)
+	if strings.Contains(cur.stdout, "created 2026") || !strings.Contains(cur.stdout, "first seen") {
+		t.Errorf("default view is not the current lifetime:\n%s", cur.stdout)
+	}
+	link := sc(t, append(base, "--at", "2026-10-25T00:01:00Z")...)
+	if !strings.Contains(link.stdout, "created 2026-10-25T00:00:00Z") || strings.Contains(link.stdout, "first seen") {
+		t.Errorf("--at did not pick the first lifetime:\n%s", link.stdout)
+	}
+	js := sc(t, append(base, "--json")...)
+	var v map[string]any
+	if err := json.Unmarshal([]byte(js.stdout), &v); err != nil || len(v["incarnations"].([]any)) != 1 {
+		t.Errorf("--json: %v %s", err, js.stdout)
+	}
+	if r := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:ec2:us-east-1:111111111111:instance/i-1"); !strings.Contains(r.stdout, "details not in the log") || !strings.Contains(r.stdout, "existed before") {
+		t.Errorf("instance view:\n%s", r.stdout)
+	}
+	for _, bad := range [][]string{
+		append(base, "--at", "yesterday"),
+		append(base, "--at", "2026-01-01T00:00:00Z"),
+		{"timeline", "show", "--state", state, "--telemetry", "off"},
+		{"timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:s3:::nope"},
+	} {
+		if r := sc(t, bad...); r.code == 0 {
+			t.Errorf("%v succeeded", bad)
+		}
+	}
+	out := filepath.Join(dir, "sub", "pred.jsonl")
+	if r := sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
+		t.Fatalf("export: %s", r.stderr)
+	}
+	b, _ := os.ReadFile(out)
+	if n := strings.Count(string(b), "\n"); n != 6 { // e5 failed: no row
+		t.Errorf("exported %d rows, want 6", n)
+	}
+	if !strings.Contains(string(b), `"entity_key":"person:`) {
+		t.Errorf("identity-center actor not linked in export:\n%s", b)
+	}
+}
+
+func TestUsageAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	if r := sc(t); r.code != 2 || !strings.Contains(r.stdout, "Usage") {
+		t.Errorf("no args: %+v", r)
+	}
+	if r := sc(t, "help"); r.code != 0 {
+		t.Errorf("help: %+v", r)
+	}
+	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v1+") {
+		t.Errorf("version: %+v", r)
+	}
+	if r := sc(t, "timeline", "ingest", "-h"); r.code != 0 || !strings.Contains(r.stderr, "-window-from") {
+		t.Errorf("-h: %+v", r)
+	}
+	bad := filepath.Join(dir, "bad.jsonl")
+	_ = os.WriteFile(bad, []byte("not a snapshot\n"), 0o644)
+	for _, args := range [][]string{
+		{"nope"},
+		{"timeline", "nope"},
+		{"timeline", "ingest", "--bogus"},
+		{"timeline", "ingest", "extra"},
+		{"timeline", "ingest", "--state", state},
+		{"timeline", "ingest", "--state", state, "--in", "x", "--mode", "sideways"},
+		{"timeline", "ingest", "--state", state, "--in", "x", "--window-from", "soon"},
+		{"timeline", "ingest", "--state", state, "--telemetry", "off", "--in", filepath.Join(dir, "missing.jsonl")},
+		{"timeline", "ingest", "--state", bad, "--in", "x"},
+		{"timeline", "export", "--state", bad},
+		{"timeline", "show", "--state", bad, "--entity", "x"},
+		{"timeline", "export", "--state", state, "--telemetry", "off", "--out", filepath.Join(bad, "x")},
+		{"timeline", "export", "--state", state, "--cpuprofile", filepath.Join(dir, "no", "such", "dir", "cpu")},
+	} {
+		if r := sc(t, args...); r.code == 0 {
+			t.Errorf("%v succeeded", args)
+		}
+	}
+	prof := filepath.Join(dir, "cpu.prof")
+	if r := sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--cpuprofile", prof); r.code != 0 {
+		t.Errorf("cpuprofile: %+v", r)
+	}
+	if fi, err := os.Stat(prof); err != nil || fi.Size() == 0 {
+		t.Errorf("no profile written: %v", err)
+	}
+	// A telemetry path that cannot be written warns but does not fail the command.
+	if r := sc(t, "timeline", "export", "--state", state, "--telemetry", filepath.Join(bad, "t.jsonl")); r.code != 0 || !strings.Contains(r.stderr, "telemetry not written") {
+		t.Errorf("unwritable telemetry: %+v", r)
+	}
+	// State that cannot be saved fails ingest.
+	in := filepath.Join(dir, "in.jsonl")
+	_ = os.WriteFile(in, nil, 0o644)
+	if r := sc(t, "timeline", "ingest", "--state", filepath.Join(bad, "s"), "--telemetry", "off", "--in", in); r.code == 0 {
+		t.Error("unsavable state accepted")
+	}
+	if Run(context.Background(), []string{"version"}, &bytes.Buffer{}, &bytes.Buffer{}) != 0 {
+		t.Error("Run version failed")
+	}
+}

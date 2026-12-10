@@ -1,0 +1,7 @@
+arn:aws:iam::222222222222:root  (iam_user, aws:arn:aws:iam::222222222222:root)
+coverage from 2026-10-25T03:35:15Z
+
+lifetime 1 of 1: existed before 2026-10-27T04:28:09Z, no earlier history
+  2026-10-27T04:28:09Z  grant    CreateAccessKey
+      by arn:aws:iam::222222222222:root  [root: the account root user, not a person]
+      accessKeys (add): new value in the log; before: unknown (lifetime began before our first row)

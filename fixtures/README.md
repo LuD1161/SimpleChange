@@ -69,4 +69,6 @@ go run ./cmd/export-fixtures -check /path/to/SimpleChange/fixtures/cloudtrail   
 
 `-check` fails if any file differs from what the pinned generator writes, so a hand edit is caught, and it applies the same rules the SimpleEvents test enforces: each record parses, `eventVersion` is 1.08 or later, accounts are `111111111111` or `222222222222`, emails are `@example.com`, IPs are RFC 5737 (a service principal may use an `amazonaws.com` DNS name), and every record has a sidecar.
 
-SimpleChange has no Go module yet, so the generator lives in SimpleEvents and this repo holds only the generated JSON. That keeps the modules decoupled: nothing here imports SimpleEvents.
+The generator lives in SimpleEvents and this repo holds only the generated JSON. That keeps the modules decoupled: nothing here imports SimpleEvents.
+
+The timeline code uses these records in two tests: every `write: true` record must produce timeline rows and every other record none (`internal/normalize`), and the golden end-to-end test (`internal/cli/testdata/golden`) pins what ingest, show and export make of the whole set. The `confidence` in the sidecars predates ADR-0002 v3: they rate an `AWSReservedSSO_*` session name as high, while the timeline links a person at high confidence only when the record carries `onBehalfOf.userId` and `identityStoreArn`, which none of these records do.
