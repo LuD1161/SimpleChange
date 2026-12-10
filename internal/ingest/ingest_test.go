@@ -251,3 +251,19 @@ func TestCoverageDoesNotBridgeFiles(t *testing.T) {
 		}
 	}
 }
+
+// A line over the reader's cap is counted as malformed and the run goes on.
+func TestOverlongLineCounted(t *testing.T) {
+	tel := telemetry.NewIngest(now)
+	r, m := newRun(t, tel, Options{})
+	in := strings.Repeat("x", 17<<20) + "\n" + ctRecord("c", "2026-10-01T00:00:00Z", "us-east-1", "CreateBucket", "") + "\n"
+	if err := r.JSONL(ctx, strings.NewReader(in), "big"); err != nil {
+		t.Fatal(err)
+	}
+	if tel.RecordsMalformed.Load() != 1 || tel.RowsWritten.Load() != 1 {
+		t.Errorf("malformed %d rows %d", tel.RecordsMalformed.Load(), tel.RowsWritten.Load())
+	}
+	if ivs, _ := m.Coverage(ctx, "o"); len(ivs) != 1 {
+		t.Errorf("coverage %+v", ivs)
+	}
+}

@@ -302,12 +302,17 @@ func saveState(path string, m *store.Memory) error {
 
 // writeTelemetry appends the run summary. Telemetry problems are reported
 // but never fail the command they describe.
-func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *telemetry.Read) {
+// A failed command writes its summary too, with the error, so a run that
+// stops part-way still leaves a record of what it read.
+func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *telemetry.Read, cmdErr error) {
 	if c.telemetry == "off" {
 		return
 	}
 	run := telemetry.NewRun(ids.New(), e.command, e.args, e.started)
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
+	if cmdErr != nil {
+		s.Error = cmdErr.Error()
+	}
 	var err error
 	if c.telemetry == "-" {
 		err = telemetry.WriteJSONL(e.stderr, s)
@@ -319,7 +324,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	}
 }
 
-func runIngest(e *env, o any) error {
+func runIngest(e *env, o any) (err error) {
 	opts := o.(*ingestOpts)
 	if len(opts.in) == 0 {
 		return usageError{"--in is required"}
@@ -328,7 +333,6 @@ func runIngest(e *env, o any) error {
 	if mode != timeline.ModeBackfill && mode != timeline.ModeLive {
 		return usageError{fmt.Sprintf("--mode must be backfill or live, not %q", opts.mode)}
 	}
-	var err error
 	for _, w := range []struct {
 		s string
 		t *time.Time
@@ -339,35 +343,44 @@ func runIngest(e *env, o any) error {
 			}
 		}
 	}
-	st, err := loadState(opts.state)
-	if err != nil {
-		return err
-	}
 	var tel *telemetry.Ingest
 	if opts.telemetry != "off" {
 		tel = telemetry.NewIngest(e.started)
 	}
+	defer func() { e.writeTelemetry(&opts.common, string(mode), tel, nil, err) }()
+	st, err := loadState(opts.state)
+	if err != nil {
+		return err
+	}
 	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel}
 	r := ingest.New(ingest.Options{Normalizer: n, Store: st, Now: e.now, Log: e.log,
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
-	for _, path := range opts.in {
-		if err := r.File(e.ctx, path); err != nil {
-			return err
+	err = ingestAll(e, r, opts.in)
+	if err == nil {
+		if err = saveState(opts.state, st); err != nil {
+			err = fmt.Errorf("saving state: %w", err)
 		}
 	}
-	if err := r.Finish(e.ctx); err != nil {
+	if err != nil {
 		return err
 	}
-	if err := saveState(opts.state, st); err != nil {
-		return fmt.Errorf("saving state: %w", err)
-	}
-	e.writeTelemetry(&opts.common, string(mode), tel, nil)
 	if tel != nil {
 		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified, %d not CloudTrail, %d malformed\n",
 			tel.RecordsRead.Load(), tel.EventsRead.Load(), tel.RowsWritten.Load(), tel.RowsDeduplicated.Load(),
 			tel.EventsUnclassified.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load())
 	}
 	return nil
+}
+
+// ingestAll reads every input, then finishes the run. Nothing is saved
+// when an input fails: the state on disk stays as it was.
+func ingestAll(e *env, r *ingest.Run, paths []string) error {
+	for _, path := range paths {
+		if err := r.File(e.ctx, path); err != nil {
+			return err
+		}
+	}
+	return r.Finish(e.ctx)
 }
 
 func newReadTel(c *common) *telemetry.Read {
@@ -377,16 +390,17 @@ func newReadTel(c *common) *telemetry.Read {
 	return &telemetry.Read{}
 }
 
-func runShow(e *env, o any) error {
+func runShow(e *env, o any) (err error) {
 	opts := o.(*showOpts)
 	if opts.entity == "" {
 		return usageError{"--entity is required"}
 	}
+	tel := newReadTel(&opts.common)
+	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, err := loadState(opts.state)
 	if err != nil {
 		return err
 	}
-	tel := newReadTel(&opts.common)
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
 	ent, err := rd.Entity(e.ctx, opts.org, opts.entity)
 	if err != nil {
@@ -413,17 +427,17 @@ func runShow(e *env, o any) error {
 	} else {
 		err = render(e.stdout, ent, only)
 	}
-	e.writeTelemetry(&opts.common, "", nil, tel)
 	return err
 }
 
-func runExport(e *env, o any) error {
+func runExport(e *env, o any) (err error) {
 	opts := o.(*exportOpts)
+	tel := newReadTel(&opts.common)
+	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, err := loadState(opts.state)
 	if err != nil {
 		return err
 	}
-	tel := newReadTel(&opts.common)
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
 	ents, err := rd.All(e.ctx, opts.org)
 	if err != nil {
@@ -450,7 +464,6 @@ func runExport(e *env, o any) error {
 	if err != nil {
 		return err
 	}
-	e.writeTelemetry(&opts.common, "", nil, tel)
 	_, _ = fmt.Fprintf(e.stderr, "simple-change: exported %d rows on %d entities\n", len(rows), len(ents))
 	return nil
 }

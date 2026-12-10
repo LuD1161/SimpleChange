@@ -291,3 +291,31 @@ func TestShowSameSecondTies(t *testing.T) {
 		t.Errorf("export names a single row as the before of a same-second write:\n%s", b)
 	}
 }
+
+// A run that fails part-way still records what it read, and why it stopped;
+// the failed input is not claimed as covered and the state is not saved.
+func TestTelemetryOnError(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	tel := filepath.Join(dir, "tel.jsonl")
+	good := filepath.Join(dir, "good.jsonl")
+	_ = os.WriteFile(good, []byte(`{"eventVersion":"1.10","eventID":"e1","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"CreateBucket","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b"},"userIdentity":{"type":"Root","arn":"arn:aws:iam::111111111111:root"}}`+"\n"), 0o644)
+	r := sc(t, "timeline", "ingest", "--state", state, "--telemetry", tel, "--in", good, "--in", filepath.Join(dir, "missing.jsonl"))
+	if r.code == 0 {
+		t.Fatal("ingest of a missing file succeeded")
+	}
+	b, err := os.ReadFile(tel)
+	if err != nil {
+		t.Fatalf("no telemetry after a failed run: %v", err)
+	}
+	var s map[string]any
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s["error"] == nil || !strings.Contains(s["error"].(string), "missing.jsonl") || s["ingest"].(map[string]any)["rows_written"].(float64) != 1 {
+		t.Errorf("telemetry after a failed run: %s", b)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("state saved after a failed run: %v", err)
+	}
+}
