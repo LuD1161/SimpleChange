@@ -157,3 +157,46 @@ func TestActorOf(t *testing.T) {
 		}
 	}
 }
+
+// Only a version created with setAsDefault=true, or made default later with
+// SetDefaultPolicyVersion, changes what the policy grants.
+func TestPolicyVersions(t *testing.T) {
+	n := newN(nil)
+	const pol = `"policyArn":"arn:aws:iam::111111111111:policy/app-read"`
+	paths := func(rec string) map[string]timeline.Changed {
+		rows, res := n.Normalize(parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com",`+rec+`}`), "ref", observed)
+		if res != Change || len(rows) != 1 || rows[0].Subject != "arn:aws:iam::111111111111:policy/app-read" {
+			t.Fatalf("%s: %v %+v", rec, res, rows)
+		}
+		out := map[string]timeline.Changed{}
+		for _, c := range rows[0].Changed {
+			out[c.Path] = c
+		}
+		return out
+	}
+	create := func(setAsDefault string) string {
+		return `"eventName":"CreatePolicyVersion","requestParameters":{` + pol + `,"policyDocument":"{\"Version\":\"2012-10-17\"}"` + setAsDefault +
+			`},"responseElements":{"policyVersion":{"versionId":"v3","isDefaultVersion":false}}`
+	}
+	for name, sad := range map[string]string{"absent": "", "false": `,"setAsDefault":false`} {
+		got := paths(create(sad))
+		if _, ok := got["policyDocument"]; ok {
+			t.Errorf("setAsDefault %s: a non-default version changed policyDocument: %+v", name, got)
+		}
+		if v := got["policyVersions"]; v.Op != timeline.OpAdd || string(v.After) != `"v3"` {
+			t.Errorf("setAsDefault %s: versions %+v", name, v)
+		}
+	}
+	got := paths(create(`,"setAsDefault":true`))
+	if d := got["policyDocument"]; !d.AfterKnown || string(got["defaultVersionId"].After) != `"v3"` {
+		t.Errorf("setAsDefault true: %+v", got)
+	}
+	got = paths(`"eventName":"SetDefaultPolicyVersion","requestParameters":{` + pol + `,"versionId":"v2"}`)
+	if d, ok := got["policyDocument"]; !ok || d.AfterKnown || string(got["defaultVersionId"].After) != `"v2"` {
+		t.Errorf("SetDefaultPolicyVersion: %+v", got)
+	}
+	got = paths(`"eventName":"DeletePolicyVersion","requestParameters":{` + pol + `,"versionId":"v1"}`)
+	if v := got["policyVersions"]; v.Op != timeline.OpRemove || string(v.After) != `"v1"` || len(got) != 1 {
+		t.Errorf("DeletePolicyVersion: %+v", got)
+	}
+}

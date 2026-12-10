@@ -352,6 +352,9 @@ func (r *Row) changes(rec *cloudtrail.Record) ([]timeline.Changed, error) {
 	}
 	out := make([]timeline.Changed, 0, len(r.Changes))
 	for _, c := range r.Changes {
+		if c.When != nil && !c.When.matches(c.When.field.Values(rec)) {
+			continue
+		}
 		paths, err := c.path.Render(rec)
 		if err != nil {
 			return nil, err

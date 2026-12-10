@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 
@@ -91,9 +92,54 @@ type Change struct {
 	After   string          `json:"after,omitempty"`
 	Cleared bool            `json:"cleared,omitempty"`
 	Value   json.RawMessage `json:"value,omitempty"`
+	// When, if set, limits the change to records where a field holds a
+	// given value; other records of the event do not make this change.
+	When *When `json:"when,omitempty"`
 
 	path  *Template
 	after *Path
+}
+
+// When is a condition on one record field: Field (a path such as
+// requestParameters.setAsDefault) must hold exactly Equals. A missing field
+// does not match.
+type When struct {
+	Field  string          `json:"field"`
+	Equals json.RawMessage `json:"equals"`
+
+	field  *Path
+	equals any
+}
+
+func (w *When) compile() error {
+	var err error
+	if w.field, err = ParsePath(w.Field); err != nil {
+		return fmt.Errorf("when: %w", err)
+	}
+	if w.field.FansOut() {
+		return errors.New("when: the field may not fan out")
+	}
+	if w.Equals == nil {
+		return errors.New("when: equals is required")
+	}
+	return json.Unmarshal(w.Equals, &w.equals) // already checked to be JSON by the decoder
+}
+
+// matches reports whether the record's field holds the value.
+func (w *When) matches(vals []any) bool {
+	if len(vals) != 1 {
+		return false
+	}
+	// Normalise numbers and nested values through JSON before comparing.
+	b, err := json.Marshal(vals[0])
+	if err != nil {
+		return false
+	}
+	var got any
+	if json.Unmarshal(b, &got) != nil {
+		return false
+	}
+	return reflect.DeepEqual(got, w.equals)
 }
 
 // Default returns the AWS CloudTrail rule set built into the binary.
@@ -236,6 +282,9 @@ func (c *Change) compile() error {
 	}
 	if n > 1 {
 		return errors.New("use at most one of after, cleared and value")
+	}
+	if c.When != nil {
+		return c.When.compile()
 	}
 	return nil
 }

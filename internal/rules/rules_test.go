@@ -77,6 +77,9 @@ func TestLoadRejects(t *testing.T) {
 		"unknown filter":  base(row(`,"changes":[{"path":"{requestParameters.x|shout}"}]`)),
 		"two fan-outs":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{requestParameters.a[]}{requestParameters.b[]}"}}]}`),
 		"empty path step": base(row(`,"changes":[{"path":"{requestParameters..x}"}]`)),
+		"when bad field":  base(row(`,"changes":[{"path":"p","when":{"field":"nope","equals":true}}]`)),
+		"when fan-out":    base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a[]","equals":true}}]`)),
+		"when no equals":  base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a"}}]`)),
 	}
 	for name, in := range cases {
 		if _, err := Load([]byte(in)); !errors.Is(err, ErrInvalid) {
@@ -194,4 +197,26 @@ func TestMustDefaultPanicsOnBadData(t *testing.T) {
 	awsCloudTrail = []byte("{")
 	MustDefault()
 	t.Error("MustDefault did not panic")
+}
+
+func TestWhenMatches(t *testing.T) {
+	w := &When{Field: "requestParameters.n", Equals: []byte(`{"a":[1,"x"]}`)}
+	if err := w.compile(); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		vals []any
+		want bool
+	}{
+		{[]any{map[string]any{"a": []any{1, "x"}}}, true},
+		{[]any{map[string]any{"a": []any{2, "x"}}}, false},
+		{nil, false},
+		{[]any{1, 2}, false},
+		{[]any{func() {}}, false},
+	}
+	for i, c := range cases {
+		if got := w.matches(c.vals); got != c.want {
+			t.Errorf("case %d: %v", i, got)
+		}
+	}
 }

@@ -115,6 +115,9 @@ func Rules(rs *rules.Set) string {
 				case c.Value != nil:
 					from = "`" + string(c.Value) + "`"
 				}
+				if c.When != nil {
+					from += fmt.Sprintf(", only when `%s` is `%s`", c.When.Field, c.When.Equals)
+				}
 				paths = append(paths, fmt.Sprintf("`%s` (%s, %s)", c.Path, op, from))
 			}
 		}
