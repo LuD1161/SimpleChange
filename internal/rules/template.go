@@ -1,0 +1,381 @@
+package rules
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+// Path is a field reference into a CloudTrail record, such as
+// requestParameters.bucketName or responseElements.instancesSet.items[].instanceId.
+// A "[]" step fans out over every element of a list.
+type Path struct {
+	text  string
+	root  string
+	steps []step
+}
+
+type step struct {
+	key    string
+	fanOut bool // key[]: the value is a list; continue with each element
+}
+
+// scalarRoots are the top-level record fields a path may name directly.
+var scalarRoots = map[string]bool{"partition": true, "recipientAccountId": true, "awsRegion": true, "userIdentity.arn": true}
+
+// mapRoots are the record's free-form bodies.
+var mapRoots = map[string]bool{"requestParameters": true, "responseElements": true, "additionalEventData": true}
+
+// ParsePath parses a field reference.
+func ParsePath(s string) (*Path, error) {
+	if scalarRoots[s] {
+		return &Path{text: s, root: s}, nil
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || !mapRoots[parts[0]] {
+		return nil, fmt.Errorf("path %q must be one of %v or start with requestParameters, responseElements or additionalEventData", s, keys(scalarRoots))
+	}
+	p := &Path{text: s, root: parts[0]}
+	for _, part := range parts[1:] {
+		st := step{key: part}
+		if k, ok := strings.CutSuffix(part, "[]"); ok {
+			st = step{key: k, fanOut: true}
+		}
+		if st.key == "" || strings.ContainsAny(st.key, "[]{}|") {
+			return nil, fmt.Errorf("path %q has an empty or malformed step", s)
+		}
+		p.steps = append(p.steps, st)
+	}
+	return p, nil
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// FansOut reports whether the path can yield several values.
+func (p *Path) FansOut() bool {
+	for _, s := range p.steps {
+		if s.fanOut {
+			return true
+		}
+	}
+	return false
+}
+
+// Values returns the values the path selects; none when a step is missing or
+// null.
+func (p *Path) Values(rec *cloudtrail.Record) []any {
+	switch p.root {
+	case "partition":
+		return nonEmpty(rec.Partition())
+	case "recipientAccountId":
+		return nonEmpty(rec.RecipientAccountID)
+	case "awsRegion":
+		return nonEmpty(rec.AWSRegion)
+	case "userIdentity.arn":
+		return nonEmpty(rec.UserIdentity.ARN)
+	}
+	var m map[string]any
+	switch p.root {
+	case "requestParameters":
+		m = rec.RequestParameters
+	case "responseElements":
+		m = rec.ResponseElements
+	default:
+		m = rec.AdditionalEventData
+	}
+	if m == nil {
+		return nil
+	}
+	cur := []any{m}
+	for _, st := range p.steps {
+		var next []any
+		for _, v := range cur {
+			obj, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			x, ok := obj[st.key]
+			if !ok || x == nil {
+				continue
+			}
+			if st.fanOut {
+				list, ok := x.([]any)
+				if !ok {
+					continue
+				}
+				for _, e := range list {
+					if e != nil {
+						next = append(next, e)
+					}
+				}
+				continue
+			}
+			next = append(next, x)
+		}
+		cur = next
+	}
+	return cur
+}
+
+func nonEmpty(s string) []any {
+	if s == "" {
+		return nil
+	}
+	return []any{s}
+}
+
+// Template is text with {path|filter} placeholders.
+type Template struct {
+	text string
+	segs []segment
+	fan  string // text of the one fan-out path, if any
+}
+
+type segment struct {
+	lit    string
+	path   *Path
+	filter string
+}
+
+// filters transform one placeholder value.
+var filters = map[string]func(string) (string, error){
+	// trimslash drops a leading "/": SSM parameter /app/x has ARN suffix parameter/app/x.
+	"trimslash": func(s string) (string, error) { return strings.TrimPrefix(s, "/"), nil },
+	// ec2resource turns an EC2 resource id into the ARN resource part.
+	"ec2resource": ec2Resource,
+}
+
+// ec2Types maps EC2 id prefixes to ARN resource types
+// (https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html#amazonec2-resources-for-iam-policies).
+var ec2Types = map[string]string{
+	"i": "instance", "sg": "security-group", "vol": "volume", "vpc": "vpc", "subnet": "subnet",
+	"eni": "network-interface", "snap": "snapshot", "igw": "internet-gateway", "rtb": "route-table",
+	"acl": "network-acl", "nat": "natgateway", "eipalloc": "elastic-ip", "lt": "launch-template",
+	"key": "key-pair", "vpce": "vpc-endpoint", "pcx": "vpc-peering-connection", "tgw": "transit-gateway",
+}
+
+func ec2Resource(id string) (string, error) {
+	prefix, _, ok := strings.Cut(id, "-")
+	if !ok {
+		return "", fmt.Errorf("EC2 resource id %q has no type prefix", id)
+	}
+	t, ok := ec2Types[prefix]
+	if !ok {
+		return "", fmt.Errorf("EC2 resource id %q: unknown type prefix %q", id, prefix)
+	}
+	return t + "/" + id, nil
+}
+
+// ParseTemplate parses a template. At most one distinct fan-out path may
+// appear; every placeholder naming it takes the same element.
+func ParseTemplate(s string) (*Template, error) {
+	t := &Template{text: s}
+	rest := s
+	for rest != "" {
+		i := strings.IndexByte(rest, '{')
+		if i < 0 {
+			t.segs = append(t.segs, segment{lit: rest})
+			break
+		}
+		if i > 0 {
+			t.segs = append(t.segs, segment{lit: rest[:i]})
+		}
+		j := strings.IndexByte(rest[i:], '}')
+		if j < 0 {
+			return nil, fmt.Errorf("template %q: unclosed {", s)
+		}
+		expr := rest[i+1 : i+j]
+		rest = rest[i+j+1:]
+		ref, filter, _ := strings.Cut(expr, "|")
+		if filter != "" && filters[filter] == nil {
+			return nil, fmt.Errorf("template %q: unknown filter %q", s, filter)
+		}
+		p, err := ParsePath(ref)
+		if err != nil {
+			return nil, fmt.Errorf("template %q: %w", s, err)
+		}
+		if p.FansOut() {
+			if t.fan != "" && t.fan != p.text {
+				return nil, fmt.Errorf("template %q: two different fan-out paths", s)
+			}
+			t.fan = p.text
+		}
+		t.segs = append(t.segs, segment{path: p, filter: filter})
+	}
+	for _, sg := range t.segs {
+		if strings.ContainsRune(sg.lit, '}') {
+			return nil, fmt.Errorf("template %q: stray }", s)
+		}
+	}
+	return t, nil
+}
+
+// FansOut reports whether the template can render several strings.
+func (t *Template) FansOut() bool { return t.fan != "" }
+
+// errMissing means a placeholder's field is absent from the record.
+var errMissing = errors.New("field missing")
+
+// Render fills the template from a record: one string, or one per element of
+// the fan-out list.
+func (t *Template) Render(rec *cloudtrail.Record) ([]string, error) {
+	n := 1
+	var fanVals []any
+	if t.fan != "" {
+		for _, s := range t.segs {
+			if s.path != nil && s.path.text == t.fan {
+				fanVals = s.path.Values(rec)
+				break
+			}
+		}
+		if len(fanVals) == 0 {
+			return nil, fmt.Errorf("%s: %w", t.fan, errMissing)
+		}
+		n = len(fanVals)
+	}
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		var b strings.Builder
+		for _, s := range t.segs {
+			if s.path == nil {
+				b.WriteString(s.lit)
+				continue
+			}
+			var v any
+			if s.path.text == t.fan {
+				v = fanVals[i]
+			} else {
+				vals := s.path.Values(rec)
+				if len(vals) == 0 {
+					return nil, fmt.Errorf("%s: %w", s.path.text, errMissing)
+				}
+				v = vals[0]
+			}
+			str, ok := scalar(v)
+			if !ok || str == "" {
+				return nil, fmt.Errorf("%s: %w", s.path.text, errMissing)
+			}
+			if s.filter != "" {
+				var err error
+				if str, err = filters[s.filter](str); err != nil {
+					return nil, err
+				}
+			}
+			b.WriteString(str)
+		}
+		out = append(out, b.String())
+	}
+	return out, nil
+}
+
+func scalar(v any) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64), true
+	case bool:
+		return strconv.FormatBool(x), true
+	}
+	return "", false
+}
+
+// Built is one row's worth of facts the rules extracted from a record.
+type Built struct {
+	EntityType string
+	Subject    string
+	Changes    []timeline.Changed
+	Related    []string
+}
+
+// Build applies a change rule to a record. It returns one Built per subject,
+// and an error for each row rule whose subject could not be filled (the
+// caller counts these; nothing is guessed).
+func (e *Event) Build(rec *cloudtrail.Record) ([]Built, []error) {
+	var out []Built
+	var errs []error
+	for _, r := range e.Rows {
+		subjects, err := r.Subject.render(rec)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s subject: %w", r.EntityType, err))
+			continue
+		}
+		changes, err := r.changes(rec)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s change: %w", r.EntityType, err))
+			continue
+		}
+		var related []string
+		for i := range r.Related {
+			rel, err := r.Related[i].render(rec)
+			if err == nil {
+				related = append(related, rel...)
+			}
+		}
+		for _, s := range subjects {
+			out = append(out, Built{EntityType: r.EntityType, Subject: s, Changes: changes, Related: related})
+		}
+	}
+	return out, errs
+}
+
+func (sb *Subject) render(rec *cloudtrail.Record) ([]string, error) {
+	if sb.ArnField != "" {
+		p, _ := ParsePath(sb.ArnField) // validated at load
+		if vals := p.Values(rec); len(vals) == 1 {
+			if s, ok := vals[0].(string); ok && strings.HasPrefix(s, "arn:") {
+				return []string{s}, nil
+			}
+		}
+	}
+	out, err := sb.tmpl.Render(rec)
+	if err != nil && sb.fallback != nil {
+		return sb.fallback.Render(rec)
+	}
+	return out, err
+}
+
+func (r *Row) changes(rec *cloudtrail.Record) ([]timeline.Changed, error) {
+	if len(r.Changes) == 0 {
+		return nil, nil
+	}
+	out := make([]timeline.Changed, 0, len(r.Changes))
+	for _, c := range r.Changes {
+		paths, err := c.path.Render(rec)
+		if err != nil {
+			return nil, err
+		}
+		ch := timeline.Changed{Path: paths[0], Op: c.Op}
+		switch {
+		case c.Cleared:
+			ch.After, ch.AfterKnown = json.RawMessage("null"), true
+		case c.Value != nil:
+			ch.After, ch.AfterKnown = c.Value, true
+		case c.after != nil:
+			if vals := c.after.Values(rec); len(vals) > 0 {
+				v := any(vals)
+				if !c.after.FansOut() {
+					v = vals[0]
+				}
+				b, err := json.Marshal(v)
+				if err != nil {
+					return nil, fmt.Errorf("after %s: %w", c.After, err)
+				}
+				ch.After, ch.AfterKnown = b, true
+			}
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}

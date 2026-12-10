@@ -1,0 +1,197 @@
+package rules
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+)
+
+func TestDefaultLoads(t *testing.T) {
+	s := MustDefault()
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v1+") {
+		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
+	}
+	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
+		t.Error("CreateBucket is not a create")
+	}
+	if s.Lookup("s3.amazonaws.com", "GetBucketAcl") != nil {
+		t.Error("an unlisted call has a rule")
+	}
+	if got := s.Streams("s3_bucket"); len(got) != 1 || got[0] != "management" {
+		t.Errorf("s3_bucket streams %v", got)
+	}
+	sorted := s.Sorted()
+	for i := 1; i < len(sorted); i++ {
+		a, b := sorted[i-1], sorted[i]
+		if a.EventSource > b.EventSource || (a.EventSource == b.EventSource && a.EventName >= b.EventName) {
+			t.Fatalf("Sorted out of order at %s/%s", b.EventSource, b.EventName)
+		}
+	}
+}
+
+// Any edit to the rule data changes normalizer_version, so rows written by
+// an older rule set can be found and re-normalized.
+func TestVersionFollowsContent(t *testing.T) {
+	a := MustDefault()
+	b, err := Load([]byte(strings.Replace(string(awsCloudTrail), "A sign-in", "A console sign-in", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.NormalizerVersion == b.NormalizerVersion {
+		t.Error("an edited rule set kept its normalizer_version")
+	}
+}
+
+func TestLoadRejects(t *testing.T) {
+	base := func(events string) string {
+		return `{"source":"aws.cloudtrail","version":1,"entity_types":{"b":{"streams":["management"]}},"events":[` + events + `]}`
+	}
+	row := func(extra string) string {
+		return `{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"arn:aws:s3:::{requestParameters.x}"}` + extra + `}]}`
+	}
+	cases := map[string]string{
+		"not json":        `{`,
+		"unknown field":   `{"source":"a","version":1,"bogus":1}`,
+		"no version":      `{"source":"a","version":0}`,
+		"no streams":      `{"source":"a","version":1,"entity_types":{"b":{"streams":[]}}}`,
+		"no name":         base(`{"event_source":"s","change":false,"why":"x"}`),
+		"duplicate":       base(`{"event_source":"s","event_name":"N","change":false,"why":"x"},{"event_source":"s","event_name":"N","change":false,"why":"x"}`),
+		"non-change rows": base(`{"event_source":"s","event_name":"N","change":false,"why":"x","action":"update"}`),
+		"non-change why":  base(`{"event_source":"s","event_name":"N","change":false}`),
+		"bad action":      base(`{"event_source":"s","event_name":"N","change":true,"action":"poke","rows":[]}`),
+		"no rows":         base(`{"event_source":"s","event_name":"N","change":true,"action":"update"}`),
+		"undeclared type": base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"zz","subject":{"template":"x"}}]}`),
+		"bad subject":     base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{nope}"}}]}`),
+		"bad fallback":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","fallback":"{"}}]}`),
+		"bad arn field":   base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","arn_field":"nope"}}]}`),
+		"bad related":     base(row(`,"related":[{"template":"{x"}]`)),
+		"bad op":          base(row(`,"changes":[{"path":"p","op":"toggle"}]`)),
+		"fan-out path":    base(row(`,"changes":[{"path":"{requestParameters.a[]}"}]`)),
+		"bad path tmpl":   base(row(`,"changes":[{"path":"{zz}"}]`)),
+		"two values":      base(row(`,"changes":[{"path":"p","cleared":true,"value":1}]`)),
+		"bad after":       base(row(`,"changes":[{"path":"p","after":"nope"}]`)),
+		"stray brace":     base(row(`,"changes":[{"path":"p}"}]`)),
+		"unknown filter":  base(row(`,"changes":[{"path":"{requestParameters.x|shout}"}]`)),
+		"two fan-outs":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{requestParameters.a[]}{requestParameters.b[]}"}}]}`),
+		"empty path step": base(row(`,"changes":[{"path":"{requestParameters..x}"}]`)),
+	}
+	for name, in := range cases {
+		if _, err := Load([]byte(in)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+func rec(t *testing.T, s string) *cloudtrail.Record {
+	t.Helper()
+	r, err := cloudtrail.Parse([]byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestTemplateRender(t *testing.T) {
+	r := rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"ec2.amazonaws.com","eventName":"CreateTags","awsRegion":"eu-west-1","recipientAccountId":"111111111111",
+		"userIdentity":{"arn":"arn:aws:iam::111111111111:user/u"},
+		"requestParameters":{"name":"/app/x","n":3,"b":true,"obj":{},"resourcesSet":{"items":[{"resourceId":"i-1"},{"resourceId":"sg-2"},null]}},
+		"additionalEventData":{"k":"v"}}`)
+	cases := map[string][]string{
+		"arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:{requestParameters.resourcesSet.items[].resourceId|ec2resource}": {
+			"arn:aws:ec2:eu-west-1:111111111111:instance/i-1", "arn:aws:ec2:eu-west-1:111111111111:security-group/sg-2"},
+		"parameter/{requestParameters.name|trimslash}": {"parameter/app/x"},
+		"{requestParameters.n}-{requestParameters.b}":  {"3-true"},
+		"{userIdentity.arn}":                           {"arn:aws:iam::111111111111:user/u"},
+		"{additionalEventData.k}":                      {"v"},
+		"plain":                                        {"plain"},
+	}
+	for in, want := range cases {
+		tm, err := ParseTemplate(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		got, err := tm.Render(r)
+		if err != nil || strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: got %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"{requestParameters.missing}", "{requestParameters.obj}", "{responseElements.x}", "{requestParameters.name[].x}", "{requestParameters.resourcesSet.items[].nope}", "{requestParameters.name|ec2resource}"} {
+		tm, err := ParseTemplate(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if got, err := tm.Render(r); err == nil {
+			t.Errorf("%s rendered %v, want an error", in, got)
+		}
+	}
+	if _, err := ec2Resource("zz-1"); err == nil {
+		t.Error("unknown EC2 prefix accepted")
+	}
+}
+
+func TestBuild(t *testing.T) {
+	s := MustDefault()
+	r := rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"AddUserToGroup","recipientAccountId":"111111111111","requestParameters":{"userName":"u","groupName":"g"}}`)
+	built, errs := s.Lookup("iam.amazonaws.com", "AddUserToGroup").Build(r)
+	if len(errs) != 0 || len(built) != 2 {
+		t.Fatalf("membership: %d rows, errors %v", len(built), errs)
+	}
+	if built[0].Related[0] != built[1].Subject || built[1].Related[0] != built[0].Subject {
+		t.Errorf("membership rows do not name each other: %+v", built)
+	}
+	// The ARN field wins when it already holds an ARN.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"cloudtrail.amazonaws.com","eventName":"StopLogging","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"name":"arn:aws:cloudtrail:us-east-1:222222222222:trail/t"}}`)
+	built, _ = s.Lookup("cloudtrail.amazonaws.com", "StopLogging").Build(r)
+	if built[0].Subject != "arn:aws:cloudtrail:us-east-1:222222222222:trail/t" || string(built[0].Changes[0].After) != "false" {
+		t.Errorf("StopLogging: %+v", built[0])
+	}
+	// Fallback: CreateAccessKey without userName is for the caller.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","recipientAccountId":"222222222222","userIdentity":{"type":"Root","arn":"arn:aws:iam::222222222222:root"},"responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE"}}}`)
+	built, _ = s.Lookup("iam.amazonaws.com", "CreateAccessKey").Build(r)
+	if built[0].Subject != "arn:aws:iam::222222222222:root" {
+		t.Errorf("CreateAccessKey fallback subject %q", built[0].Subject)
+	}
+	// Missing subject field: an error, no row.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","requestParameters":{}}`)
+	if built, errs := s.Lookup("s3.amazonaws.com", "PutBucketPolicy").Build(r); len(built) != 0 || len(errs) != 1 {
+		t.Errorf("missing bucket: %v %v", built, errs)
+	}
+	// A missing after field means the value is not in the log; cleared is a known null.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketAcl","requestParameters":{"bucketName":"b"}}`)
+	built, _ = s.Lookup("s3.amazonaws.com", "PutBucketAcl").Build(r)
+	if built[0].Changes[0].AfterKnown {
+		t.Error("ACL from headers marked known")
+	}
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"DeleteBucketPolicy","requestParameters":{"bucketName":"b"}}`)
+	built, _ = s.Lookup("s3.amazonaws.com", "DeleteBucketPolicy").Build(r)
+	if c := built[0].Changes[0]; !c.AfterKnown || string(c.After) != "null" {
+		t.Errorf("cleared: %+v", c)
+	}
+	// A path template that cannot be filled drops the row with an error.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"PutRolePolicy","recipientAccountId":"111111111111","requestParameters":{"roleName":"r"}}`)
+	if built, errs := s.Lookup("iam.amazonaws.com", "PutRolePolicy").Build(r); len(built) != 0 || len(errs) != 1 {
+		t.Errorf("unfillable path: %v %v", built, errs)
+	}
+	// A fan-out after yields the list.
+	ch := &Change{Path: "p", After: "requestParameters.l[]"}
+	if err := ch.compile(); err != nil {
+		t.Fatal(err)
+	}
+	row := &Row{Changes: []*Change{ch}}
+	got, err := row.changes(rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"n","requestParameters":{"l":["a","b"]}}`))
+	var list []string
+	if err != nil || json.Unmarshal(got[0].After, &list) != nil || len(list) != 2 {
+		t.Errorf("fan-out after: %s %v", got[0].After, err)
+	}
+}
+
+func TestMustDefaultPanicsOnBadData(t *testing.T) {
+	saved := awsCloudTrail
+	defer func() { awsCloudTrail = saved; _ = recover() }()
+	awsCloudTrail = []byte("{")
+	MustDefault()
+	t.Error("MustDefault did not panic")
+}
