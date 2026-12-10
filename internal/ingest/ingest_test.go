@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
+	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
 var (
@@ -85,11 +88,17 @@ func TestFileShapes(t *testing.T) {
 		t.Errorf("rows %+v", rows)
 	}
 	cov, _ := m.Coverage(ctx, "o")
-	if len(cov) != 2 { // two regions, one class each, one span
+	// Each region is its own stream and gets its own span; the same span
+	// claimed by several files is stored once.
+	if len(cov) != 2 {
 		t.Fatalf("coverage %+v", cov)
 	}
 	for _, iv := range cov {
-		if !iv.From.Equal(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)) || !iv.To.Equal(time.Date(2026, 10, 25, 0, 5, 0, 0, time.UTC)) || iv.Status != timeline.CoverageBackfilled {
+		want := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+		if iv.Region == "eu-west-1" {
+			want = want.Add(5 * time.Minute)
+		}
+		if !iv.From.Equal(want) || !iv.To.Equal(want) || iv.Status != timeline.CoverageBackfilled {
 			t.Errorf("interval %+v", iv)
 		}
 	}
@@ -124,9 +133,14 @@ func TestStopsOnCancelAndStoreError(t *testing.T) {
 	if err := r2.Document(ctx, strings.NewReader(create), "x"); err == nil {
 		t.Error("store error not returned")
 	}
-	_ = r2.JSONL(ctx, strings.NewReader(create), "x")
-	if err := r2.Finish(ctx); err == nil {
+	r3 := New(Options{Normalizer: r.opt.Normalizer, Store: coverageFails{store.NewMemory()}})
+	if err := r3.JSONL(ctx, strings.NewReader(create), "x"); err == nil {
 		t.Error("coverage error not returned")
+	}
+	r4 := New(Options{Normalizer: r.opt.Normalizer, Store: coverageFails{store.NewMemory()}, WindowFrom: now.Add(-time.Hour), WindowTo: now})
+	_ = r4.JSONL(ctx, strings.NewReader(create), "x")
+	if err := r4.Finish(ctx); err == nil {
+		t.Error("window coverage error not returned")
 	}
 }
 
@@ -136,7 +150,9 @@ func (failStore) ReplaceEvent(context.Context, timeline.EventKey, []timeline.Row
 	return store.Result{}, errors.New("down")
 }
 
-func (failStore) AddCoverage(context.Context, string, timeline.Interval) error {
+type coverageFails struct{ *store.Memory }
+
+func (coverageFails) AddCoverage(context.Context, string, timeline.Interval) error {
 	return errors.New("down")
 }
 
@@ -183,5 +199,55 @@ func BenchmarkIngest(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func ctRecord(id, ts, region, name, extra string) string {
+	return `{"eventVersion":"1.10","eventID":"` + id + `","eventTime":"` + ts + `","eventSource":"s3.amazonaws.com","eventName":"` + name +
+		`","awsRegion":"` + region + `","recipientAccountId":"111111111111","userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/u"},"requestParameters":{"bucketName":"b"` + extra + `}}`
+}
+
+// An October file and a December file say nothing about November. Coverage
+// is claimed per file and per stream, so a December change's before is
+// unknown (coverage gap) rather than taken from October.
+func TestCoverageDoesNotBridgeFiles(t *testing.T) {
+	dir := t.TempDir()
+	oct := filepath.Join(dir, "oct.jsonl")
+	dec := filepath.Join(dir, "dec.jsonl")
+	_ = os.WriteFile(oct, []byte(ctRecord("c", "2026-10-01T00:00:00Z", "us-east-1", "CreateBucket", "")+"\n"+
+		ctRecord("p1", "2026-10-02T00:00:00Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`)+"\n"+
+		ctRecord("x", "2026-10-15T00:00:00Z", "eu-west-1", "PutBucketTagging", `,"Tagging":{}`)+"\n"+
+		ctRecord("y", "2026-10-31T00:00:00Z", "us-east-1", "GetBucketAcl", "")+"\n"), 0o644)
+	_ = os.WriteFile(dec, []byte(ctRecord("p2", "2026-12-02T00:00:00Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`)+"\n"), 0o644)
+	r, m := newRun(t, nil, Options{})
+	for _, f := range []string{oct, dec} {
+		if err := r.File(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ivs, _ := m.Coverage(ctx, "o")
+	type span struct{ region, from, to string }
+	var got []span
+	for _, iv := range ivs {
+		got = append(got, span{iv.Region, iv.From.Format("01-02"), iv.To.Format("01-02")})
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i].region+got[i].from < got[j].region+got[j].from })
+	want := []span{{"eu-west-1", "10-15", "10-15"}, {"us-east-1", "10-01", "10-31"}, {"us-east-1", "12-02", "12-02"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("coverage %v, want %v", got, want)
+	}
+	e, err := (&view.Reader{Store: m, Rules: rules.MustDefault()}).Entity(ctx, "o", "arn:aws:s3:::b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rv := range e.Rows {
+		if rv.Row.SourceEventID == "p2" {
+			if b := rv.Changes[0].Before; b.Known || b.Reason != view.BeforeCoverageGap {
+				t.Errorf("December before %+v, want unknown (coverage gap)", b)
+			}
+		}
 	}
 }

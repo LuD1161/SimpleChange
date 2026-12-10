@@ -1,5 +1,5 @@
 arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail  (cloudtrail_trail, aws:arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail)
-coverage from 2026-10-25T03:35:15Z
+coverage from 2026-10-26T13:33:45Z
 
 lifetime 1 of 1: existed before 2026-10-26T13:33:45Z, no earlier history
   2026-10-26T13:33:45Z  disable  StopLogging

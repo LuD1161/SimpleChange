@@ -38,13 +38,16 @@ const maxLoggedBad = 10
 
 // Run is a stateful ingest over one or more inputs.
 type Run struct {
-	opt      Options
-	tel      *telemetry.Ingest
-	bad      int
-	minT     time.Time
-	maxT     time.Time
-	classOf  map[[2]string]map[string]bool // (tenant, region) -> event classes seen
-	sawEvent bool
+	opt Options
+	tel *telemetry.Ingest
+	bad int
+	// spans holds, for the input being read, each stream's earliest and
+	// latest eventTime. Coverage is claimed per input and per stream from
+	// these, never across inputs: an October file and a December file say
+	// nothing about November.
+	spans map[timeline.Stream][2]time.Time
+	// windowed collects every stream seen when the caller gave the window.
+	windowed map[timeline.Stream]bool
 }
 
 // New starts a run.
@@ -55,7 +58,7 @@ func New(opt Options) *Run {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Run{opt: opt, tel: opt.Normalizer.Tel, classOf: map[[2]string]map[string]bool{}}
+	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, windowed: map[timeline.Stream]bool{}}
 }
 
 // File ingests one file: .json is one JSON document, anything else is JSONL;
@@ -82,14 +85,49 @@ func (r *Run) File(ctx context.Context, path string) error {
 	return r.JSONL(ctx, rd, path)
 }
 
-// JSONL ingests JSON lines. ref names the input in raw_ref.
+// JSONL ingests JSON lines as one input. ref names the input in raw_ref.
 func (r *Run) JSONL(ctx context.Context, rd io.Reader, ref string) error {
-	return cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error { return r.item(ctx, it, ref+"#L") })
+	err := cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error { return r.item(ctx, it, ref+"#L") })
+	return r.endInput(ctx, err)
 }
 
-// Document ingests one JSON document.
+// Document ingests one JSON document as one input.
 func (r *Run) Document(ctx context.Context, rd io.Reader, ref string) error {
-	return cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error { return r.item(ctx, it, ref+"#") })
+	err := cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error { return r.item(ctx, it, ref+"#") })
+	return r.endInput(ctx, err)
+}
+
+// endInput claims coverage for the input just read. An input that failed
+// part-way claims nothing: what it would have held is unknown.
+func (r *Run) endInput(ctx context.Context, readErr error) error {
+	spans := r.spans
+	r.spans = map[timeline.Stream][2]time.Time{}
+	if readErr != nil {
+		return readErr
+	}
+	if r.windowGiven() {
+		for s := range spans {
+			r.windowed[s] = true
+		}
+		return nil
+	}
+	for s, sp := range spans {
+		if err := r.claim(ctx, s, sp[0], sp[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Run) windowGiven() bool { return !r.opt.WindowFrom.IsZero() && !r.opt.WindowTo.IsZero() }
+
+func (r *Run) claim(ctx context.Context, s timeline.Stream, from, to time.Time) error {
+	iv := timeline.Interval{Stream: s, From: from, To: to, Status: timeline.CoverageBackfilled,
+		Reason: "file ingest (" + string(r.opt.Normalizer.Mode) + ")"}
+	if err := r.opt.Store.AddCoverage(ctx, r.opt.Normalizer.Org, iv); err != nil {
+		return fmt.Errorf("ingest: coverage: %w", err)
+	}
+	return nil
 }
 
 func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) error {
@@ -145,45 +183,27 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 
 func (r *Run) observe(rec *cloudtrail.Record) {
 	t := rec.EventTime.UTC()
-	if !r.sawEvent || t.Before(r.minT) {
-		r.minT = t
+	s := timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, Region: rec.AWSRegion, EventClass: rec.EventClass()}
+	sp, ok := r.spans[s]
+	if !ok || t.Before(sp[0]) {
+		sp[0] = t
 	}
-	if !r.sawEvent || t.After(r.maxT) {
-		r.maxT = t
+	if !ok || t.After(sp[1]) {
+		sp[1] = t
 	}
-	r.sawEvent = true
-	k := [2]string{rec.RecipientAccountID, rec.AWSRegion}
-	if r.classOf[k] == nil {
-		r.classOf[k] = map[string]bool{}
-	}
-	r.classOf[k][rec.EventClass()] = true
+	r.spans[s] = sp
 }
 
-// Finish records coverage: for every (account, region, event class) the
-// input held, one backfilled interval over the input's span. A file export
-// of a trail is read whole, so the span is the same for every stream in it;
-// a stream absent from the input is not claimed as covered.
+// Finish completes the run. When the caller gave the window the inputs
+// cover (--window-from, --window-to), every stream seen is claimed over that
+// window; otherwise each input already claimed its own streams' spans.
 func (r *Run) Finish(ctx context.Context) error {
-	from, to := r.opt.WindowFrom, r.opt.WindowTo
-	if from.IsZero() {
-		from = r.minT
-	}
-	if to.IsZero() {
-		to = r.maxT
-	}
-	if !r.sawEvent && (r.opt.WindowFrom.IsZero() || r.opt.WindowTo.IsZero()) {
+	if !r.windowGiven() {
 		return nil
 	}
-	for k := range r.classOf {
-		for class := range r.classOf[k] {
-			iv := timeline.Interval{
-				Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: k[0], Region: k[1], EventClass: class},
-				From:   from, To: to, Status: timeline.CoverageBackfilled,
-				Reason: "file ingest (" + string(r.opt.Normalizer.Mode) + ")",
-			}
-			if err := r.opt.Store.AddCoverage(ctx, r.opt.Normalizer.Org, iv); err != nil {
-				return fmt.Errorf("ingest: coverage: %w", err)
-			}
+	for s := range r.windowed {
+		if err := r.claim(ctx, s, r.opt.WindowFrom, r.opt.WindowTo); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -13,4 +13,4 @@ lifetime 1 of 1: existed before 2026-10-25T03:35:15Z, no earlier history
       VersioningConfiguration: new value in the log; before: unknown (lifetime began before our first row)
   2026-10-27T06:22:12Z  update   PutBucketPublicAccessBlock
       by arn:aws:sts::111111111111:assumed-role/simplified-remediation/simplified-respond  [suggestion simplified-respond, low, self-asserted: the caller chose this session name]
-      PublicAccessBlockConfiguration: new value in the log; before: from ac7e0804-202c-4b79-a726-e79d99bd5bb8 at 2026-10-25T03:35:15Z
+      PublicAccessBlockConfiguration: new value in the log; before: unknown (coverage gap)
