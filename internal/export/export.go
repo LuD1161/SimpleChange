@@ -1,0 +1,150 @@
+// Package export writes timeline rows in the SimpleEvents timeline
+// predictions format (timeline schema version 1, SimpleEvents
+// docs/timeline.schema.json), so `simple-events score-timeline` can grade
+// SimpleChange against planted ground truth.
+//
+// The format is an external contract read by another tool; this package
+// only maps the derived views onto it. It imports nothing from SimpleEvents.
+package export
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+	"github.com/LuD1161/SimpleChange/internal/view"
+)
+
+// PreWindow is the SimpleEvents schema v1 id of a lifetime that began before
+// the oldest log.
+const PreWindow = "pre-window"
+
+// Row is one predictions line.
+type Row struct {
+	Source        string    `json:"source"`
+	SourceEventID string    `json:"source_event_id"`
+	Subject       string    `json:"subject"`
+	EntityKey     string    `json:"entity_key"`
+	OccurredAt    string    `json:"occurred_at"`
+	Action        string    `json:"action"`
+	SourceAction  string    `json:"source_action"`
+	Incarnation   string    `json:"incarnation,omitempty"`
+	Changed       []Changed `json:"changed,omitempty"`
+	Actor         Actor     `json:"actor"`
+	Flags         []string  `json:"flags,omitempty"`
+}
+
+// Changed is one changed path.
+type Changed struct {
+	Path        string `json:"path"`
+	Known       bool   `json:"known"`
+	Op          string `json:"op,omitempty"`
+	BeforeKnown *bool  `json:"before_known,omitempty"`
+	BeforeFrom  string `json:"before_from,omitempty"`
+}
+
+// Actor is who made the change. EntityKey is set only for a high-confidence
+// link: the format's "absent when no automatic link is possible".
+type Actor struct {
+	RawIdentity string `json:"raw_identity"`
+	EntityKey   string `json:"entity_key,omitempty"`
+}
+
+// Rows maps entities to predictions rows, in (occurred_at, source,
+// source_event_id, subject) order. Failed calls are left out: the format
+// states that a call with an errorCode changed nothing and makes no row.
+func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
+	var out []Row
+	for _, e := range entities {
+		first := ""
+		if inc := firstIncarnation(e); inc != nil && !inc.StartKnown {
+			first = inc.ID
+		}
+		for i := range e.Rows {
+			rv := &e.Rows[i]
+			r := &rv.Row
+			if !r.Succeeded() {
+				if tel != nil {
+					tel.ExportSkippedFail.Add(1)
+				}
+				continue
+			}
+			inc := rv.Incarnation
+			// SimpleEvents schema v1 names the first lifetime of an entity
+			// whose create we never saw "pre-window". ADR-0002 v3.1 calls it
+			// unknown-start:<first row time>; both mean the same lifetime,
+			// and later unknown-start lifetimes (after a delete) keep their
+			// id in both.
+			if inc == first && first != "" {
+				inc = PreWindow
+			}
+			out = append(out, Row{
+				Source: r.Source, SourceEventID: r.SourceEventID, Subject: r.Subject, EntityKey: r.EntityKey,
+				OccurredAt: view.FormatTime(r.OccurredAt), Action: r.Action, SourceAction: r.SourceAction,
+				Incarnation: inc, Changed: changed(rv), Flags: rv.Flags,
+				Actor: Actor{RawIdentity: r.Actor.SourceIdentity, EntityKey: rv.Actor.PersonKey},
+			})
+		}
+	}
+	slices.SortFunc(out, func(a, b Row) int {
+		for _, c := range [][2]string{{a.OccurredAt, b.OccurredAt}, {a.Source, b.Source}, {a.SourceEventID, b.SourceEventID}, {a.Subject, b.Subject}} {
+			if c[0] != c[1] {
+				if c[0] < c[1] {
+					return -1
+				}
+				return 1
+			}
+		}
+		return 0
+	})
+	if tel != nil {
+		tel.ExportedRows.Add(uint64(len(out)))
+	}
+	return out
+}
+
+func firstIncarnation(e *view.Entity) *view.Incarnation {
+	if len(e.Incarnations) == 0 {
+		return nil
+	}
+	return &e.Incarnations[0]
+}
+
+func changed(rv *view.RowView) []Changed {
+	if len(rv.Changes) == 0 {
+		return nil
+	}
+	out := make([]Changed, 0, len(rv.Changes))
+	for _, c := range rv.Changes {
+		ec := Changed{Path: c.Path, Known: c.AfterKnown}
+		if c.Op != "" && c.Op != timeline.OpSet {
+			ec.Op = c.Op
+		}
+		if c.Before != nil {
+			k := c.Before.Known
+			ec.BeforeKnown = &k
+			ec.BeforeFrom = c.Before.From
+		}
+		out = append(out, ec)
+	}
+	return out
+}
+
+// Write writes rows as JSONL.
+func Write(w io.Writer, rows []Row) error {
+	bw := bufio.NewWriter(w)
+	enc := json.NewEncoder(bw)
+	for i := range rows {
+		if err := enc.Encode(&rows[i]); err != nil {
+			return fmt.Errorf("export: %w", err)
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	return nil
+}

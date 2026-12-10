@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SimpleEvents timeline row",
+  "description": "One row of a change timeline: one entity changed by one source event. One JSON object per line, both in the truth file `simple-events generate --timeline-truth` writes and in the predictions file `simple-events score-timeline` reads (docs/timeline-truth.md). Timeline schema version 1. Later minor versions may add optional fields, so objects are open: ignore fields you do not know.",
+  "x-timeline-schema-version": 1,
+  "type": "object",
+  "properties": {
+    "source": {
+      "type": "string",
+      "description": "Event source id, for example aws.cloudtrail."
+    },
+    "source_event_id": {
+      "type": "string",
+      "description": "The event's id as the source carries it (the event_id of the labels file)."
+    },
+    "subject": {
+      "type": "string",
+      "description": "The changed entity's identity as this record names it: an ARN for AWS, the Okta user id for an Okta user, the email for a Workspace user, the login for a GitHub user. Together with source and source_event_id it is the row key."
+    },
+    "entity_key": {
+      "type": "string",
+      "description": "The canonical entity the row belongs to: person:\u003cid\u003e for people, aws:\u003carn\u003e, github:\u003corg\u003e/\u003crepo\u003e and so on for resources. A predictions file may use its own keys: rows are compared by how they group, not by the key text."
+    },
+    "occurred_at": {
+      "type": "string",
+      "description": "Event time from the source, RFC 3339 UTC, at the precision the source records (seconds for CloudTrail, milliseconds otherwise)."
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "create",
+        "update",
+        "delete",
+        "grant",
+        "revoke",
+        "add_member",
+        "remove_member",
+        "enable",
+        "disable",
+        "rename"
+      ],
+      "description": "Normalized verb."
+    },
+    "source_action": {
+      "type": "string",
+      "description": "The source's own name for the change: eventName, eventType, the admin event name or the audit action."
+    },
+    "incarnation": {
+      "type": "string",
+      "description": "Which lifetime of a reusable name the row belongs to: the occurred_at of its create row, pre-window when the lifetime began before the oldest log, or unknown-start:\u003ctime\u003e when it began inside a coverage gap. Absent for entities without incarnations (people)."
+    },
+    "changed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The changed field, named as the record names it (for example bucketPolicy, LifecycleConfiguration, groups/\u003cgroup id\u003e, status). * when the record says only that something changed."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "True when the record carries the new value."
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "set",
+              "add",
+              "remove"
+            ],
+            "description": "set: the path's value is replaced; add, remove: one member of a collection is added or removed (AttachRolePolicy adds one policy ARN, a group membership add adds one group). Absent means set."
+          },
+          "before_known": {
+            "type": "boolean",
+            "description": "Whether the value before the change is known: true when an earlier row of the same entity, incarnation and source set this path with a known value, or that source created the entity, with continuous coverage in between; false otherwise. Absent on create rows (nothing existed before)."
+          },
+          "before_from": {
+            "type": "string",
+            "description": "When before_known is true: source_event_id of the row whose value is the before value. Rows are ordered by (occurred_at, source, source_event_id). Failed calls (an errorCode) make no row, so they are never the before value. Where rows tie and are flagged order_ambiguous, any row of the tie is accepted."
+          }
+        },
+        "required": [
+          "path",
+          "known"
+        ]
+      },
+      "description": "The changed paths."
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "raw_identity": {
+          "type": "string",
+          "description": "The actor exactly as the record states it: an ARN, an Okta user id, an email, a GitHub login."
+        },
+        "entity_key": {
+          "type": "string",
+          "description": "The person (person:\u003cid\u003e) the actor is linked to. Absent when no automatic (high-confidence) link is possible."
+        },
+        "must_not_link": {
+          "type": "string",
+          "description": "Truth only: a person the actor must never be linked to, because the only evidence is self-asserted (an AssumeRole session name set by the caller)."
+        }
+      },
+      "required": [
+        "raw_identity"
+      ],
+      "description": "Who made the change."
+    },
+    "flags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Facts the tool must state about the row. order_ambiguous: rows of one entity and source share occurred_at but come from different actors, so their order is unknown. recycled_identity: a create of a subject (login or email) that an earlier, different person held, with the earlier holder's deletion outside the source's retention; the create starts a new person."
+    },
+    "scenario": {
+      "type": "string",
+      "description": "Truth only: the change story that planted the row."
+    },
+    "incident": {
+      "type": "string",
+      "description": "Truth only: the incident of the story."
+    }
+  },
+  "required": [
+    "source",
+    "source_event_id",
+    "subject",
+    "entity_key",
+    "action",
+    "actor"
+  ]
+}

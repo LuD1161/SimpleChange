@@ -1,0 +1,430 @@
+package view
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+const (
+	subject = "arn:aws:s3:::example-change-1"
+	tenant  = "111111111111"
+	region  = "us-east-1"
+)
+
+var (
+	t0  = time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	ctx = context.Background()
+	rs  = rules.MustDefault()
+)
+
+func at(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
+
+type opt func(*timeline.Row)
+
+func failed(r *timeline.Row)        { r.Outcome, r.ErrorCode = timeline.OutcomeFailure, "AccessDenied" }
+func by(actor string) opt           { return func(r *timeline.Row) { r.Actor.SourceIdentity = actor } }
+func path(p string, known bool) opt { return pathOp(p, "", known) }
+func inRegion(reg string) opt       { return func(r *timeline.Row) { r.SourceRegion = reg } }
+func pathOp(p, op string, known bool) opt {
+	return func(r *timeline.Row) {
+		r.Changed = append(r.Changed, timeline.Changed{Path: p, Op: op, AfterKnown: known})
+	}
+}
+
+func mk(id string, min int, action string, opts ...opt) timeline.Row {
+	r := timeline.Row{
+		OrgID: "o", Subject: subject, EntityKey: "aws:" + subject, EntityType: "s3_bucket",
+		Source: timeline.SourceCloudTrail, SourceTenant: tenant, SourceRegion: region, SourceEventID: id,
+		EventClass: "management", OccurredAt: at(min), Outcome: timeline.OutcomeSuccess, Action: action,
+		SourceAction: action, Actor: timeline.Actor{SourceIdentity: "arn:aws:sts::111111111111:assumed-role/r/a"},
+	}
+	for _, o := range opts {
+		o(&r)
+	}
+	return r
+}
+
+// covered is coverage of the test stream from minute a to minute b.
+func covered(spans ...[2]int) *Coverage {
+	var ivs []timeline.Interval
+	for _, s := range spans {
+		ivs = append(ivs, timeline.Interval{
+			Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"},
+			From:   at(s[0]), To: at(s[1]), Status: timeline.CoverageBackfilled,
+		})
+	}
+	return NewCoverage(ivs)
+}
+
+var all = covered([2]int{-1000, 100000})
+
+func before(t *testing.T, e *Entity, id, p string) *Before {
+	t.Helper()
+	for _, rv := range e.Rows {
+		if rv.Row.SourceEventID == id {
+			for _, c := range rv.Changes {
+				if c.Path == p {
+					return c.Before
+				}
+			}
+		}
+	}
+	t.Fatalf("no path %s on %s", p, id)
+	return nil
+}
+
+func incOf(e *Entity, id string) string {
+	for _, rv := range e.Rows {
+		if rv.Row.SourceEventID == id {
+			return rv.Incarnation
+		}
+	}
+	return "missing"
+}
+
+// change.s3_bucket_recreated: one entity, two lifetimes; the second policy's
+// before is the new bucket's initial (empty) policy, not the first lifetime's.
+func TestRecreatedBucket(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c1", 0, "create"),
+		mk("p1", 5, "update", path("bucketPolicy", true)),
+		mk("l1", 10, "update", path("LifecycleConfiguration", true)),
+		mk("d1", 20, "delete"),
+		mk("c2", 60, "create"),
+		mk("p2", 65, "update", path("bucketPolicy", true)),
+	}
+	tel := &telemetry.Read{}
+	e := Build("o", subject, rows, all, rs, tel)
+	if len(e.Incarnations) != 2 || e.Incarnations[0].ID != FormatTime(at(0)) || e.Incarnations[1].ID != FormatTime(at(60)) {
+		t.Fatalf("incarnations %+v", e.Incarnations)
+	}
+	if e.Incarnations[0].Ended == nil || e.Incarnations[1].Ended != nil || !e.Incarnations[1].StartKnown {
+		t.Errorf("lifetime ends %+v", e.Incarnations)
+	}
+	if b := before(t, e, "p2", "bucketPolicy"); !b.Known || b.From != "c2" {
+		t.Errorf("second policy before %+v, want from c2", b)
+	}
+	if b := before(t, e, "l1", "LifecycleConfiguration"); !b.Known || b.From != "c1" {
+		t.Errorf("lifecycle before %+v, want from c1", b)
+	}
+	if e.Current().ID != FormatTime(at(60)) {
+		t.Errorf("current %s", e.Current().ID)
+	}
+	if tel.Incarnations.Load() != 2 || tel.BeforeKnown.Load() != 3 {
+		t.Errorf("read telemetry incarnations %d before_known %d", tel.Incarnations.Load(), tel.BeforeKnown.Load())
+	}
+}
+
+// A row after a delete with no create starts a new lifetime and is never
+// added to the deleted one.
+func TestRowAfterDeleteStartsUnknownStart(t *testing.T) {
+	rows := []timeline.Row{
+		mk("p0", 0, "update", path("Tagging", true)),
+		mk("d1", 10, "delete"),
+		mk("p1", 30, "update", path("bucketPolicy", true)),
+	}
+	e := Build("o", subject, rows, all, rs, nil)
+	if got := []string{incOf(e, "p0"), incOf(e, "d1"), incOf(e, "p1")}; !reflect.DeepEqual(got, []string{
+		UnknownStartPrefix + FormatTime(at(0)), UnknownStartPrefix + FormatTime(at(0)), UnknownStartPrefix + FormatTime(at(30)),
+	}) {
+		t.Errorf("incarnations %v", got)
+	}
+	if b := before(t, e, "p0", "Tagging"); b.Known || b.Reason != BeforeLifetimeStart {
+		t.Errorf("first row of a pre-window lifetime: before %+v", b)
+	}
+}
+
+// Failed calls are stored but never change a value or a lifetime.
+func TestFailedCalls(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c1", 0, "create"),
+		mk("p1", 1, "update", path("bucketPolicy", true)),
+		mk("x1", 2, "update", path("bucketPolicy", true), failed),
+		mk("dx", 3, "delete", failed),
+		mk("p2", 4, "update", path("bucketPolicy", true)),
+		mk("d1", 5, "delete"),
+		mk("x2", 6, "update", path("bucketPolicy", true), failed),
+	}
+	e := Build("o", subject, rows, all, rs, nil)
+	if len(e.Incarnations) != 1 || e.Incarnations[0].Ended == nil || !e.Incarnations[0].Ended.Equal(at(5)) {
+		t.Fatalf("a failed delete ended a lifetime: %+v", e.Incarnations)
+	}
+	if b := before(t, e, "p2", "bucketPolicy"); b.From != "p1" {
+		t.Errorf("before of p2 from %s, want p1 (the failed call is not a value)", b.From)
+	}
+	if b := before(t, e, "x1", "bucketPolicy"); b != nil {
+		t.Errorf("failed row got a before: %+v", b)
+	}
+	if incOf(e, "x2") != "" || incOf(e, "x1") != FormatTime(at(0)) {
+		t.Errorf("failed rows: x1 in %q, x2 in %q", incOf(e, "x1"), incOf(e, "x2"))
+	}
+	if _, err := e.IncarnationAt(at(6)); !errors.Is(err, ErrOutsideLifetime) {
+		t.Errorf("link to a failed row outside a lifetime: %v", err)
+	}
+}
+
+// before across a coverage gap is unknown; a late backfill page that fills
+// the gap makes it known without rewriting a row.
+func TestCoverageGapAndLateBackfill(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c1", 0, "create"),
+		mk("p1", 10, "update", path("bucketPolicy", true)),
+		mk("p2", 100, "update", path("bucketPolicy", true)),
+	}
+	gap := covered([2]int{0, 20}, [2]int{50, 200})
+	tel := &telemetry.Read{}
+	e := Build("o", subject, rows, gap, rs, tel)
+	if b := before(t, e, "p2", "bucketPolicy"); b.Known || b.Reason != BeforeCoverageGap {
+		t.Errorf("before across a gap: %+v", b)
+	}
+	if tel.BeforeUnknownGap.Load() != 1 {
+		t.Errorf("gap counter %d", tel.BeforeUnknownGap.Load())
+	}
+	filled := covered([2]int{0, 20}, [2]int{50, 200}, [2]int{20, 50})
+	e = Build("o", subject, rows, filled, rs, nil)
+	if b := before(t, e, "p2", "bucketPolicy"); !b.Known || b.From != "p1" {
+		t.Errorf("before after the gap was filled: %+v", b)
+	}
+	if e.CoveredFrom == nil || !e.CoveredFrom.Equal(at(0)) {
+		t.Errorf("covered from %v", e.CoveredFrom)
+	}
+	// A second region writing the entity must be covered too.
+	rows = append(rows, mk("p3", 110, "update", path("bucketPolicy", true), inRegion("eu-west-1")))
+	e = Build("o", subject, rows, filled, rs, nil)
+	if b := before(t, e, "p3", "bucketPolicy"); b.Known {
+		t.Errorf("before with an uncovered stream: %+v", b)
+	}
+}
+
+// ADR-0002 v3.1: an unknown-start id moves when a backfill brings an earlier
+// row, so links use (subject, occurred_at of a row) and resolve to whichever
+// lifetime holds that row now.
+func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
+	m := store.NewMemory()
+	rd := &Reader{Store: m, Rules: rs}
+	put := func(rows ...timeline.Row) {
+		for _, r := range rows {
+			if _, err := m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Live data first: two updates of a bucket whose create we have not seen.
+	put(mk("p5", 50, "update", path("bucketPolicy", true)), mk("p6", 60, "update", path("Tagging", true)))
+	link := at(60) // a link to the Tagging change, stored somewhere else
+	inc, err := rd.IncarnationOf(ctx, "o", subject, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idBefore := inc.ID
+	if idBefore != UnknownStartPrefix+FormatTime(at(50)) {
+		t.Fatalf("id before backfill %s", idBefore)
+	}
+	// The backfill page brings an earlier row of the same lifetime.
+	put(mk("p1", 10, "update", path("Tagging", true)))
+	inc, err = rd.IncarnationOf(ctx, "o", subject, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc.ID == idBefore || inc.ID != UnknownStartPrefix+FormatTime(at(10)) {
+		t.Errorf("id did not move as the ADR says: %s", inc.ID)
+	}
+	if len(inc.Rows) != 3 {
+		t.Errorf("link resolved to a lifetime with %d rows, want all 3", len(inc.Rows))
+	}
+	// A backfill that brings a delete and a create splits the lifetime; the
+	// link still lands on the lifetime that holds its row.
+	put(mk("d1", 20, "delete"), mk("c1", 30, "create"))
+	inc, _ = rd.IncarnationOf(ctx, "o", subject, link)
+	if inc.ID != FormatTime(at(30)) || !inc.StartKnown {
+		t.Errorf("after the split the link resolves to %s", inc.ID)
+	}
+	if _, err := rd.IncarnationOf(ctx, "o", subject, at(999)); !errors.Is(err, ErrNoRowAt) {
+		t.Errorf("no row: %v", err)
+	}
+}
+
+func TestIncarnationAtAmbiguous(t *testing.T) {
+	rows := []timeline.Row{mk("c1", 0, "create"), mk("d1", 5, "delete"), mk("c2", 5, "create")}
+	e := Build("o", subject, rows, all, rs, nil)
+	if _, err := e.IncarnationAt(at(5)); !errors.Is(err, ErrAmbiguousRowTime) {
+		t.Errorf("delete and create in one second: %v", err)
+	}
+	if (&Entity{}).Current() != nil {
+		t.Error("empty entity has a current lifetime")
+	}
+}
+
+// change.same_second_policy: two actors in one CloudTrail second.
+func TestOrderAmbiguous(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c1", 0, "create"),
+		mk("a", 1, "update", path("bucketPolicy", true), by("arn:one")),
+		mk("b", 1, "update", path("bucketPolicy", true), by("arn:two")),
+		mk("c", 2, "update", path("bucketPolicy", true), by("arn:one")),
+		mk("d", 2, "update", path("Tagging", true), by("arn:one")),
+		mk("e", 3, "update", path("bucketPolicy", true), by("arn:one")),
+		mk("f", 3, "update", path("bucketPolicy", true), by("arn:two"), failed),
+	}
+	tel := &telemetry.Read{}
+	e := Build("o", subject, rows, all, rs, tel)
+	for _, rv := range e.Rows {
+		want := rv.Row.SourceEventID == "a" || rv.Row.SourceEventID == "b"
+		if got := len(rv.Flags) > 0; got != want {
+			t.Errorf("%s flagged %v, want %v", rv.Row.SourceEventID, got, want)
+		}
+	}
+	if tel.OrderAmbiguous.Load() != 2 {
+		t.Errorf("counter %d", tel.OrderAmbiguous.Load())
+	}
+}
+
+func TestOpsAndWholeEntity(t *testing.T) {
+	rows := []timeline.Row{
+		mk("x0", 0, "update", pathOp("attachedPolicies", timeline.OpAdd, true)),
+		mk("x1", 1, "update", pathOp("attachedPolicies", timeline.OpAdd, true)),
+		mk("c1", 2, "create", path("assumeRolePolicyDocument", true)),
+		mk("x2", 3, "update", pathOp("attachedPolicies", timeline.OpAdd, true)),
+		mk("x3", 4, "update", pathOp("attachedPolicies", timeline.OpRemove, true)),
+		mk("x4", 5, "update", path("assumeRolePolicyDocument", true)),
+		mk("x5", 6, "update", path(timeline.AnyPath, false)),
+		mk("x6", 7, "update", path("assumeRolePolicyDocument", true)),
+		mk("x7", 8, "update", path("value", false)),
+		mk("x8", 9, "update", path("value", true)),
+	}
+	e := Build("o", subject, rows, all, rs, &telemetry.Read{})
+	cases := map[string]struct {
+		path  string
+		known bool
+		from  string
+	}{
+		"x0": {"attachedPolicies", false, ""},  // pre-window collection: unknown
+		"x1": {"attachedPolicies", false, ""},  // add to an unknown collection stays unknown
+		"x2": {"attachedPolicies", true, "c1"}, // a create starts every path known
+		"x3": {"attachedPolicies", true, "x2"}, // known + known add
+		"x4": {"assumeRolePolicyDocument", true, "c1"},
+		"x6": {"assumeRolePolicyDocument", false, ""}, // "*" made everything unknown
+		"x8": {"value", false, ""},                    // the log never carried the value
+	}
+	for id, c := range cases {
+		b := before(t, e, id, c.path)
+		if b.Known != c.known || b.From != c.from {
+			t.Errorf("%s %s: before %+v, want known=%v from=%q", id, c.path, b, c.known, c.from)
+		}
+	}
+	if b := before(t, e, "x5", timeline.AnyPath); b != nil {
+		t.Errorf("the whole-entity path got a before: %+v", b)
+	}
+}
+
+// Nothing depends on arrival order: rows inserted in any order give the
+// same derived timeline.
+func TestArrivalOrderDoesNotMatter(t *testing.T) {
+	var rows []timeline.Row
+	for i := 0; i < 40; i++ {
+		switch i % 10 {
+		case 0:
+			rows = append(rows, mk(fmt.Sprintf("e%02d", i), i, "create"))
+		case 9:
+			rows = append(rows, mk(fmt.Sprintf("e%02d", i), i, "delete"))
+		default:
+			rows = append(rows, mk(fmt.Sprintf("e%02d", i), i/3, "update", path("bucketPolicy", true), by(fmt.Sprint(i%2))))
+		}
+	}
+	var want *Entity
+	for seed := uint64(0); seed < 5; seed++ {
+		shuffled := append([]timeline.Row(nil), rows...)
+		rand.New(rand.NewPCG(seed, seed)).Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		m := store.NewMemory()
+		for _, r := range shuffled {
+			_, _ = m.ReplaceEvent(ctx, r.EventKey(), []timeline.Row{r})
+		}
+		_ = m.AddCoverage(ctx, "o", timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"}, From: at(-1), To: at(100), Status: timeline.CoverageBackfilled})
+		got, err := (&Reader{Store: m, Rules: rs}).Entity(ctx, "o", subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == nil {
+			want = got
+		} else if !reflect.DeepEqual(want, got) {
+			t.Fatalf("seed %d: a different arrival order changed the timeline", seed)
+		}
+	}
+	ents, err := (&Reader{Store: store.NewMemory(), Rules: rs}).All(ctx, "o")
+	if err != nil || len(ents) != 0 {
+		t.Errorf("All on an empty store: %v %v", ents, err)
+	}
+}
+
+func TestCovered(t *testing.T) {
+	s := timeline.Stream{Source: "x", Tenant: "1", Region: "r", EventClass: "management"}
+	iv := func(a, b int, st timeline.CoverageStatus) timeline.Interval {
+		return timeline.Interval{Stream: s, From: at(a), To: at(b), Status: st}
+	}
+	c := NewCoverage([]timeline.Interval{
+		iv(10, 20, timeline.CoverageBackfilled),
+		iv(30, 40, timeline.CoverageBackfilled),
+		iv(15, 35, timeline.CoverageFailed),                                                         // a failed page covers nothing
+		{Stream: s, From: at(40).Add(time.Second), To: at(50), Status: timeline.CoverageBackfilled}, // joins within a second
+	})
+	cases := []struct {
+		a, b int
+		want bool
+	}{{10, 20, true}, {12, 18, true}, {5, 15, false}, {15, 35, false}, {30, 50, true}, {30, 55, false}, {35, 45, true}}
+	for _, k := range cases {
+		if got := c.Covered(s, at(k.a), at(k.b)); got != k.want {
+			t.Errorf("Covered(%d, %d) = %v, want %v", k.a, k.b, got, k.want)
+		}
+	}
+	if c.Covered(timeline.Stream{Source: "other"}, at(0), at(1)) {
+		t.Error("a stream with no intervals is covered")
+	}
+}
+
+type badStore struct {
+	store.Store
+	covErr, rowsErr, subjErr bool
+}
+
+func (b badStore) Coverage(context.Context, string) ([]timeline.Interval, error) {
+	if b.covErr {
+		return nil, errors.New("down")
+	}
+	return nil, nil
+}
+
+func (b badStore) EntityRows(context.Context, string, string) ([]timeline.Row, error) {
+	if b.rowsErr {
+		return nil, errors.New("down")
+	}
+	return nil, nil
+}
+
+func (b badStore) Subjects(context.Context, string) ([]string, error) {
+	if b.subjErr {
+		return nil, errors.New("down")
+	}
+	return []string{"s"}, nil
+}
+
+func TestReaderErrors(t *testing.T) {
+	for _, s := range []badStore{{covErr: true}, {rowsErr: true}, {subjErr: true}} {
+		rd := &Reader{Store: s, Rules: rs}
+		_, err1 := rd.Entity(ctx, "o", "s")
+		_, err2 := rd.All(ctx, "o")
+		_, err3 := rd.IncarnationOf(ctx, "o", "s", t0)
+		if err2 == nil || (!s.subjErr && (err1 == nil || err3 == nil)) {
+			t.Errorf("%+v: errors %v %v %v", s, err1, err2, err3)
+		}
+	}
+}

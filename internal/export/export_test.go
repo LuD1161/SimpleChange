@@ -1,0 +1,146 @@
+package export
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+	"github.com/LuD1161/SimpleChange/internal/view"
+)
+
+var t0 = time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+
+func mk(id string, min int, action string, changed ...timeline.Changed) timeline.Row {
+	return timeline.Row{
+		OrgID: "o", Subject: "arn:aws:s3:::b", EntityKey: "aws:arn:aws:s3:::b", EntityType: "s3_bucket",
+		Source: timeline.SourceCloudTrail, SourceTenant: "111111111111", SourceRegion: "us-east-1", SourceEventID: id,
+		EventClass: "management", OccurredAt: t0.Add(time.Duration(min) * time.Minute), Outcome: timeline.OutcomeSuccess,
+		Action: action, SourceAction: action, Changed: changed,
+		Actor: timeline.Actor{SourceIdentity: "arn:aws:sts::111111111111:assumed-role/r/s", Type: "AssumedRole", AssertedIdentity: "s"},
+	}
+}
+
+func entities() []*view.Entity {
+	cov := view.NewCoverage([]timeline.Interval{{
+		Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: "111111111111", Region: "us-east-1", EventClass: "management"},
+		From:   t0.Add(-time.Hour), To: t0.Add(time.Hour), Status: timeline.CoverageBackfilled,
+	}})
+	failed := mk("f", 2, "update", timeline.Changed{Path: "bucketPolicy", AfterKnown: true})
+	failed.Outcome = timeline.OutcomeFailure
+	idc := mk("i", 3, "update", timeline.Changed{Path: "attachedPolicies", Op: timeline.OpAdd, AfterKnown: true})
+	idc.Actor.OnBehalfOfUserID, idc.Actor.IdentityStoreARN = "u", "arn:aws:identitystore::111111111111:identitystore/d-1"
+	rows := []timeline.Row{
+		mk("a", 0, "update", timeline.Changed{Path: "Tagging", AfterKnown: true}),
+		mk("b", 1, "delete"),
+		failed,
+		idc,
+		mk("c", 4, "create"),
+		mk("d", 5, "update", timeline.Changed{Path: "bucketPolicy", Op: timeline.OpSet, AfterKnown: true}),
+	}
+	return []*view.Entity{view.Build("o", "arn:aws:s3:::b", rows, cov, rules.MustDefault(), nil)}
+}
+
+func TestRows(t *testing.T) {
+	tel := &telemetry.Read{}
+	rows := Rows(entities(), tel)
+	if len(rows) != 5 || tel.ExportSkippedFail.Load() != 1 || tel.ExportedRows.Load() != 5 {
+		t.Fatalf("%d rows, counters %d %d", len(rows), tel.ExportSkippedFail.Load(), tel.ExportedRows.Load())
+	}
+	want := map[string]string{
+		"a": PreWindow,                                        // first lifetime without a create
+		"b": PreWindow,                                        // its delete
+		"i": view.UnknownStartPrefix + "2026-10-25T00:03:00Z", // after a delete: keeps unknown-start
+		"c": "2026-10-25T00:04:00Z",
+		"d": "2026-10-25T00:04:00Z",
+	}
+	for _, r := range rows {
+		if r.Incarnation != want[r.SourceEventID] {
+			t.Errorf("%s incarnation %q, want %q", r.SourceEventID, r.Incarnation, want[r.SourceEventID])
+		}
+	}
+	if rows[2].Actor.EntityKey == "" || rows[0].Actor.EntityKey != "" {
+		t.Errorf("actor links: %+v %+v", rows[2].Actor, rows[0].Actor)
+	}
+	if rows[2].Changed[0].Op != "add" || rows[4].Changed[0].Op != "" {
+		t.Errorf("ops %+v %+v", rows[2].Changed, rows[4].Changed)
+	}
+	if d := rows[4].Changed[0]; d.BeforeKnown == nil || !*d.BeforeKnown || d.BeforeFrom != "c" {
+		t.Errorf("before of d %+v", d)
+	}
+	if Rows(nil, nil) != nil {
+		t.Error("no entities gave rows")
+	}
+}
+
+// Every exported line validates against the SimpleEvents timeline schema
+// (testdata/timeline.schema.json, copied from SimpleEvents, see
+// testdata/README.md).
+func TestMatchesSchema(t *testing.T) {
+	raw, err := os.ReadFile("testdata/timeline.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("timeline.schema.json", doc); err != nil {
+		t.Fatal(err)
+	}
+	sch, err := c.Compile("timeline.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, Rows(entities(), nil)); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(&buf)
+	n := 0
+	for sc.Scan() {
+		n++
+		inst, err := jsonschema.UnmarshalJSON(strings.NewReader(sc.Text()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sch.Validate(inst); err != nil {
+			t.Errorf("line %d: %v\n%s", n, err, sc.Text())
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d lines", n)
+	}
+}
+
+type failWriter struct{ after int }
+
+func (f *failWriter) Write(p []byte) (int, error) {
+	if f.after <= 0 {
+		return 0, errors.New("disk full")
+	}
+	f.after--
+	return len(p), nil
+}
+
+func TestWriteErrors(t *testing.T) {
+	if err := Write(&failWriter{}, Rows(entities(), nil)); err == nil {
+		t.Error("write error not returned")
+	}
+	big := make([]Row, 0, 2000)
+	for i := 0; i < 2000; i++ {
+		big = append(big, Row{Source: strings.Repeat("x", 100)})
+	}
+	if err := Write(&failWriter{}, big); err == nil {
+		t.Error("buffered write error not returned")
+	}
+}
