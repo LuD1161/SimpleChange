@@ -167,3 +167,16 @@ func TestDocumentCap(t *testing.T) {
 		t.Errorf("err %v, want ErrTooLarge", err)
 	}
 }
+
+// The raw fast path and the probe agree on every shape, including a raw
+// record that mentions a wrapper key inside a value.
+func TestParsePathsAgree(t *testing.T) {
+	nested := strings.Replace(raw, `"requestParameters":{`, `"requestParameters":{"note":"\"CloudTrailEvent\"",`, 1)
+	for _, in := range []string{raw, nested, `{"eventSource":""}`, `{"other":1}`, `{"eventSource":"s3.amazonaws.com","eventTime":5}`} {
+		a, errA := Parse([]byte(in))
+		b, errB := parseProbed([]byte(in))
+		if (errA == nil) != (errB == nil) || (a != nil && b != nil && a.EventID != b.EventID) {
+			t.Errorf("%s: fast %v %v, probed %v %v", in, a, errA, b, errB)
+		}
+	}
+}

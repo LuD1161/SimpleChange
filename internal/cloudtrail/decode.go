@@ -41,8 +41,29 @@ type probe struct {
 // record.
 var ErrNotRecord = errors.New("not a CloudTrail record")
 
+// Markers of the two wrapped shapes. An object that contains neither
+// anywhere can only be a raw record, or not a record at all.
+var (
+	markerLookup      = []byte(`"CloudTrailEvent"`)
+	markerEventBridge = []byte(`"detail-type"`)
+)
+
 // Parse reads one JSON object in any of the accepted shapes.
+//
+// Raw records, by far the most common input, are decoded once: an object
+// with neither wrapper key cannot be a wrapped record. Anything else, or a
+// raw decode that fails, goes through the probe, which decodes twice.
 func Parse(data []byte) (*Record, error) {
+	if !bytes.Contains(data, markerLookup) && !bytes.Contains(data, markerEventBridge) {
+		var r Record
+		if json.Unmarshal(data, &r) == nil && (r.EventSource != "" || r.EventVersion != "") {
+			return check(&r)
+		}
+	}
+	return parseProbed(data)
+}
+
+func parseProbed(data []byte) (*Record, error) {
 	var p probe
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("cloudtrail: %w", err)
