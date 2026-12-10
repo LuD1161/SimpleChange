@@ -85,6 +85,19 @@ func TestRows(t *testing.T) {
 // (testdata/timeline.schema.json, copied from SimpleEvents, see
 // testdata/README.md).
 func TestMatchesSchema(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Write(&buf, Rows(entities(), nil)); err != nil {
+		t.Fatal(err)
+	}
+	if n := validate(t, buf.Bytes()); n != 5 {
+		t.Errorf("%d lines", n)
+	}
+}
+
+// validate checks every line against the SimpleEvents timeline schema copy
+// and returns the number of lines.
+func validate(t *testing.T, data []byte) int {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/timeline.schema.json")
 	if err != nil {
 		t.Fatal(err)
@@ -101,11 +114,7 @@ func TestMatchesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var buf bytes.Buffer
-	if err := Write(&buf, Rows(entities(), nil)); err != nil {
-		t.Fatal(err)
-	}
-	sc := bufio.NewScanner(&buf)
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	n := 0
 	for sc.Scan() {
 		n++
@@ -117,9 +126,7 @@ func TestMatchesSchema(t *testing.T) {
 			t.Errorf("line %d: %v\n%s", n, err, sc.Text())
 		}
 	}
-	if n != 5 {
-		t.Errorf("%d lines", n)
-	}
+	return n
 }
 
 type failWriter struct{ after int }
@@ -143,4 +150,36 @@ func TestWriteErrors(t *testing.T) {
 	if err := Write(&failWriter{}, big); err == nil {
 		t.Error("buffered write error not returned")
 	}
+}
+
+// A "one of" before is written as the timeline format's ambiguous before:
+// before_known false and before_candidates, the sorted set of row ids, with
+// "unknown" for a value that is not known. It validates against the schema.
+func TestAmbiguousBefore(t *testing.T) {
+	cov := view.NewCoverage([]timeline.Interval{{
+		Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: "111111111111", Region: "us-east-1", EventClass: "management"},
+		From:   t0.Add(-time.Hour), To: t0.Add(time.Hour), Status: timeline.CoverageBackfilled,
+	}})
+	pol := func() timeline.Changed { return timeline.Changed{Path: "bucketPolicy", AfterKnown: true} }
+	e := view.Build("o", "arn:aws:s3:::b", []timeline.Row{
+		mk("c", 0, "create"), mk("w1", 1, "update", pol()), mk("w2", 1, "update", pol()), mk("z", 2, "update", pol()),
+	}, cov, rules.MustDefault(), nil)
+	got := map[string]Changed{}
+	for _, r := range Rows([]*view.Entity{e}, nil) {
+		if len(r.Changed) > 0 {
+			got[r.SourceEventID] = r.Changed[0]
+		}
+	}
+	for id, want := range map[string][]string{"w1": {"c", "w2"}, "w2": {"c", "w1"}, "z": {"w1", "w2"}} {
+		c := got[id]
+		if c.BeforeKnown == nil || *c.BeforeKnown || c.BeforeFrom != "" || strings.Join(c.BeforeCandidates, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: %+v, want before_known false, candidates %v", id, c, want)
+		}
+	}
+	var buf bytes.Buffer
+	_ = Write(&buf, Rows([]*view.Entity{e}, nil))
+	if !strings.Contains(buf.String(), `"before_known":false,"before_candidates":["c","w2"]`) {
+		t.Errorf("wire shape:\n%s", buf.String())
+	}
+	validate(t, buf.Bytes())
 }

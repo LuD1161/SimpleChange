@@ -73,11 +73,18 @@
           },
           "before_known": {
             "type": "boolean",
-            "description": "Whether the value before the change is known: true when an earlier row of the same entity, incarnation and source set this path with a known value, or that source created the entity, with continuous coverage in between; false otherwise. Absent on create rows (nothing existed before)."
+            "description": "Whether the value before the change is known: true when an earlier row of the same entity, incarnation and source set this path with a known value, or that source created the entity, with continuous coverage in between; false otherwise, and false when the before value is ambiguous (before_candidates). Absent on create rows (nothing existed before)."
           },
           "before_from": {
             "type": "string",
-            "description": "When before_known is true: source_event_id of the row whose value is the before value. Rows are ordered by (occurred_at, source, source_event_id). Failed calls (an errorCode) make no row, so they are never the before value. Where rows tie and are flagged order_ambiguous, any row of the tie is accepted."
+            "description": "When before_known is true: source_event_id of the row whose value is the before value. Rows are ordered by (occurred_at, source, source_event_id). Failed calls (an errorCode) make no row, so they are never the before value."
+          },
+          "before_candidates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When the before value is ambiguous (before_known is false): every value it may be, sorted. Two or more rows of the same entity, incarnation and source that write this path at the same occurred_at cannot be ordered from the log (CloudTrail records eventTime to the second and its eventIDs are random), so each of them may have run first or after another. A tied row's candidates are the value before that instant and the values the other tied rows wrote; the next row that writes the path after the tie has the tied rows as candidates. Each candidate is the source_event_id of the row that wrote the value, or unknown when that value is not known (nothing earlier in the log set the path, or the row that did set it did not carry its value). Failed calls make no row, so they are never candidates. Compared as a set."
           }
         },
         "required": [
@@ -113,7 +120,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Facts the tool must state about the row. order_ambiguous: rows of one entity and source share occurred_at but come from different actors, so their order is unknown. recycled_identity: a create of a subject (login or email) that an earlier, different person held, with the earlier holder's deletion outside the source's retention; the create starts a new person."
+      "description": "Facts the tool must state about the row. order_ambiguous: rows of one entity and source share occurred_at (by one actor or several), so the log cannot tell their order. recycled_identity: a create of a subject (login or email) that an earlier, different person held, with the earlier holder's deletion outside the source's retention; the create starts a new person."
     },
     "scenario": {
       "type": "string",

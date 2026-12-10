@@ -22,10 +22,12 @@ import (
 // the stream: unknown-start:<time of its first row>.
 const UnknownStartPrefix = "unknown-start:"
 
+// CandidateUnknown stands in Before.OneOf for a value that is not known.
+const CandidateUnknown = "unknown"
+
 // FlagOrderAmbiguous marks successful rows of one entity and source that
-// share occurred_at when their order matters: they come from different
-// actors, one of them creates or deletes, or two of them write one path.
-// CloudTrail records whole seconds, so the log cannot order them.
+// share occurred_at, by one actor or several: CloudTrail records whole
+// seconds, so the log cannot order them.
 const FlagOrderAmbiguous = "order_ambiguous"
 
 // Before reasons.
@@ -46,9 +48,10 @@ type Before struct {
 	From   string    `json:"from,omitempty"`
 	FromAt time.Time `json:"from_at,omitzero"`
 	Reason string    `json:"reason"`
-	// OneOf, when Reason is order_ambiguous, lists the rows whose value the
-	// before value must be one of; empty when one of those values is itself
-	// unknown.
+	// OneOf, when Reason is order_ambiguous, is every value the before value
+	// may be, as a sorted set: the source_event_id of the row that wrote
+	// each, or CandidateUnknown for a value that is not known (nothing in the
+	// log set the path before, or a whole-entity change cleared it).
 	OneOf []string `json:"one_of,omitempty"`
 }
 
@@ -227,8 +230,9 @@ type builder struct {
 
 // tiePath is one path written by several rows of a same-second group.
 type tiePath struct {
-	ids   []string // the rows writing it, in derived order
-	known bool     // every one of them carries its new value
+	// ids are the values the tie's rows may leave: the id of each row that
+	// writes the path, and CandidateUnknown for a whole-entity write.
+	ids []string
 }
 
 // Build derives one subject's timeline from its stored rows, which must be
@@ -356,7 +360,7 @@ func sharedPaths(grp []timeline.Row) map[string]tiePath {
 			}
 			a := by[c.Path]
 			if a == nil {
-				a = &acc{tiePath: tiePath{known: true}, ops: map[string]bool{}}
+				a = &acc{ops: map[string]bool{}}
 				by[c.Path] = a
 			}
 			op := c.Op
@@ -365,14 +369,14 @@ func sharedPaths(grp []timeline.Row) map[string]tiePath {
 			}
 			a.ops[op] = true
 			a.ids = append(a.ids, r.SourceEventID)
-			a.known = a.known && c.AfterKnown
 		}
 	}
 	out := map[string]tiePath{}
 	for p, a := range by {
 		switch {
 		case len(starIDs) > 0:
-			out[p] = tiePath{ids: append(slices.Clone(a.ids), starIDs...), known: false}
+			// The "*" row leaves the path unknown.
+			out[p] = tiePath{ids: append(slices.Clone(a.ids), CandidateUnknown)}
 		case len(a.ids) < 2:
 		case len(a.ops) == 1 && (a.ops[timeline.OpAdd] || a.ops[timeline.OpRemove]):
 			// Adds alone, or removes alone, give the same collection in any order.
@@ -480,19 +484,14 @@ func (b *builder) add(r *timeline.Row) {
 }
 
 // settleTie sets the state of every tie path after a same-second group:
-// whichever write came last, which is one of the tie's values when all are
-// known, and unknown otherwise. It does not depend on the order the rows
-// were applied in.
+// whichever write came last, so one of the tie's values. It does not depend
+// on the order the rows were applied in.
 func (b *builder) settleTie(at time.Time) {
 	if !b.tieSeen || !b.open {
 		return
 	}
 	for p, tp := range b.tiePaths {
-		st := pathState{at: at, reason: BeforeOrderAmbiguous}
-		if tp.known {
-			st.oneOf = tp.ids
-		}
-		b.states[p] = st
+		b.states[p] = pathState{at: at, reason: BeforeOrderAmbiguous, oneOf: candidates(tp.ids)}
 	}
 }
 
@@ -517,44 +516,54 @@ func (b *builder) before(st pathState, t time.Time) *Before {
 }
 
 // tieBefore is the before of one write of a path that other rows of the
-// same second also write: the value before the tie, or one of theirs. It is
-// never a single known row, because the log cannot order the writes.
+// same second also write: the value before the tie (a row, the previous
+// tie's set, or unknown), or what any other row of the tie left. It is never
+// a single known row, because the log cannot order the writes. A coverage
+// gap before the tie takes precedence.
 func (b *builder) tieBefore(r *timeline.Row, path string, tp tiePath) *Before {
 	prior := b.before(b.tiePre[path], r.OccurredAt)
-	if prior.Reason == BeforeCoverageGap {
+	var vals []string
+	switch {
+	case prior.Reason == BeforeCoverageGap:
 		return prior
+	case prior.Known:
+		vals = []string{prior.From}
+	case len(prior.OneOf) > 0:
+		vals = slices.Clone(prior.OneOf)
+	default:
+		vals = []string{CandidateUnknown}
 	}
-	bf := &Before{Reason: BeforeOrderAmbiguous}
-	if !prior.Known || !tp.known {
-		return bf
-	}
-	bf.OneOf = []string{prior.From}
 	for _, id := range tp.ids {
 		if id != r.SourceEventID {
-			bf.OneOf = append(bf.OneOf, id)
+			vals = append(vals, id)
 		}
 	}
-	return bf
+	return &Before{Reason: BeforeOrderAmbiguous, OneOf: candidates(vals)}
 }
 
-// flag marks the successful rows of a same-second group when their order
-// matters: different actors, a create or delete among them, or a path whose
-// value depends on their order (sharedPaths), including any path written
-// next to a whole-entity write.
+// candidates is vals as a sorted set.
+func candidates(vals []string) []string {
+	out := slices.Clone(vals)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// flag marks the successful rows of a same-second group of one entity and
+// source, whenever there are two or more: the log cannot order them, whoever
+// made them and whatever they wrote. Failed calls changed nothing and are
+// not flagged.
 func (b *builder) flag(first int, isTie bool) {
 	if !isTie {
 		return
 	}
 	rows := b.e.Rows[first:]
-	actors, lifecycle, n := map[string]bool{}, false, 0
+	n := 0
 	for _, rv := range rows {
 		if rv.Row.Succeeded() {
 			n++
-			actors[rv.Row.Actor.SourceIdentity] = true
-			lifecycle = lifecycle || rv.Row.Action == "create" || rv.Row.Action == "delete"
 		}
 	}
-	if n < 2 || (len(actors) < 2 && !lifecycle && len(b.tiePaths) == 0) {
+	if n < 2 {
 		return
 	}
 	for i := range rows {

@@ -267,7 +267,9 @@ func TestIncarnationAtAmbiguous(t *testing.T) {
 	}
 }
 
-// change.same_second_policy: two actors in one CloudTrail second.
+// change.same_second_policy: rows of one entity in one CloudTrail second are
+// flagged whoever made them and whatever they wrote; a failed call made no
+// change and is not.
 func TestOrderAmbiguous(t *testing.T) {
 	rows := []timeline.Row{
 		mk("c1", 0, "create"),
@@ -281,12 +283,15 @@ func TestOrderAmbiguous(t *testing.T) {
 	tel := &telemetry.Read{}
 	e := Build("o", subject, rows, all, rs, tel)
 	for _, rv := range e.Rows {
-		want := rv.Row.SourceEventID == "a" || rv.Row.SourceEventID == "b"
+		want := slices.Contains([]string{"a", "b", "c", "d"}, rv.Row.SourceEventID)
 		if got := len(rv.Flags) > 0; got != want {
 			t.Errorf("%s flagged %v, want %v", rv.Row.SourceEventID, got, want)
 		}
 	}
-	if tel.OrderAmbiguous.Load() != 2 {
+	if b := before(t, e, "d", "Tagging"); !b.Known || b.From != "c1" {
+		t.Errorf("a tie on other paths leaves d's before known: %+v", b)
+	}
+	if tel.OrderAmbiguous.Load() != 4 {
 		t.Errorf("counter %d", tel.OrderAmbiguous.Load())
 	}
 }
@@ -557,11 +562,13 @@ func TestStarTieWithPathWrite(t *testing.T) {
 			mk(pw, 2, "update", path("p", true)),
 			mk("z", 3, "update", path("p", true)),
 		), all, rs, nil)
-		if b := before(t, e, "z", "p"); b.Known || b.Reason != BeforeOrderAmbiguous || len(b.OneOf) != 0 {
-			t.Errorf("%v: z before %+v, want unknown, order_ambiguous", ids, b)
+		// After the second, p is what pw wrote ("*" first) or unknown (pw first).
+		if b := before(t, e, "z", "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, []string{pw, CandidateUnknown}) {
+			t.Errorf("%v: z before %+v, want one of [%s unknown]", ids, b, pw)
 		}
-		if b := before(t, e, pw, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || len(b.OneOf) != 0 {
-			t.Errorf("%v: %s before %+v, want unknown, order_ambiguous", ids, pw, b)
+		// Before pw, p is p0's value (pw first) or unknown ("*" first).
+		if b := before(t, e, pw, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, []string{"p0", CandidateUnknown}) {
+			t.Errorf("%v: %s before %+v, want one of [p0 unknown]", ids, pw, b)
 		}
 		if !flagged(e, star) || !flagged(e, pw) || flagged(e, "z") {
 			t.Errorf("%v: a same-second whole-entity write is not flagged", ids)
@@ -599,8 +606,9 @@ func TestGapAfterTie(t *testing.T) {
 }
 
 // Two adds (or two removes) on one collection in one second commute: the
-// result is the same in either order, so they are not shown as "one of" and
-// not flagged. An add and a remove, or a set, still conflict.
+// result is the same in either order, so their befores are not "one of"
+// (the rows are still flagged: their order is unknown). An add and a
+// remove, or a set, still conflict.
 func TestCommutingCollectionWrites(t *testing.T) {
 	const col = "attachedPolicies"
 	for name, c := range map[string]struct {
@@ -617,9 +625,37 @@ func TestCommutingCollectionWrites(t *testing.T) {
 			mk("x1", 1, "update", pathOp(col, c.a, true)),
 			mk("x2", 1, "update", pathOp(col, c.b, true)),
 		), all, rs, nil)
-		got := flagged(e, "x1") || before(t, e, "x2", col).Reason == BeforeOrderAmbiguous
+		if !flagged(e, "x1") || !flagged(e, "x2") {
+			t.Errorf("%s: a same-second pair is not flagged", name)
+		}
+		got := before(t, e, "x2", col).Reason == BeforeOrderAmbiguous
 		if got != c.ambiguous {
 			t.Errorf("%s: ambiguous %v, want %v (%+v)", name, got, c.ambiguous, before(t, e, "x2", col))
+		}
+	}
+}
+
+// Candidate sets follow the timeline truth's rules: the value before the
+// instant is a row id, the previous tie's set, or "unknown"; the other tied
+// rows add their ids, whether or not they carried their value.
+func TestCandidateSets(t *testing.T) {
+	e := Build("o", subject, inOrder(
+		mk("u0", 0, "update", path("q", true)), // unknown-start: p never set
+		mk("w1", 1, "update", path("p", true)),
+		mk("w2", 1, "update", path("p", false)),
+		mk("v1", 2, "update", path("p", true)),
+		mk("v2", 2, "update", path("p", true)),
+		mk("z", 3, "update", path("p", true)),
+	), all, rs, nil)
+	for id, want := range map[string][]string{
+		"w1": {"unknown", "w2"},
+		"w2": {"unknown", "w1"},
+		"v1": {"v2", "w1", "w2"},
+		"v2": {"v1", "w1", "w2"},
+		"z":  {"v1", "v2"},
+	} {
+		if b := before(t, e, id, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, want) {
+			t.Errorf("%s: %+v, want one of %v", id, b, want)
 		}
 	}
 }
