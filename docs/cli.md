@@ -58,6 +58,8 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
     	write a pprof CPU profile to this file
   -entity string
     	subject as the source names it, for example an ARN (required)
+  -event string
+    	with --at: the row's source_event_id, when rows of that second are in different incarnations
   -json
     	print the derived view as JSON
   -org string

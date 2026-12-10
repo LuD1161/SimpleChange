@@ -75,6 +75,7 @@ type showOpts struct {
 	entity string
 	all    bool
 	at     string
+	event  string
 	json   bool
 }
 
@@ -111,6 +112,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.entity, "entity", "", "subject as the source names it, for example an ARN (required)")
 				fs.BoolVar(&o.all, "all", false, "show every incarnation, not only the current one")
 				fs.StringVar(&o.at, "at", "", "show the incarnation holding the row at this RFC 3339 time (a stable link)")
+				fs.StringVar(&o.event, "event", "", "with --at: the row's source_event_id, when rows of that second are in different incarnations")
 				fs.BoolVar(&o.json, "json", false, "print the derived view as JSON")
 				return o
 			},
@@ -400,7 +402,7 @@ func runShow(e *env, o any) error {
 		if err != nil {
 			return usageError{fmt.Sprintf("bad --at time %q: %v", opts.at, err)}
 		}
-		if only, err = ent.IncarnationAt(at); err != nil {
+		if only, err = ent.IncarnationAt(at, opts.event); err != nil {
 			return err
 		}
 	case !opts.all:

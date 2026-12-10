@@ -119,6 +119,10 @@ func beforeText(b *view.Before) string {
 		return "unknown (coverage gap)"
 	case b.Reason == view.BeforeLifetimeStart:
 		return "unknown (lifetime began before our first row)"
+	case b.Reason == view.BeforeOrderAmbiguous && len(b.OneOf) > 0:
+		return "one of the values from " + strings.Join(b.OneOf, ", ") + " (same-second writes cannot be ordered)"
+	case b.Reason == view.BeforeOrderAmbiguous:
+		return "unknown (same-second writes cannot be ordered)"
 	}
 	return "unknown (not in the log)"
 }

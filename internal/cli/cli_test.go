@@ -241,3 +241,53 @@ func TestUsageAndErrors(t *testing.T) {
 		t.Error("Run version failed")
 	}
 }
+
+// A same-second replace (delete then create of one bucket name, ids sorting
+// the create first) and two same-second writes of one path, end to end.
+func TestShowSameSecondTies(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	in := filepath.Join(dir, "in.jsonl")
+	rec := func(id, ts, name, extra string) string {
+		return `{"eventVersion":"1.10","eventID":"` + id + `","eventTime":"2026-10-25T00:0` + ts + `Z","eventSource":"s3.amazonaws.com","eventName":"` + name +
+			`","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"bucketName":"b"` + extra + `},"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/terraform"}}`
+	}
+	recs := []string{
+		rec("c0", "0:00", "CreateBucket", ""),
+		rec("a-create", "5:00", "CreateBucket", ""),
+		rec("f-del", "5:00", "DeleteBucket", ""),
+		rec("w1", "6:00", "PutBucketPolicy", `,"bucketPolicy":{}`),
+		rec("w2", "6:00", "PutBucketPolicy", `,"bucketPolicy":{}`),
+	}
+	if err := os.WriteFile(in, []byte(strings.Join(recs, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := sc(t, "timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in); r.code != 0 {
+		t.Fatalf("ingest %s", r.stderr)
+	}
+	base := []string{"timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:s3:::b"}
+	cur := sc(t, base...)
+	for _, want := range []string{"created 2026-10-25T00:05:00Z", "order unknown", "one of the values from a-create, w2"} {
+		if !strings.Contains(cur.stdout, want) {
+			t.Errorf("current lifetime lacks %q:\n%s", want, cur.stdout)
+		}
+	}
+	if strings.Contains(cur.stdout, "deleted") {
+		t.Errorf("the live bucket shows as deleted:\n%s", cur.stdout)
+	}
+	if r := sc(t, append(base, "--at", "2026-10-25T00:05:00Z")...); r.code == 0 {
+		t.Errorf("--at alone on a second holding two lifetimes succeeded:\n%s", r.stdout)
+	}
+	old := sc(t, append(base, "--at", "2026-10-25T00:05:00Z", "--event", "f-del")...)
+	if !strings.Contains(old.stdout, "created 2026-10-25T00:00:00Z") || !strings.Contains(old.stdout, "deleted 2026-10-25T00:05:00Z") {
+		t.Errorf("--event f-del did not pick the first lifetime:\n%s", old.stdout)
+	}
+	out := filepath.Join(dir, "pred.jsonl")
+	if r := sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
+		t.Fatalf("export: %s", r.stderr)
+	}
+	b, _ := os.ReadFile(out)
+	if !strings.Contains(string(b), `"source_event_id":"w2"`) || strings.Contains(string(b), `"before_from":"w1"`) || strings.Contains(string(b), `"before_from":"w2"`) {
+		t.Errorf("export names a single row as the before of a same-second write:\n%s", b)
+	}
+}

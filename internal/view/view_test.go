@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,7 +169,7 @@ func TestFailedCalls(t *testing.T) {
 	if incOf(e, "x2") != "" || incOf(e, "x1") != FormatTime(at(0)) {
 		t.Errorf("failed rows: x1 in %q, x2 in %q", incOf(e, "x1"), incOf(e, "x2"))
 	}
-	if _, err := e.IncarnationAt(at(6)); !errors.Is(err, ErrOutsideLifetime) {
+	if _, err := e.IncarnationAt(at(6), ""); !errors.Is(err, ErrOutsideLifetime) {
 		t.Errorf("link to a failed row outside a lifetime: %v", err)
 	}
 }
@@ -222,7 +223,7 @@ func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
 	// Live data first: two updates of a bucket whose create we have not seen.
 	put(mk("p5", 50, "update", path("bucketPolicy", true)), mk("p6", 60, "update", path("Tagging", true)))
 	link := at(60) // a link to the Tagging change, stored somewhere else
-	inc, err := rd.IncarnationOf(ctx, "o", subject, link)
+	inc, err := rd.IncarnationOf(ctx, "o", subject, link, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +233,7 @@ func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
 	}
 	// The backfill page brings an earlier row of the same lifetime.
 	put(mk("p1", 10, "update", path("Tagging", true)))
-	inc, err = rd.IncarnationOf(ctx, "o", subject, link)
+	inc, err = rd.IncarnationOf(ctx, "o", subject, link, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,11 +246,11 @@ func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
 	// A backfill that brings a delete and a create splits the lifetime; the
 	// link still lands on the lifetime that holds its row.
 	put(mk("d1", 20, "delete"), mk("c1", 30, "create"))
-	inc, _ = rd.IncarnationOf(ctx, "o", subject, link)
+	inc, _ = rd.IncarnationOf(ctx, "o", subject, link, "")
 	if inc.ID != FormatTime(at(30)) || !inc.StartKnown {
 		t.Errorf("after the split the link resolves to %s", inc.ID)
 	}
-	if _, err := rd.IncarnationOf(ctx, "o", subject, at(999)); !errors.Is(err, ErrNoRowAt) {
+	if _, err := rd.IncarnationOf(ctx, "o", subject, at(999), ""); !errors.Is(err, ErrNoRowAt) {
 		t.Errorf("no row: %v", err)
 	}
 }
@@ -257,7 +258,7 @@ func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
 func TestIncarnationAtAmbiguous(t *testing.T) {
 	rows := []timeline.Row{mk("c1", 0, "create"), mk("d1", 5, "delete"), mk("c2", 5, "create")}
 	e := Build("o", subject, rows, all, rs, nil)
-	if _, err := e.IncarnationAt(at(5)); !errors.Is(err, ErrAmbiguousRowTime) {
+	if _, err := e.IncarnationAt(at(5), ""); !errors.Is(err, ErrAmbiguousRowTime) {
 		t.Errorf("delete and create in one second: %v", err)
 	}
 	if (&Entity{}).Current() != nil {
@@ -422,9 +423,108 @@ func TestReaderErrors(t *testing.T) {
 		rd := &Reader{Store: s, Rules: rs}
 		_, err1 := rd.Entity(ctx, "o", "s")
 		_, err2 := rd.All(ctx, "o")
-		_, err3 := rd.IncarnationOf(ctx, "o", "s", t0)
+		_, err3 := rd.IncarnationOf(ctx, "o", "s", t0, "")
 		if err2 == nil || (!s.subjErr && (err1 == nil || err3 == nil)) {
 			t.Errorf("%+v: errors %v %v %v", s, err1, err2, err3)
 		}
 	}
+}
+
+func flagged(e *Entity, id string) bool {
+	for _, rv := range e.Rows {
+		if rv.Row.SourceEventID == id {
+			return slices.Contains(rv.Flags, FlagOrderAmbiguous)
+		}
+	}
+	return false
+}
+
+// A single-actor replace (Terraform delete + create of one name in one
+// CloudTrail second). Ids tie-break the stored order, and "a-create" sorts
+// before "f-del"; the derived order must still be delete then create, the
+// only order possible while the first lifetime is open, and both rows are
+// flagged because the log cannot order them.
+func TestSameSecondReplace(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c0", 0, "create"),
+		mk("a-create", 5, "create"),
+		mk("f-del", 5, "delete"),
+		mk("p1", 6, "update", path("bucketPolicy", true)),
+	}
+	e := Build("o", subject, rows, all, rs, nil)
+	if len(e.Incarnations) != 2 {
+		t.Fatalf("incarnations %+v", e.Incarnations)
+	}
+	first, cur := e.Incarnations[0], e.Current()
+	if first.Ended == nil || !first.Ended.Equal(at(5)) {
+		t.Errorf("first lifetime not ended by the same-second delete: %+v", first)
+	}
+	if cur.Ended != nil || !cur.StartKnown || incOf(e, "a-create") != cur.ID || incOf(e, "f-del") != first.ID {
+		t.Errorf("live bucket shows as deleted or rows in the wrong lifetime: %+v", e.Incarnations)
+	}
+	if b := before(t, e, "p1", "bucketPolicy"); !b.Known || b.From != "a-create" {
+		t.Errorf("before after the replace %+v, want from a-create", b)
+	}
+	if !flagged(e, "a-create") || !flagged(e, "f-del") || flagged(e, "p1") {
+		t.Error("a same-second lifecycle tie is not flagged order_ambiguous")
+	}
+}
+
+// Two writes of one path in one second by the same actor: the order is
+// unknown, so both are flagged and neither before can name one row; it is
+// one of the values the tie could have followed.
+func TestSameSecondSamePathOneActor(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c0", 0, "create"),
+		mk("w1", 5, "update", path("bucketPolicy", true)),
+		mk("w2", 5, "update", path("bucketPolicy", true)),
+		mk("w3", 5, "update", path("Tagging", true)),
+		mk("w4", 9, "update", path("bucketPolicy", true)),
+	}
+	tel := &telemetry.Read{}
+	e := Build("o", subject, rows, all, rs, tel)
+	for _, id := range []string{"w1", "w2"} {
+		if !flagged(e, id) {
+			t.Errorf("%s not flagged", id)
+		}
+		b := before(t, e, id, "bucketPolicy")
+		if b.Known || b.Reason != BeforeOrderAmbiguous || len(b.OneOf) != 2 || b.OneOf[0] != "c0" {
+			t.Errorf("%s before %+v, want unknown order with one_of [c0, other]", id, b)
+		}
+	}
+	if b := before(t, e, "w3", "Tagging"); !b.Known || b.From != "c0" {
+		t.Errorf("a different path in the tie keeps its before: %+v", b)
+	}
+	if b := before(t, e, "w4", "bucketPolicy"); b.Known || b.Reason != BeforeOrderAmbiguous || len(b.OneOf) != 2 {
+		t.Errorf("after the tie, the value is whichever write came last: %+v", b)
+	}
+	if tel.BeforeAmbiguous.Load() != 3 {
+		t.Errorf("ambiguous before counter %d", tel.BeforeAmbiguous.Load())
+	}
+}
+
+// Create, delete, create of one name in one second: two lifetimes that
+// started in the same second still get distinct ids, and a link can name the
+// row's event to resolve the second.
+func TestCreateDeleteCreateOneSecond(t *testing.T) {
+	rows := []timeline.Row{mk("c1", 5, "create"), mk("c2", 5, "create"), mk("d1", 5, "delete")}
+	e := Build("o", subject, rows, all, rs, nil)
+	if len(e.Incarnations) != 2 || e.Incarnations[0].ID == e.Incarnations[1].ID {
+		t.Fatalf("lifetime ids not unique: %+v", e.Incarnations)
+	}
+	if _, err := e.IncarnationAt(at(5), ""); !errors.Is(err, ErrAmbiguousRowTime) {
+		t.Errorf("row time alone: %v", err)
+	}
+	inc, err := e.IncarnationAt(at(5), incCreate(e, 1))
+	if err != nil || inc.ID != e.Incarnations[1].ID {
+		t.Errorf("by event id: %+v %v", inc, err)
+	}
+	if _, err := e.IncarnationAt(at(5), "nope"); !errors.Is(err, ErrNoRowAt) {
+		t.Errorf("unknown event id: %v", err)
+	}
+}
+
+// incCreate is the source_event_id of the create row of lifetime i.
+func incCreate(e *Entity, i int) string {
+	return e.Rows[e.Incarnations[i].Rows[0]].Row.SourceEventID
 }

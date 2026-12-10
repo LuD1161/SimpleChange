@@ -22,16 +22,19 @@ import (
 // the stream: unknown-start:<time of its first row>.
 const UnknownStartPrefix = "unknown-start:"
 
-// FlagOrderAmbiguous marks rows of one entity and source that share
-// occurred_at but come from different actors: the log cannot order them.
+// FlagOrderAmbiguous marks successful rows of one entity and source that
+// share occurred_at when their order matters: they come from different
+// actors, one of them creates or deletes, or two of them write one path.
+// CloudTrail records whole seconds, so the log cannot order them.
 const FlagOrderAmbiguous = "order_ambiguous"
 
 // Before reasons.
 const (
 	BeforeKnown           = "known"
-	BeforeNotInLog        = "not_in_log"     // no earlier row in this lifetime carried the value
-	BeforeLifetimeStart   = "lifetime_start" // the lifetime began before our first row of it
-	BeforeCoverageGap     = "coverage_gap"   // a stream was not covered between the two rows
+	BeforeNotInLog        = "not_in_log"      // no earlier row in this lifetime carried the value
+	BeforeLifetimeStart   = "lifetime_start"  // the lifetime began before our first row of it
+	BeforeCoverageGap     = "coverage_gap"    // a stream was not covered between the two rows
+	BeforeOrderAmbiguous  = "order_ambiguous" // one of the values in OneOf; same-second writes cannot be ordered
 	BeforeDisplayNotInLog = "changed, details not in the log"
 )
 
@@ -43,6 +46,10 @@ type Before struct {
 	From   string    `json:"from,omitempty"`
 	FromAt time.Time `json:"from_at,omitzero"`
 	Reason string    `json:"reason"`
+	// OneOf, when Reason is order_ambiguous, lists the rows whose value the
+	// before value must be one of; empty when one of those values is itself
+	// unknown.
+	OneOf []string `json:"one_of,omitempty"`
 }
 
 // ChangedView is one changed path with its derived before.
@@ -96,20 +103,22 @@ func FormatTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 // Errors of IncarnationAt.
 var (
 	ErrNoRowAt          = errors.New("view: the subject has no row at that time")
-	ErrAmbiguousRowTime = errors.New("view: rows at that time belong to different incarnations")
+	ErrAmbiguousRowTime = errors.New("view: rows at that time belong to different incarnations; name the row's source_event_id")
 	ErrOutsideLifetime  = errors.New("view: the row at that time is a failed call outside any lifetime")
 )
 
 // IncarnationAt resolves a link to the incarnation that holds the row at
 // occurredAt. Links point at (subject, occurred_at of a row), never at an
 // incarnation id, because an unknown-start id moves when a backfill brings an
-// earlier row (ADR-0002 v3.1).
-func (e *Entity) IncarnationAt(occurredAt time.Time) (*Incarnation, error) {
+// earlier row (ADR-0002 v3.1). eventID, when not empty, picks the row by its
+// source_event_id; it is needed only when rows of one second fall into
+// different lifetimes (a delete and a create of the name in one second).
+func (e *Entity) IncarnationAt(occurredAt time.Time, eventID string) (*Incarnation, error) {
 	var id string
 	found := false
 	for i := range e.Rows {
 		rv := &e.Rows[i]
-		if !rv.Row.OccurredAt.Equal(occurredAt) {
+		if !rv.Row.OccurredAt.Equal(occurredAt) || (eventID != "" && rv.Row.SourceEventID != eventID) {
 			continue
 		}
 		if found && rv.Incarnation != id {
@@ -197,12 +206,37 @@ type pathState struct {
 	from   string
 	at     time.Time
 	reason string
+	oneOf  []string // after a same-second tie on the path: the tie's rows
+}
+
+// builder carries the state of one Build.
+type builder struct {
+	e       *Entity
+	tel     *telemetry.Read
+	covered func(from, to time.Time) bool
+	states  map[string]pathState
+	initial pathState
+	open    bool
+	// tiePaths are paths written by two or more rows of the current
+	// same-second group; tiePre is each one's state before the group.
+	tiePaths map[string]tiePath
+	tiePre   map[string]pathState
+}
+
+// tiePath is one path written by several rows of a same-second group.
+type tiePath struct {
+	ids   []string // the rows writing it, in derived order
+	known bool     // every one of them carries its new value
 }
 
 // Build derives one subject's timeline from its stored rows, which must be
 // in timeline order (store.EntityRows returns them so).
+//
+// Rows that share a second are ordered first (orderTie), because CloudTrail
+// records whole seconds and the stored tie-break (source_event_id) is
+// arbitrary. The derived order, not the stored one, is what Rows holds.
 func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Set, tel *telemetry.Read) *Entity {
-	e := &Entity{Org: org, Subject: subject, Rows: make([]RowView, len(rows))}
+	e := &Entity{Org: org, Subject: subject, Rows: make([]RowView, 0, len(rows))}
 	if len(rows) > 0 {
 		e.EntityKey, e.EntityType = rows[0].EntityKey, rows[0].EntityType
 	}
@@ -212,102 +246,276 @@ func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Se
 			e.CoveredFrom = &t
 		}
 	}
-	covered := func(from, to time.Time) bool {
+	b := &builder{e: e, tel: tel, covered: func(from, to time.Time) bool {
 		for _, s := range streams {
 			if !cov.Covered(s, from, to) {
 				return false
 			}
 		}
 		return true
+	}}
+	for i := 0; i < len(rows); {
+		j := i + 1
+		for j < len(rows) && rows[j].OccurredAt.Equal(rows[i].OccurredAt) && rows[j].Source == rows[i].Source {
+			j++
+		}
+		grp := rows[i:j]
+		b.tiePaths, b.tiePre = nil, nil
+		if len(grp) > 1 {
+			grp = orderTie(grp, b.open)
+			b.tiePaths, b.tiePre = sharedPaths(grp), map[string]pathState{}
+		}
+		first := len(e.Rows)
+		for k := range grp {
+			b.add(&grp[k])
+		}
+		b.flag(first, len(grp) > 1)
+		i = j
 	}
-
-	var states map[string]pathState
-	var initial pathState
-	open := false
-	for i := range rows {
-		r := &rows[i]
-		rv := &e.Rows[i]
-		rv.Row = *r
-		rv.Actor = Resolve(&r.Actor)
-		if !r.Succeeded() {
-			if open {
-				rv.Incarnation = e.Current().ID
-				e.Current().Rows = append(e.Current().Rows, i)
-			}
-			rv.Changes = viewsOf(r.Changed)
-			continue
-		}
-		countActor(tel, &rv.Actor)
-		switch {
-		case r.Action == "create":
-			e.Incarnations = append(e.Incarnations, Incarnation{ID: FormatTime(r.OccurredAt), StartKnown: true, Start: r.OccurredAt})
-			states = map[string]pathState{}
-			initial = pathState{known: true, from: r.SourceEventID, at: r.OccurredAt, reason: BeforeKnown}
-			open = true
-		case !open:
-			e.Incarnations = append(e.Incarnations, Incarnation{ID: UnknownStartPrefix + FormatTime(r.OccurredAt), Start: r.OccurredAt})
-			states = map[string]pathState{}
-			initial = pathState{reason: BeforeLifetimeStart}
-			open = true
-			if tel != nil {
-				tel.UnknownStart.Add(1)
-			}
-		}
-		inc := e.Current()
-		rv.Incarnation = inc.ID
-		inc.Rows = append(inc.Rows, i)
-		rv.Changes = viewsOf(r.Changed)
-		if r.Action == "create" || r.Action == "delete" {
-			for _, c := range r.Changed { // values the create sets
-				states[c.Path] = pathState{known: c.AfterKnown, from: r.SourceEventID, at: r.OccurredAt, reason: reasonFor(c.AfterKnown)}
-			}
-			if r.Action == "delete" {
-				t := r.OccurredAt
-				inc.Ended = &t
-				open = false
-			}
-			continue
-		}
-		for j := range rv.Changes {
-			c := &rv.Changes[j]
-			if c.Path == timeline.AnyPath {
-				// The whole entity changed in a way the log does not show:
-				// every path's value is unknown from here on.
-				states = map[string]pathState{}
-				initial = pathState{at: r.OccurredAt, reason: BeforeNotInLog}
-				continue
-			}
-			st, ok := states[c.Path]
-			if !ok {
-				st = initial
-			}
-			b := &Before{Known: st.known, Reason: st.reason}
-			if st.known {
-				if covered(st.at, r.OccurredAt) {
-					b.From, b.FromAt = st.from, st.at
-				} else {
-					b.Known, b.Reason = false, BeforeCoverageGap
-				}
-			}
-			c.Before = b
-			countBefore(tel, b)
-			next := pathState{from: r.SourceEventID, at: r.OccurredAt}
-			if c.Op == timeline.OpAdd || c.Op == timeline.OpRemove {
-				next.known = b.Known && c.AfterKnown // a collection is known only if it was known before
-			} else {
-				next.known = c.AfterKnown
-			}
-			next.reason = reasonFor(next.known)
-			states[c.Path] = next
-		}
-	}
-	flagTies(e, tel)
 	if tel != nil {
 		tel.Entities.Add(1)
 		tel.Rows.Add(uint64(len(rows)))
 		tel.Incarnations.Add(uint64(len(e.Incarnations)))
 	}
 	return e
+}
+
+// orderTie orders rows of one entity and source that share a second.
+//
+// Creates and deletes alternate, starting with a delete when a lifetime is
+// open and with a create otherwise. That is the only order that is possible
+// for one name: it cannot be created while it exists or deleted while it
+// does not. So a same-second replace (delete then create, as Terraform does)
+// ends the old lifetime and starts the new one, whatever the event ids say.
+// Updates go after the lifecycle rows, or just before a final delete, since
+// a name cannot be changed after it is deleted. Failed rows change nothing
+// and go last. The order inside each kind stays the stored one, and the
+// rows are flagged order_ambiguous (see flag), because which update came
+// first is still unknown.
+func orderTie(grp []timeline.Row, open bool) []timeline.Row {
+	var creates, deletes, updates, failed []timeline.Row
+	for _, r := range grp {
+		switch {
+		case !r.Succeeded():
+			failed = append(failed, r)
+		case r.Action == "create":
+			creates = append(creates, r)
+		case r.Action == "delete":
+			deletes = append(deletes, r)
+		default:
+			updates = append(updates, r)
+		}
+	}
+	out := make([]timeline.Row, 0, len(grp))
+	wantDelete := open
+	for len(creates)+len(deletes) > 0 {
+		if (wantDelete && len(deletes) > 0) || len(creates) == 0 {
+			out, deletes = append(out, deletes[0]), deletes[1:]
+			wantDelete = false
+		} else {
+			out, creates = append(out, creates[0]), creates[1:]
+			wantDelete = true
+		}
+	}
+	if n := len(out); n > 0 && out[n-1].Action == "delete" {
+		last := out[n-1]
+		out = append(append(out[:n-1], updates...), last)
+	} else {
+		out = append(out, updates...)
+	}
+	return append(out, failed...)
+}
+
+// sharedPaths returns the paths two or more successful rows of a group
+// write.
+func sharedPaths(grp []timeline.Row) map[string]tiePath {
+	by := map[string]tiePath{}
+	for _, r := range grp {
+		if !r.Succeeded() || r.Action == "create" || r.Action == "delete" {
+			continue
+		}
+		for _, c := range r.Changed {
+			if c.Path == timeline.AnyPath {
+				continue
+			}
+			tp, ok := by[c.Path]
+			if !ok {
+				tp.known = true
+			}
+			tp.ids = append(tp.ids, r.SourceEventID)
+			tp.known = tp.known && c.AfterKnown
+			by[c.Path] = tp
+		}
+	}
+	for p, tp := range by {
+		if len(tp.ids) < 2 {
+			delete(by, p)
+		}
+	}
+	return by
+}
+
+// newIncarnation starts a lifetime. Ids are unique within the entity: a
+// second lifetime that starts in the same second as an earlier one gets the
+// starting row's source_event_id as a suffix.
+func (b *builder) newIncarnation(id string, r *timeline.Row, startKnown bool) {
+	for _, inc := range b.e.Incarnations {
+		if inc.ID == id {
+			id += "#" + r.SourceEventID
+			break
+		}
+	}
+	b.e.Incarnations = append(b.e.Incarnations, Incarnation{ID: id, StartKnown: startKnown, Start: r.OccurredAt})
+	b.states = map[string]pathState{}
+	b.open = true
+}
+
+func (b *builder) add(r *timeline.Row) {
+	e, tel := b.e, b.tel
+	e.Rows = append(e.Rows, RowView{Row: *r, Actor: Resolve(&r.Actor), Changes: viewsOf(r.Changed)})
+	idx := len(e.Rows) - 1
+	rv := &e.Rows[idx]
+	if !r.Succeeded() {
+		if b.open {
+			rv.Incarnation = e.Current().ID
+			e.Current().Rows = append(e.Current().Rows, idx)
+		}
+		return
+	}
+	countActor(tel, &rv.Actor)
+	switch {
+	case r.Action == "create":
+		b.newIncarnation(FormatTime(r.OccurredAt), r, true)
+		b.initial = pathState{known: true, from: r.SourceEventID, at: r.OccurredAt, reason: BeforeKnown}
+	case !b.open:
+		b.newIncarnation(UnknownStartPrefix+FormatTime(r.OccurredAt), r, false)
+		b.initial = pathState{reason: BeforeLifetimeStart}
+		if tel != nil {
+			tel.UnknownStart.Add(1)
+		}
+	}
+	inc := e.Current()
+	rv.Incarnation = inc.ID
+	inc.Rows = append(inc.Rows, idx)
+	if r.Action == "create" || r.Action == "delete" {
+		for _, c := range r.Changed { // values the create sets
+			b.states[c.Path] = pathState{known: c.AfterKnown, from: r.SourceEventID, at: r.OccurredAt, reason: reasonFor(c.AfterKnown)}
+		}
+		if r.Action == "delete" {
+			t := r.OccurredAt
+			inc.Ended = &t
+			b.open = false
+		}
+		return
+	}
+	for j := range rv.Changes {
+		c := &rv.Changes[j]
+		if c.Path == timeline.AnyPath {
+			// The whole entity changed in a way the log does not show:
+			// every path's value is unknown from here on.
+			b.states = map[string]pathState{}
+			b.initial = pathState{at: r.OccurredAt, reason: BeforeNotInLog}
+			continue
+		}
+		st, ok := b.states[c.Path]
+		if !ok {
+			st = b.initial
+		}
+		tp, tie := b.tiePaths[c.Path]
+		if tie {
+			c.Before = b.tieBefore(r, c.Path, st, tp)
+		} else {
+			c.Before = b.before(st, r.OccurredAt)
+		}
+		countBefore(tel, c.Before)
+		next := pathState{from: r.SourceEventID, at: r.OccurredAt}
+		if c.Op == timeline.OpAdd || c.Op == timeline.OpRemove {
+			next.known = c.Before.Known && c.AfterKnown // a collection is known only if it was known before
+		} else {
+			next.known = c.AfterKnown
+		}
+		next.reason = reasonFor(next.known)
+		if tie {
+			// After the tie the value is whichever write came last.
+			next = pathState{at: r.OccurredAt, reason: BeforeOrderAmbiguous}
+			if tp.known {
+				next.oneOf = tp.ids
+			}
+		}
+		b.states[c.Path] = next
+	}
+}
+
+// before derives a before value from a path's state at time t.
+func (b *builder) before(st pathState, t time.Time) *Before {
+	if st.oneOf != nil || st.reason == BeforeOrderAmbiguous {
+		bf := &Before{Reason: BeforeOrderAmbiguous}
+		if st.oneOf != nil && b.covered(st.at, t) {
+			bf.OneOf = st.oneOf
+		}
+		return bf
+	}
+	bf := &Before{Known: st.known, Reason: st.reason}
+	if st.known {
+		if b.covered(st.at, t) {
+			bf.From, bf.FromAt = st.from, st.at
+		} else {
+			bf.Known, bf.Reason = false, BeforeCoverageGap
+		}
+	}
+	return bf
+}
+
+// tieBefore is the before of one write of a path that other rows of the
+// same second also write: the value before the tie, or one of theirs. It is
+// never a single known row, because the log cannot order the writes.
+func (b *builder) tieBefore(r *timeline.Row, path string, st pathState, tp tiePath) *Before {
+	pre, seen := b.tiePre[path]
+	if !seen {
+		pre = st
+		b.tiePre[path] = pre
+	}
+	prior := b.before(pre, r.OccurredAt)
+	bf := &Before{Reason: BeforeOrderAmbiguous}
+	if !prior.Known || !tp.known {
+		return bf
+	}
+	bf.OneOf = []string{prior.From}
+	for _, id := range tp.ids {
+		if id != r.SourceEventID {
+			bf.OneOf = append(bf.OneOf, id)
+		}
+	}
+	return bf
+}
+
+// flag marks the successful rows of a same-second group when their order
+// matters: different actors, a create or delete among them, or a path two
+// of them write.
+func (b *builder) flag(first int, isTie bool) {
+	if !isTie {
+		return
+	}
+	rows := b.e.Rows[first:]
+	actors, lifecycle, n := map[string]bool{}, false, 0
+	for _, rv := range rows {
+		if rv.Row.Succeeded() {
+			n++
+			actors[rv.Row.Actor.SourceIdentity] = true
+			lifecycle = lifecycle || rv.Row.Action == "create" || rv.Row.Action == "delete"
+		}
+	}
+	if n < 2 || (len(actors) < 2 && !lifecycle && len(b.tiePaths) == 0) {
+		return
+	}
+	for i := range rows {
+		if rows[i].Row.Succeeded() {
+			rows[i].Flags = append(rows[i].Flags, FlagOrderAmbiguous)
+			if b.tel != nil {
+				b.tel.OrderAmbiguous.Add(1)
+			}
+		}
+	}
 }
 
 func reasonFor(known bool) string {
@@ -350,34 +558,6 @@ func streamsOf(rows []timeline.Row, rs *rules.Set) []timeline.Stream {
 	return out
 }
 
-// flagTies flags success rows of one source that share occurred_at but come
-// from different actors.
-func flagTies(e *Entity, tel *telemetry.Read) {
-	for i := 0; i < len(e.Rows); {
-		j := i + 1
-		for j < len(e.Rows) && e.Rows[j].Row.OccurredAt.Equal(e.Rows[i].Row.OccurredAt) && e.Rows[j].Row.Source == e.Rows[i].Row.Source {
-			j++
-		}
-		actors := map[string]bool{}
-		for k := i; k < j; k++ {
-			if e.Rows[k].Row.Succeeded() {
-				actors[e.Rows[k].Row.Actor.SourceIdentity] = true
-			}
-		}
-		if len(actors) > 1 {
-			for k := i; k < j; k++ {
-				if e.Rows[k].Row.Succeeded() {
-					e.Rows[k].Flags = append(e.Rows[k].Flags, FlagOrderAmbiguous)
-					if tel != nil {
-						tel.OrderAmbiguous.Add(1)
-					}
-				}
-			}
-		}
-		i = j
-	}
-}
-
 func countBefore(tel *telemetry.Read, b *Before) {
 	if tel == nil {
 		return
@@ -386,6 +566,8 @@ func countBefore(tel *telemetry.Read, b *Before) {
 	switch {
 	case b.Known:
 		tel.BeforeKnown.Add(1)
+	case b.Reason == BeforeOrderAmbiguous:
+		tel.BeforeAmbiguous.Add(1)
 	case b.Reason == BeforeCoverageGap:
 		tel.BeforeUnknownGap.Add(1)
 	default:
@@ -427,14 +609,15 @@ func (rd *Reader) Entity(ctx context.Context, org, subject string) (*Entity, err
 	return Build(org, subject, rows, NewCoverage(ivs), rd.Rules, rd.Tel), nil
 }
 
-// IncarnationOf resolves a link (subject, occurred_at of a row) to the
+// IncarnationOf resolves a link (subject, occurred_at of a row, and the
+// row's source_event_id when one second holds several lifetimes) to the
 // incarnation that holds that row now.
-func (rd *Reader) IncarnationOf(ctx context.Context, org, subject string, occurredAt time.Time) (*Incarnation, error) {
+func (rd *Reader) IncarnationOf(ctx context.Context, org, subject string, occurredAt time.Time, eventID string) (*Incarnation, error) {
 	e, err := rd.Entity(ctx, org, subject)
 	if err != nil {
 		return nil, err
 	}
-	return e.IncarnationAt(occurredAt)
+	return e.IncarnationAt(occurredAt, eventID)
 }
 
 // All builds every subject's timeline, sorted by subject.

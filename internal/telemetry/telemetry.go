@@ -135,6 +135,7 @@ type Read struct {
 	BeforeKnown       atomic.Uint64 // of those, known
 	BeforeUnknownLog  atomic.Uint64 // unknown because the log did not carry an earlier value
 	BeforeUnknownGap  atomic.Uint64 // unknown because coverage has a gap
+	BeforeAmbiguous   atomic.Uint64 // one of several values: same-second writes of the path
 	OrderAmbiguous    atomic.Uint64 // rows flagged order_ambiguous
 	ActorHigh         atomic.Uint64 // success rows whose actor resolves to a person at high confidence
 	ActorLow          atomic.Uint64 // success rows with only a self-asserted (low) suggestion
@@ -246,7 +247,8 @@ func Fields() [][2]string {
 		{"read.before_known", "Of those, known."},
 		{"read.before_unknown_log", "Unknown because the log never carried an earlier value."},
 		{"read.before_unknown_gap", "Unknown because coverage has a gap between the two rows."},
-		{"read.order_ambiguous", "Rows flagged order_ambiguous."},
+		{"read.before_ambiguous", "Unknown because writes of the path in one second cannot be ordered; the value is one of the rows listed."},
+		{"read.order_ambiguous", "Rows flagged order_ambiguous: same-second rows of one entity from different actors, with a create or delete, or writing one path."},
 		{"read.actor_high", "Success rows whose actor resolves to a person at high confidence."},
 		{"read.actor_low", "Success rows with only a self-asserted, low-confidence suggestion."},
 		{"read.actor_none", "Success rows with no linkable actor."},
@@ -306,7 +308,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 		s.Read = map[string]uint64{
 			"entities": rd.Entities.Load(), "rows": rd.Rows.Load(), "incarnations": rd.Incarnations.Load(),
 			"unknown_start": rd.UnknownStart.Load(), "befores": rd.Befores.Load(), "before_known": rd.BeforeKnown.Load(),
-			"before_unknown_log": rd.BeforeUnknownLog.Load(), "before_unknown_gap": rd.BeforeUnknownGap.Load(),
+			"before_unknown_log": rd.BeforeUnknownLog.Load(), "before_unknown_gap": rd.BeforeUnknownGap.Load(), "before_ambiguous": rd.BeforeAmbiguous.Load(),
 			"order_ambiguous": rd.OrderAmbiguous.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
 			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(),
 			"export_skipped_failed": rd.ExportSkippedFail.Load(),
