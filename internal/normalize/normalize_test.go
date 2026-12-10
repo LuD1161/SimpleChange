@@ -1,0 +1,159 @@
+package normalize
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+var observed = time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+
+func newN(tel *telemetry.Ingest) *Normalizer {
+	return &Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel}
+}
+
+type expected struct {
+	Write bool `json:"write"`
+	Actor struct {
+		Kind string `json:"kind"`
+	} `json:"actor"`
+}
+
+// The hand-written fixtures say which records are writes. Every write must
+// make rows and every non-write none, so the rule set neither drops a change
+// nor turns a read or sign-in into one.
+func TestFixturesWriteMatchesRows(t *testing.T) {
+	paths, _ := filepath.Glob("../../fixtures/cloudtrail/*.json")
+	n := 0
+	for _, p := range paths {
+		if strings.HasSuffix(p, ".expected.json") {
+			continue
+		}
+		n++
+		rec := mustRecord(t, p)
+		var exp expected
+		b, err := os.ReadFile(strings.TrimSuffix(p, ".json") + ".expected.json")
+		if err != nil || json.Unmarshal(b, &exp) != nil {
+			t.Fatalf("%s: sidecar: %v", p, err)
+		}
+		tel := telemetry.NewIngest(observed)
+		rows, res := newN(tel).Normalize(rec, p, observed)
+		if exp.Write != (len(rows) > 0) {
+			t.Errorf("%s: write=%v but %d rows (result %d)", filepath.Base(p), exp.Write, len(rows), res)
+		}
+		if res == Unclassified {
+			t.Errorf("%s: %s is not in the rule set", filepath.Base(p), rec.EventName)
+		}
+		for _, r := range rows {
+			if r.Source != timeline.SourceCloudTrail || r.SourceTenant != rec.RecipientAccountID || r.SourceEventID != rec.EventID ||
+				r.NormalizerVersion == "" || !strings.HasPrefix(r.EntityKey, "aws:arn:") || r.Actor.SourceIdentity == "" {
+				t.Errorf("%s: incomplete row %+v", filepath.Base(p), r)
+			}
+		}
+	}
+	if n != 23 {
+		t.Errorf("read %d fixtures, want 23", n)
+	}
+}
+
+func mustRecord(t *testing.T, path string) *cloudtrail.Record {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := cloudtrail.Parse(b)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return r
+}
+
+func parse(t *testing.T, s string) *cloudtrail.Record {
+	t.Helper()
+	r, err := cloudtrail.Parse([]byte(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+const head = `"eventVersion":"1.10","eventID":"e-1","eventTime":"2026-10-25T00:00:00Z","awsRegion":"us-east-1","recipientAccountId":"111111111111"`
+
+func TestResults(t *testing.T) {
+	tel := telemetry.NewIngest(observed)
+	n := newN(tel)
+	cases := []struct {
+		rec  string
+		want Result
+		rows int
+	}{
+		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"GetBucketAcl","readOnly":true}`, ReadOnly, 0},
+		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketCors","readOnly":false}`, Unclassified, 0},
+		{`{` + head + `,"eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin"}`, NotChange, 0},
+		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","errorCode":"AccessDenied","requestParameters":{"bucketName":"b","bucketPolicy":{}}}`, Change, 1},
+		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","requestParameters":{}}`, Change, 0},
+		{`{` + head + `,"eventSource":"iam.amazonaws.com","eventName":"CreatePolicyVersion","requestParameters":{"policyArn":"arn:aws:iam::111111111111:policy/*"}}`, Change, 0},
+		{`{` + head + `,"eventSource":"ec2.amazonaws.com","eventName":"ModifyInstanceAttribute","requestParameters":{"instanceId":"i-1"}}`, Change, 1},
+		{`{` + head + `,"eventSource":"ec2.amazonaws.com","eventName":"CreateTags","requestParameters":{"resourcesSet":{"items":[{"resourceId":"i-1"},{"resourceId":"i-1"}]},"tagSet":{}}}`, Change, 1},
+	}
+	for i, c := range cases {
+		rows, res := n.Normalize(parse(t, c.rec), "ref", observed)
+		if res != c.want || len(rows) != c.rows {
+			t.Errorf("case %d: result %d rows %d, want %d rows %d", i, res, len(rows), c.want, c.rows)
+		}
+	}
+	if tel.EventsReadOnly.Load() != 1 || tel.EventsUnclassified.Load() != 1 || tel.EventsNotChange.Load() != 1 ||
+		tel.EventsSubjectError.Load() != 2 || tel.RowsFailedOutcome.Load() != 1 || tel.RowsAfterUnknown.Load() != 1 {
+		t.Errorf("counters: %+v", telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil).Ingest)
+	}
+	// The whole-entity path: ModifyInstanceAttribute says only that the instance changed.
+	rows, _ := n.Normalize(parse(t, cases[6].rec), "ref", observed)
+	if rows[0].Changed[0].Path != timeline.AnyPath || rows[0].Changed[0].AfterKnown {
+		t.Errorf("ModifyInstanceAttribute changed %+v", rows[0].Changed)
+	}
+	failed, _ := n.Normalize(parse(t, cases[3].rec), "ref", observed)
+	if failed[0].Outcome != timeline.OutcomeFailure || failed[0].ErrorCode != "AccessDenied" {
+		t.Errorf("failed call: %+v", failed[0])
+	}
+	// Telemetry off: nil counters must not panic.
+	for _, c := range cases {
+		newN(nil).Normalize(parse(t, c.rec), "ref", observed)
+	}
+}
+
+func TestActorOf(t *testing.T) {
+	cases := map[string]struct {
+		ui       string
+		top      string
+		kind     int
+		asserted string
+		evidence int
+	}{
+		"identity center": {`{"type":"AssumedRole","arn":"arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_A_1/kwame@example.com","onBehalfOf":{"userId":"u-1","identityStoreArn":"arn:aws:identitystore::111111111111:identitystore/d-1"},"sessionContext":{"sessionIssuer":{"arn":"arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_A_1"}}}`, `,"sessionCredentialFromConsole":"true"`, telemetry.EvidenceIdentityCenter, "kwame@example.com", 4},
+		"session name":    {`{"type":"AssumedRole","arn":"arn:aws:sts::111111111111:assumed-role/support-ops/hana@example.com"}`, "", telemetry.EvidenceSessionName, "hana@example.com", 0},
+		"root":            {`{"type":"Root","arn":"arn:aws:iam::111111111111:root"}`, "", telemetry.EvidenceRoot, "", 0},
+		"service":         {`{"type":"AWSService","invokedBy":"config.amazonaws.com"}`, "", telemetry.EvidenceService, "", 0},
+		"service role":    {`{"type":"AssumedRole","arn":"arn:aws:sts::111111111111:assumed-role/AWSServiceRoleForAutoScaling/x","sessionContext":{"sessionIssuer":{"arn":"arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"}}}`, "", telemetry.EvidenceService, "x", 1},
+		"iam user":        {`{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/u"}`, "", telemetry.EvidenceIAMUser, "", 0},
+		"nothing":         {`{}`, "", telemetry.EvidenceOther, "", 0},
+	}
+	for name, c := range cases {
+		rec := parse(t, `{`+head+`,"eventSource":"s","eventName":"n","userIdentity":`+c.ui+c.top+`}`)
+		a, kind := ActorOf(rec)
+		if kind != c.kind || a.AssertedIdentity != c.asserted || len(a.Evidence) != c.evidence {
+			t.Errorf("%s: kind %d asserted %q evidence %v", name, kind, a.AssertedIdentity, a.Evidence)
+		}
+		if name == "service" && a.SourceIdentity != "config.amazonaws.com" {
+			t.Errorf("service identity %q", a.SourceIdentity)
+		}
+	}
+}

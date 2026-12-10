@@ -1,0 +1,169 @@
+// Package normalize turns CloudTrail records into timeline rows using the
+// reviewed rule set. It writes facts only: the subject as the record names
+// it, the actor's source identity and evidence, the new values the record
+// carries. It never resolves a person, an incarnation or a before value.
+package normalize
+
+import (
+	"strings"
+	"time"
+
+	"github.com/LuD1161/SimpleCore/entitykey"
+
+	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+// Result says what the normalizer made of one record.
+type Result int
+
+// Results.
+const (
+	Change       Result = iota // the rule set lists the call as a change; rows may be empty if no subject could be built
+	ReadOnly                   // a read with no rule
+	NotChange                  // the rule set lists the call as not a change
+	Unclassified               // a write the rule set does not list
+)
+
+// Normalizer applies one rule set.
+type Normalizer struct {
+	Rules *rules.Set
+	Org   string
+	Mode  timeline.Mode
+	Tel   *telemetry.Ingest // nil switches telemetry off
+}
+
+// Normalize returns the rows for one record. observedAt is when we ingested
+// it; rawRef points at the raw record.
+func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt time.Time) ([]timeline.Row, Result) {
+	tel := n.Tel
+	rule := n.Rules.Lookup(rec.EventSource, rec.EventName)
+	switch {
+	case rule == nil && rec.IsReadOnly():
+		if tel != nil {
+			tel.EventsReadOnly.Add(1)
+		}
+		return nil, ReadOnly
+	case rule == nil:
+		tel.Unclassified(rec.EventSource, rec.EventName)
+		return nil, Unclassified
+	case !rule.Change:
+		if tel != nil {
+			tel.EventsNotChange.Add(1)
+		}
+		return nil, NotChange
+	}
+	if tel != nil {
+		tel.EventsClassified.Add(1)
+	}
+	built, errs := rule.Build(rec)
+	actor, evidence := ActorOf(rec)
+	outcome := timeline.OutcomeSuccess
+	if rec.ErrorCode != "" {
+		outcome = timeline.OutcomeFailure
+	}
+	occurred := rec.EventTime.UTC()
+	rows := make([]timeline.Row, 0, len(built))
+	seen := make(map[string]bool, len(built))
+	for _, b := range built {
+		key, err := entitykey.AWS(b.Subject)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen[b.Subject] { // one row per subject per event
+			continue
+		}
+		seen[b.Subject] = true
+		changed := b.Changes
+		if len(changed) == 0 && rule.Action != "create" && rule.Action != "delete" {
+			// The log says only that something changed.
+			changed = []timeline.Changed{{Path: timeline.AnyPath}}
+		}
+		rows = append(rows, timeline.Row{
+			OrgID: n.Org, Subject: b.Subject, EntityKey: key, EntityType: b.EntityType,
+			Source: timeline.SourceCloudTrail, SourceTenant: rec.RecipientAccountID, SourceRegion: rec.AWSRegion,
+			SourceEventID: rec.EventID, EventClass: rec.EventClass(),
+			OccurredAt: occurred, ObservedAt: observedAt.UTC(),
+			Outcome: outcome, ErrorCode: rec.ErrorCode,
+			Action: rule.Action, SourceAction: rec.EventName,
+			Changed: changed, Actor: actor, Related: b.Related,
+			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
+		})
+	}
+	if tel != nil {
+		if len(errs) > 0 {
+			tel.EventsSubjectError.Add(1)
+		}
+		for i := range rows {
+			r := &rows[i]
+			tel.Evidence(evidence)
+			tel.Lag(r.ObservedAt.Sub(r.OccurredAt))
+			if !r.Succeeded() {
+				tel.RowsFailedOutcome.Add(1)
+				continue
+			}
+			tel.RowsSuccess.Add(1)
+			for _, c := range r.Changed {
+				if !c.AfterKnown {
+					tel.RowsAfterUnknown.Add(1)
+					break
+				}
+			}
+		}
+	}
+	return rows, Change
+}
+
+// ActorOf returns the actor facts of a record and its evidence kind.
+func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
+	ui := &rec.UserIdentity
+	a := timeline.Actor{SourceIdentity: ui.ARN, Type: ui.Type, IssuerARN: rec.IssuerARN()}
+	if a.SourceIdentity == "" {
+		a.SourceIdentity = firstNonEmpty(ui.InvokedBy, ui.PrincipalID, ui.Type)
+	}
+	if ob := ui.OnBehalfOf; ob != nil {
+		a.OnBehalfOfUserID, a.IdentityStoreARN = ob.UserID, ob.IdentityStoreArn
+		if ob.UserID != "" {
+			a.Evidence = append(a.Evidence, "userIdentity.onBehalfOf.userId")
+		}
+		if ob.IdentityStoreArn != "" {
+			a.Evidence = append(a.Evidence, "userIdentity.onBehalfOf.identityStoreArn")
+		}
+	}
+	if a.IssuerARN != "" {
+		a.Evidence = append(a.Evidence, "userIdentity.sessionContext.sessionIssuer.arn")
+	}
+	if rec.SessionCredentialFromConsole == "true" {
+		a.Evidence = append(a.Evidence, "sessionCredentialFromConsole")
+	}
+	if ui.Type == "AssumedRole" {
+		if i := strings.LastIndexByte(ui.ARN, '/'); i >= 0 && strings.Contains(ui.ARN, ":assumed-role/") {
+			a.AssertedIdentity = ui.ARN[i+1:]
+		}
+	}
+	switch {
+	case a.OnBehalfOfUserID != "" && a.IdentityStoreARN != "":
+		return a, telemetry.EvidenceIdentityCenter
+	case ui.Type == "Root":
+		return a, telemetry.EvidenceRoot
+	case ui.Type == "AWSService" || ui.InvokedBy != "" || strings.Contains(a.IssuerARN, ":role/aws-service-role/"):
+		return a, telemetry.EvidenceService
+	case ui.Type == "IAMUser":
+		return a, telemetry.EvidenceIAMUser
+	case a.AssertedIdentity != "":
+		return a, telemetry.EvidenceSessionName
+	}
+	return a, telemetry.EvidenceOther
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
