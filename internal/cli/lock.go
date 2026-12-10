@@ -18,13 +18,20 @@ import (
 // lockPoll is how often a waiting ingest retries the lock.
 const lockPoll = 20 * time.Millisecond
 
+// lockWait bounds the wait for the lock. Without it, a lock that is never
+// released (on platforms without flock, a lock file a crashed ingest left
+// behind) would make every later ingest wait forever.
+var lockWait = 2 * time.Minute
+
 // lockState takes the exclusive lock of the state at path, waiting until it
-// is free or ctx is done. The returned function releases it.
+// is free, lockWait has passed or ctx is done. The returned function
+// releases it.
 func lockState(ctx context.Context, path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
 	name := path + ".lock"
+	deadline := time.Now().Add(lockWait)
 	for {
 		unlock, ok, err := tryLock(name)
 		if err != nil {
@@ -32,6 +39,9 @@ func lockState(ctx context.Context, path string) (func(), error) {
 		}
 		if ok {
 			return unlock, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("locking %s: gave up after %s: %s", name, lockWait, staleHint)
 		}
 		select {
 		case <-ctx.Done():

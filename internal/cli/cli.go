@@ -281,8 +281,10 @@ func loadState(path string) (*store.Memory, error) {
 // saveState writes the snapshot to a temporary file, syncs it to disk and
 // renames it into place, then syncs the directory, so neither an
 // interrupted run nor a power loss leaves a half-written or empty state.
-// The caller holds the state lock (lockState).
-func saveState(path string, m *store.Memory) error {
+// The caller holds the state lock (lockState). If the directory cannot be
+// synced after the rename, the new state is in place but its durability is
+// not confirmed: that is a warning, not a failure.
+func saveState(path string, m *store.Memory, log *slog.Logger) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -307,7 +309,10 @@ func saveState(path string, m *store.Memory) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(path))
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		log.Warn("state written, durability not confirmed: syncing its directory failed", "state", path, "err", err)
+	}
+	return nil
 }
 
 // writeTelemetry appends the run summary. Telemetry problems are reported
@@ -372,7 +377,7 @@ func runIngest(e *env, o any) (err error) {
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
 	err = ingestAll(e, r, opts.in)
 	if err == nil {
-		if err = saveState(opts.state, st); err != nil {
+		if err = saveState(opts.state, st, e.log); err != nil {
 			err = fmt.Errorf("saving state: %w", err)
 		}
 	}

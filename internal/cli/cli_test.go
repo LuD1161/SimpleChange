@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -372,4 +373,51 @@ func TestStateLock(t *testing.T) {
 		t.Fatalf("lock after release: %v", err)
 	}
 	unlock2()
+}
+
+// A lock that is never released (on platforms without flock, a lock file a
+// crashed ingest left behind) must not make ingest wait forever: it gives
+// up after lockWait with an error that names the lock file.
+func TestStateLockTimesOut(t *testing.T) {
+	saved := lockWait
+	defer func() { lockWait = saved }()
+	lockWait = 100 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	unlock, err := lockState(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := lockState(context.Background(), path)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), path+".lock") || !strings.Contains(err.Error(), "gave up") {
+			t.Errorf("err %v, want a timeout naming the lock file", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("lockState still waiting after 5s")
+	}
+}
+
+// When the snapshot is written and renamed but the directory cannot be
+// synced, the data is in place: ingest succeeds and warns that durability
+// is not confirmed.
+func TestDirSyncFailureWarns(t *testing.T) {
+	saved := syncDir
+	defer func() { syncDir = saved }()
+	syncDir = func(string) error { return errors.New("sync not supported") }
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.jsonl")
+	_ = os.WriteFile(in, nil, 0o644)
+	r := sc(t, "timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off", "--in", in)
+	if r.code != 0 || !strings.Contains(r.stderr, "durability not confirmed") {
+		t.Errorf("dir sync failure: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "s.jsonl")); err != nil {
+		t.Errorf("state not written: %v", err)
+	}
 }

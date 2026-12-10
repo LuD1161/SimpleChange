@@ -29,8 +29,14 @@ func tryLock(name string) (func(), bool, error) {
 	}, true, nil
 }
 
-// syncDir makes a rename in dir durable.
-func syncDir(dir string) error {
+// staleHint says what a lock timeout means here: flock is released when
+// its holder exits, so the lock is held by a running process.
+const staleHint = "another ingest into this state is still running"
+
+// syncDir makes a rename in dir durable. A variable so tests can make it fail.
+var syncDir = syncDirOS
+
+func syncDirOS(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
