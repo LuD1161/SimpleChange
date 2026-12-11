@@ -316,7 +316,7 @@ func TestOpsAndWholeEntity(t *testing.T) {
 		from  string
 	}{
 		"x0": {"attachedPolicies", false, ""},  // unknown-start collection: unknown
-		"x1": {"attachedPolicies", false, ""},  // add to an unknown collection stays unknown
+		"x1": {"attachedPolicies", true, "x0"}, // the previous row that wrote the path (ADR-0002)
 		"x2": {"attachedPolicies", true, "c1"}, // a create starts every path known
 		"x3": {"attachedPolicies", true, "x2"}, // known + known add
 		"x4": {"assumeRolePolicyDocument", true, "c1"},
@@ -329,8 +329,8 @@ func TestOpsAndWholeEntity(t *testing.T) {
 			t.Errorf("%s %s: before %+v, want known=%v from=%q", id, c.path, b, c.known, c.from)
 		}
 	}
-	if b := before(t, e, "x5", timeline.AnyPath); b != nil {
-		t.Errorf("the whole-entity path got a before: %+v", b)
+	if b := before(t, e, "x5", timeline.AnyPath); b == nil || !b.Known || b.From != "c1" {
+		t.Errorf("the whole-entity path's before is the entity as created: %+v", b)
 	}
 }
 
@@ -562,13 +562,17 @@ func TestStarTieWithPathWrite(t *testing.T) {
 			mk(pw, 2, "update", path("p", true)),
 			mk("z", 3, "update", path("p", true)),
 		), all, rs, nil)
-		// After the second, p is what pw wrote ("*" first) or unknown (pw first).
-		if b := before(t, e, "z", "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, []string{pw, CandidateUnknown}) {
-			t.Errorf("%v: z before %+v, want one of [%s unknown]", ids, b, pw)
+		// After the second, p is as pw or as the "*" row left it.
+		if b := before(t, e, "z", "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, candidates([]string{pw, star})) {
+			t.Errorf("%v: z before %+v, want one of [%s %s]", ids, b, pw, star)
 		}
-		// Before pw, p is p0's value (pw first) or unknown ("*" first).
-		if b := before(t, e, pw, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, []string{"p0", CandidateUnknown}) {
-			t.Errorf("%v: %s before %+v, want one of [p0 unknown]", ids, pw, b)
+		// Before pw, p is p0's value (pw first) or as "*" left it.
+		if b := before(t, e, pw, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, candidates([]string{"p0", star})) {
+			t.Errorf("%v: %s before %+v, want one of [p0 %s]", ids, pw, b, star)
+		}
+		// The "*" row's own before: the entity as created, or as pw left it.
+		if b := before(t, e, star, timeline.AnyPath); b == nil || b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, candidates([]string{"c0", pw})) {
+			t.Errorf("%v: %s own before %+v, want one of [c0 %s]", ids, star, b, pw)
 		}
 		if !flagged(e, star) || !flagged(e, pw) || flagged(e, "z") {
 			t.Errorf("%v: a same-second whole-entity write is not flagged", ids)
@@ -622,8 +626,8 @@ func TestCommutingCollectionWrites(t *testing.T) {
 	} {
 		e := Build("o", subject, inOrder(
 			mk("c0", 0, "create", path(col, true)),
-			mk("x1", 1, "update", pathOp(col, c.a, true)),
-			mk("x2", 1, "update", pathOp(col, c.b, true)),
+			mk("x1", 1, "update", member(c.a, "arn:p1")),
+			mk("x2", 1, "update", member(c.b, "arn:p2")),
 		), all, rs, nil)
 		if !flagged(e, "x1") || !flagged(e, "x2") {
 			t.Errorf("%s: a same-second pair is not flagged", name)
@@ -657,5 +661,59 @@ func TestCandidateSets(t *testing.T) {
 		if b := before(t, e, id, "p"); b.Known || b.Reason != BeforeOrderAmbiguous || !reflect.DeepEqual(b.OneOf, want) {
 			t.Errorf("%s: %+v, want one of %v", id, b, want)
 		}
+	}
+}
+
+// member is a change of one named member of the attachedPolicies collection.
+func member(op, m string) opt {
+	return func(r *timeline.Row) {
+		r.Changed = append(r.Changed, timeline.Changed{Path: "attachedPolicies", Op: op, After: []byte(`"` + m + `"`), AfterKnown: true})
+	}
+}
+
+// Adds of distinct members commute; adds of the same member, or of a member
+// the log does not name, do not. A collection's before is the previous row
+// that wrote it (ADR-0002, "What changed"), also when that row was an add to
+// a collection whose earlier content is unknown.
+func TestCommuteNeedsDistinctMembers(t *testing.T) {
+	const col = "attachedPolicies"
+	e := Build("o", subject, inOrder(
+		mk("u0", 0, "update", path("q", true)), // unknown-start: col never set
+		mk("a1", 1, "update", member(timeline.OpAdd, "arn:p1")),
+		mk("a2", 1, "update", member(timeline.OpAdd, "arn:p2")),
+	), all, rs, nil)
+	if b := before(t, e, "a1", col); b.Known || b.Reason != BeforeLifetimeStart {
+		t.Errorf("a1: %+v", b)
+	}
+	if b := before(t, e, "a2", col); !b.Known || b.From != "a1" {
+		t.Errorf("a2 after a commuting add: %+v, want known from a1", b)
+	}
+	if !flagged(e, "a1") || !flagged(e, "a2") {
+		t.Error("commuting adds are not flagged")
+	}
+	for name, rows := range map[string][]timeline.Row{
+		"same member": {mk("c0", 0, "create"), mk("a1", 1, "update", member(timeline.OpAdd, "arn:p1")), mk("a2", 1, "update", member(timeline.OpAdd, "arn:p1"))},
+		"unnamed":     {mk("c0", 0, "create"), mk("a1", 1, "update", pathOp(col, timeline.OpAdd, false)), mk("a2", 1, "update", member(timeline.OpAdd, "arn:p2"))},
+	} {
+		e := Build("o", subject, rows, all, rs, nil)
+		if b := before(t, e, "a2", col); b.Reason != BeforeOrderAmbiguous {
+			t.Errorf("%s: %+v, want a tie", name, b)
+		}
+	}
+}
+
+// A whole-entity row outside any tie has a before like any path: the entity
+// as created, or as the previous whole-entity row left it.
+func TestStarBefore(t *testing.T) {
+	e := Build("o", subject, []timeline.Row{
+		mk("c0", 0, "create"),
+		mk("s1", 1, "update", path(timeline.AnyPath, false)),
+		mk("s2", 2, "update", path(timeline.AnyPath, false)),
+	}, all, rs, nil)
+	if b := before(t, e, "s1", timeline.AnyPath); b == nil || !b.Known || b.From != "c0" {
+		t.Errorf("s1: %+v", b)
+	}
+	if b := before(t, e, "s2", timeline.AnyPath); b == nil || b.Known || b.Reason != BeforeNotInLog {
+		t.Errorf("s2: %+v", b)
 	}
 }

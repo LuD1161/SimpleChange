@@ -22,7 +22,8 @@ import (
 // the stream: unknown-start:<time of its first row>.
 const UnknownStartPrefix = "unknown-start:"
 
-// CandidateUnknown stands in Before.OneOf for a value that is not known.
+// CandidateUnknown stands in Before.OneOf for a value before a tie that is
+// not known.
 const CandidateUnknown = "unknown"
 
 // FlagOrderAmbiguous marks successful rows of one entity and source that
@@ -49,9 +50,9 @@ type Before struct {
 	FromAt time.Time `json:"from_at,omitzero"`
 	Reason string    `json:"reason"`
 	// OneOf, when Reason is order_ambiguous, is every value the before value
-	// may be, as a sorted set: the source_event_id of the row that wrote
-	// each, or CandidateUnknown for a value that is not known (nothing in the
-	// log set the path before, or a whole-entity change cleared it).
+	// may be, as a sorted set: the value as a row left it (its
+	// source_event_id, whether or not the row carried the value), or
+	// CandidateUnknown for a value before the tie that is not known.
 	OneOf []string `json:"one_of,omitempty"`
 }
 
@@ -230,8 +231,7 @@ type builder struct {
 
 // tiePath is one path written by several rows of a same-second group.
 type tiePath struct {
-	// ids are the values the tie's rows may leave: the id of each row that
-	// writes the path, and CandidateUnknown for a whole-entity write.
+	// ids are the rows the path is ordered against: each may have run last.
 	ids []string
 }
 
@@ -334,55 +334,75 @@ func orderTie(grp []timeline.Row, open bool) []timeline.Row {
 }
 
 // sharedPaths returns the paths whose value after a same-second group
-// depends on the order of its successful updates:
+// depends on the order of its successful updates, each with the rows it is
+// ordered against:
 //
-//   - a path two rows write, unless every write is an add, or every write is
-//     a remove, on one collection: those commute;
+//   - a path two rows write, unless they only add, or only remove, distinct
+//     named members of one collection: those commute, and each keeps the
+//     before of the row order;
 //   - with a whole-entity write ("*") in the group, every path another row
-//     writes. "*" leaves every path unknown, so if it came last the path is
-//     unknown, and if it came first the path holds the other row's value:
-//     the result is one of those, which is unknown.
+//     writes, against those rows and the "*" rows (the record does not say
+//     which paths "*" touched), and "*" itself against every row of the
+//     group.
 func sharedPaths(grp []timeline.Row) map[string]tiePath {
-	type acc struct {
-		tiePath
-		ops map[string]bool
+	type write struct {
+		id string
+		c  timeline.Changed
 	}
-	by := map[string]*acc{}
-	var starIDs []string
+	by := map[string][]write{}
+	var order []string
 	for _, r := range grp {
 		if !r.Succeeded() || r.Action == "create" || r.Action == "delete" {
 			continue
 		}
 		for _, c := range r.Changed {
-			if c.Path == timeline.AnyPath {
-				starIDs = append(starIDs, r.SourceEventID)
-				continue
+			if len(by[c.Path]) == 0 {
+				order = append(order, c.Path)
 			}
-			a := by[c.Path]
-			if a == nil {
-				a = &acc{ops: map[string]bool{}}
-				by[c.Path] = a
-			}
-			op := c.Op
-			if op == "" {
-				op = timeline.OpSet
-			}
-			a.ops[op] = true
-			a.ids = append(a.ids, r.SourceEventID)
+			by[c.Path] = append(by[c.Path], write{r.SourceEventID, c})
 		}
 	}
-	out := map[string]tiePath{}
-	for p, a := range by {
-		switch {
-		case len(starIDs) > 0:
-			// The "*" row leaves the path unknown.
-			out[p] = tiePath{ids: append(slices.Clone(a.ids), CandidateUnknown)}
-		case len(a.ids) < 2:
-		case len(a.ops) == 1 && (a.ops[timeline.OpAdd] || a.ops[timeline.OpRemove]):
-			// Adds alone, or removes alone, give the same collection in any order.
-		default:
-			out[p] = a.tiePath
+	idsOf := func(ws []write) []string {
+		var ids []string
+		for _, w := range ws {
+			if !slices.Contains(ids, w.id) {
+				ids = append(ids, w.id)
+			}
 		}
+		return ids
+	}
+	// commute reports whether the writes only add, or only remove, distinct
+	// members the log names.
+	commute := func(ws []write) bool {
+		seen := map[string]bool{}
+		for _, w := range ws {
+			m := string(w.c.After)
+			if (w.c.Op != timeline.OpAdd && w.c.Op != timeline.OpRemove) || w.c.Op != ws[0].c.Op || !w.c.AfterKnown || seen[m] {
+				return false
+			}
+			seen[m] = true
+		}
+		return true
+	}
+	stars := by[timeline.AnyPath]
+	out := map[string]tiePath{}
+	for _, p := range order {
+		g := by[p]
+		switch p {
+		case timeline.AnyPath:
+			for _, q := range order {
+				if q != timeline.AnyPath {
+					g = append(g, by[q]...)
+				}
+			}
+		default:
+			g = append(slices.Clone(g), stars...)
+		}
+		ids := idsOf(g)
+		if len(ids) < 2 || (len(stars) == 0 && commute(g)) {
+			continue
+		}
+		out[p] = tiePath{ids: ids}
 	}
 	return out
 }
@@ -454,13 +474,6 @@ func (b *builder) add(r *timeline.Row) {
 	}
 	for j := range rv.Changes {
 		c := &rv.Changes[j]
-		if c.Path == timeline.AnyPath {
-			// The whole entity changed in a way the log does not show:
-			// every path's value is unknown from here on.
-			b.states = map[string]pathState{}
-			b.initial = pathState{at: r.OccurredAt, reason: BeforeNotInLog}
-			continue
-		}
 		st, ok := b.states[c.Path]
 		if !ok {
 			st = b.initial
@@ -472,13 +485,16 @@ func (b *builder) add(r *timeline.Row) {
 			c.Before = b.before(st, r.OccurredAt)
 		}
 		countBefore(tel, c.Before)
-		next := pathState{from: r.SourceEventID, at: r.OccurredAt}
-		if c.Op == timeline.OpAdd || c.Op == timeline.OpRemove {
-			next.known = c.Before.Known && c.AfterKnown // a collection is known only if it was known before
-		} else {
-			next.known = c.AfterKnown
+		// The before of the next write is this row: the previous row that
+		// wrote the path (ADR-0002, "What changed"), for a collection add or
+		// remove too. Known when this row carries its value.
+		next := pathState{from: r.SourceEventID, at: r.OccurredAt, known: c.AfterKnown, reason: reasonFor(c.AfterKnown)}
+		if c.Path == timeline.AnyPath {
+			// The whole entity changed in a way the log does not show:
+			// every path's value is unknown from here on.
+			b.states = map[string]pathState{}
+			b.initial = pathState{at: r.OccurredAt, reason: BeforeNotInLog}
 		}
-		next.reason = reasonFor(next.known)
 		b.states[c.Path] = next // a tie path is settled after the group (settleTie)
 	}
 }
