@@ -671,31 +671,47 @@ func member(op, m string) opt {
 	}
 }
 
-// Adds of distinct members commute; adds of the same member, or of a member
-// the log does not name, do not. A collection's before is the previous row
-// that wrote it (ADR-0002, "What changed"), also when that row was an add to
-// a collection whose earlier content is unknown.
-func TestCommuteNeedsDistinctMembers(t *testing.T) {
+// Adds on one collection commute whatever members they name: a set add is
+// idempotent, so the same member twice, or a member the log does not name,
+// gives the same collection in any order. Each keeps the before of the row
+// order, which is the previous row that wrote the collection (ADR-0002,
+// "What changed"), also when that row was an add to a collection whose
+// earlier content is unknown. The rows are still flagged.
+func TestAddsCommuteWhateverTheMembers(t *testing.T) {
 	const col = "attachedPolicies"
-	e := Build("o", subject, inOrder(
-		mk("u0", 0, "update", path("q", true)), // unknown-start: col never set
-		mk("a1", 1, "update", member(timeline.OpAdd, "arn:p1")),
-		mk("a2", 1, "update", member(timeline.OpAdd, "arn:p2")),
-	), all, rs, nil)
-	if b := before(t, e, "a1", col); b.Known || b.Reason != BeforeLifetimeStart {
-		t.Errorf("a1: %+v", b)
-	}
-	if b := before(t, e, "a2", col); !b.Known || b.From != "a1" {
-		t.Errorf("a2 after a commuting add: %+v, want known from a1", b)
-	}
-	if !flagged(e, "a1") || !flagged(e, "a2") {
-		t.Error("commuting adds are not flagged")
-	}
-	for name, rows := range map[string][]timeline.Row{
-		"same member": {mk("c0", 0, "create"), mk("a1", 1, "update", member(timeline.OpAdd, "arn:p1")), mk("a2", 1, "update", member(timeline.OpAdd, "arn:p1"))},
-		"unnamed":     {mk("c0", 0, "create"), mk("a1", 1, "update", pathOp(col, timeline.OpAdd, false)), mk("a2", 1, "update", member(timeline.OpAdd, "arn:p2"))},
+	for name, ms := range map[string][2]opt{
+		"distinct":    {member(timeline.OpAdd, "arn:p1"), member(timeline.OpAdd, "arn:p2")},
+		"same member": {member(timeline.OpAdd, "arn:p1"), member(timeline.OpAdd, "arn:p1")},
+		"unnamed":     {pathOp(col, timeline.OpAdd, false), member(timeline.OpAdd, "arn:p2")},
+		"removes":     {member(timeline.OpRemove, "arn:p1"), member(timeline.OpRemove, "arn:p1")},
 	} {
-		e := Build("o", subject, rows, all, rs, nil)
+		e := Build("o", subject, inOrder(
+			mk("u0", 0, "update", path("q", true)), // unknown-start: col never set
+			mk("a1", 1, "update", ms[0]),
+			mk("a2", 1, "update", ms[1]),
+		), all, rs, nil)
+		if b := before(t, e, "a1", col); b.Known || b.Reason != BeforeLifetimeStart {
+			t.Errorf("%s: a1 %+v", name, b)
+		}
+		b := before(t, e, "a2", col)
+		switch {
+		case name == "unnamed": // a1 did not carry its value: unknown, but not a tie
+			if b.Known || b.Reason != BeforeNotInLog {
+				t.Errorf("%s: a2 %+v, want not_in_log", name, b)
+			}
+		case !b.Known || b.From != "a1":
+			t.Errorf("%s: a2 after a commuting write: %+v, want known from a1", name, b)
+		}
+		if !flagged(e, "a1") || !flagged(e, "a2") {
+			t.Errorf("%s: commuting rows are not flagged", name)
+		}
+	}
+	// An add with a remove, or with a set, ties.
+	for name, ms := range map[string][2]opt{
+		"add and remove": {member(timeline.OpAdd, "arn:p1"), member(timeline.OpRemove, "arn:p2")},
+		"add and set":    {member(timeline.OpAdd, "arn:p1"), path(col, true)},
+	} {
+		e := Build("o", subject, []timeline.Row{mk("c0", 0, "create"), mk("a1", 1, "update", ms[0]), mk("a2", 1, "update", ms[1])}, all, rs, nil)
 		if b := before(t, e, "a2", col); b.Reason != BeforeOrderAmbiguous {
 			t.Errorf("%s: %+v, want a tie", name, b)
 		}

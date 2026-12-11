@@ -422,9 +422,9 @@ func orderTie(grp []timeline.Row, open bool) []timeline.Row {
 // depends on the order of its successful updates, each with the rows it is
 // ordered against:
 //
-//   - a path two rows write, unless they only add, or only remove, distinct
-//     named members of one collection: those commute, and each keeps the
-//     before of the row order;
+//   - a path two rows write, unless they only add, or only remove, members
+//     of one collection: those commute (named, unnamed or the same member),
+//     and each keeps the before of the row order;
 //   - with a whole-entity write ("*") in the group, every path another row
 //     writes, against those rows and the "*" rows (the record does not say
 //     which paths "*" touched), and "*" itself against every row of the
@@ -456,16 +456,14 @@ func sharedPaths(grp []timeline.Row) map[string]tiePath {
 		}
 		return ids
 	}
-	// commute reports whether the writes only add, or only remove, distinct
-	// members the log names.
+	// commute reports whether the writes only add, or only remove: a set
+	// add (or remove) is idempotent, so the same member twice, or a member
+	// the log does not name, gives the same collection in any order.
 	commute := func(ws []write) bool {
-		seen := map[string]bool{}
 		for _, w := range ws {
-			m := string(w.c.After)
-			if (w.c.Op != timeline.OpAdd && w.c.Op != timeline.OpRemove) || w.c.Op != ws[0].c.Op || !w.c.AfterKnown || seen[m] {
+			if (w.c.Op != timeline.OpAdd && w.c.Op != timeline.OpRemove) || w.c.Op != ws[0].c.Op {
 				return false
 			}
-			seen[m] = true
 		}
 		return true
 	}
