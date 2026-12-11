@@ -214,3 +214,32 @@ func TestFailedCreateWithoutSubject(t *testing.T) {
 		t.Errorf("failed no subject %d, subject errors %d", tel.EventsFailedNoSubject.Load(), tel.EventsSubjectError.Load())
 	}
 }
+
+// CloudFormation stacks: the subject is the stack id ARN, which CreateStack
+// and UpdateStack return and later calls may pass as stackName.
+func TestCloudFormationStacks(t *testing.T) {
+	const id = "arn:aws:cloudformation:us-east-1:111111111111:stack/example-stack/0a1b2c3d-1111-4222-8333-444455556666"
+	n := newN(nil)
+	for _, c := range []struct {
+		rec, action string
+		paths       []string
+	}{
+		{`"eventName":"CreateStack","requestParameters":{"stackName":"example-stack","templateURL":"https://example.com/t.yaml"},"responseElements":{"stackId":"` + id + `"}`, "create", nil},
+		{`"eventName":"UpdateStack","requestParameters":{"stackName":"` + id + `","templateURL":"https://example.com/t2.yaml"},"responseElements":{"stackId":"` + id + `"}`, "update", []string{"*"}},
+		{`"eventName":"UpdateStack","requestParameters":{"stackName":"example-stack"},"responseElements":{"stackId":"` + id + `"}`, "update", []string{"*"}},
+		{`"eventName":"SetStackPolicy","requestParameters":{"stackName":"` + id + `","stackPolicyBody":"{}"},"responseElements":null`, "update", []string{"stackPolicy"}},
+		{`"eventName":"DeleteStack","requestParameters":{"stackName":"` + id + `"},"responseElements":null`, "delete", nil},
+	} {
+		rows, res := n.Normalize(parse(t, `{`+head+`,"eventSource":"cloudformation.amazonaws.com",`+c.rec+`}`), "ref", observed)
+		if res != Change || len(rows) != 1 || rows[0].Subject != id || rows[0].Action != c.action || rows[0].EntityType != "cloudformation_stack" {
+			t.Fatalf("%s: %v %+v", c.rec[:30], res, rows)
+		}
+		var got []string
+		for _, ch := range rows[0].Changed {
+			got = append(got, ch.Path)
+		}
+		if strings.Join(got, ",") != strings.Join(c.paths, ",") {
+			t.Errorf("%s: paths %v, want %v", c.rec[:30], got, c.paths)
+		}
+	}
+}

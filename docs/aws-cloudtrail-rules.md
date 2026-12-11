@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 2. Rows carry `normalizer_version` = `aws.cloudtrail/v2+561e29a2634d`.
+Source `aws.cloudtrail`, version 3. Rows carry `normalizer_version` = `aws.cloudtrail/v3+123e409aef0e`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -10,6 +10,7 @@ The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call thi
 
 | Type | What | Streams |
 |---|---|---|
+| `cloudformation_stack` | CloudFormation stack, named by its stack id ARN | management |
 | `cloudtrail_trail` | CloudTrail trail | management |
 | `ec2_instance` | EC2 instance | management |
 | `ec2_resource` | EC2 resource named by id (instance, security group, volume, ...) | management |
@@ -26,6 +27,10 @@ The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call thi
 
 | Event source | Event name | Change | Action | Subject | Paths (op, new value from) | Notes |
 |---|---|---|---|---|---|---|
+| `cloudformation.amazonaws.com` | `CreateStack` | yes | create | cloudformation_stack `{responseElements.stackId}` |  | The stack id ARN is only in the response; a failed create has none and makes no row. |
+| `cloudformation.amazonaws.com` | `DeleteStack` | yes | delete | cloudformation_stack `arn:{partition}:cloudformation:{awsRegion}:{recipientAccountId}:stack/{requestParameters.stackName}` (or the ARN in `requestParameters.stackName`) |  | Called by name, the stack id is not in the record and the row names the stack without its id. |
+| `cloudformation.amazonaws.com` | `SetStackPolicy` | yes | update | cloudformation_stack `arn:{partition}:cloudformation:{awsRegion}:{recipientAccountId}:stack/{requestParameters.stackName}` (or the ARN in `requestParameters.stackName`) | `stackPolicy` (set, `requestParameters.stackPolicyBody`) | The stack is named by stackName, which is the stack id ARN or its name. Called by name, the stack id is not in the record and the row names the stack without its id. A policy given by URL has no value in the record. |
+| `cloudformation.amazonaws.com` | `UpdateStack` | yes | update | cloudformation_stack `{responseElements.stackId}` (or the ARN in `requestParameters.stackName`) | `*` (details not in the log) | A new template or parameters may change any part of the stack; the record does not say which, so the change is the whole stack. |
 | `cloudtrail.amazonaws.com` | `CreateTrail` | yes | create | cloudtrail_trail `arn:{partition}:cloudtrail:{awsRegion}:{recipientAccountId}:trail/{requestParameters.name}` (or the ARN in `requestParameters.name`) |  |  |
 | `cloudtrail.amazonaws.com` | `DeleteTrail` | yes | delete | cloudtrail_trail `arn:{partition}:cloudtrail:{awsRegion}:{recipientAccountId}:trail/{requestParameters.name}` (or the ARN in `requestParameters.name`) |  |  |
 | `cloudtrail.amazonaws.com` | `StartLogging` | yes | enable | cloudtrail_trail `arn:{partition}:cloudtrail:{awsRegion}:{recipientAccountId}:trail/{requestParameters.name}` (or the ARN in `requestParameters.name`) | `logging` (set, `true`) |  |

@@ -1,6 +1,6 @@
 {
   "source": "aws.cloudtrail",
-  "version": 2,
+  "version": 3,
   "entity_types": {
     "s3_bucket": {"summary": "S3 bucket", "streams": ["management"]},
     "iam_role": {"summary": "IAM role", "streams": ["management"]},
@@ -12,7 +12,8 @@
     "ec2_security_group": {"summary": "EC2 security group", "streams": ["management"]},
     "ssm_parameter": {"summary": "SSM Parameter Store parameter", "streams": ["management"]},
     "lambda_function": {"summary": "Lambda function", "streams": ["management"]},
-    "cloudtrail_trail": {"summary": "CloudTrail trail", "streams": ["management"]}
+    "cloudtrail_trail": {"summary": "CloudTrail trail", "streams": ["management"]},
+    "cloudformation_stack": {"summary": "CloudFormation stack, named by its stack id ARN", "streams": ["management"]}
   },
   "events": [
     {"event_source": "signin.amazonaws.com", "event_name": "ConsoleLogin", "change": false, "why": "A sign-in, not a change to any resource."},
@@ -198,6 +199,20 @@
                "changes": [{"path": "logging", "value": false}]}]},
     {"event_source": "cloudtrail.amazonaws.com", "event_name": "StartLogging", "change": true, "action": "enable",
      "rows": [{"entity_type": "cloudtrail_trail", "subject": {"template": "arn:{partition}:cloudtrail:{awsRegion}:{recipientAccountId}:trail/{requestParameters.name}", "arn_field": "requestParameters.name"},
-               "changes": [{"path": "logging", "value": true}]}]}
+               "changes": [{"path": "logging", "value": true}]}]},
+
+    {"event_source": "cloudformation.amazonaws.com", "event_name": "CreateStack", "change": true, "action": "create",
+     "why": "The stack id ARN is only in the response; a failed create has none and makes no row.",
+     "rows": [{"entity_type": "cloudformation_stack", "subject": {"template": "{responseElements.stackId}"}}]},
+    {"event_source": "cloudformation.amazonaws.com", "event_name": "UpdateStack", "change": true, "action": "update",
+     "why": "A new template or parameters may change any part of the stack; the record does not say which, so the change is the whole stack.",
+     "rows": [{"entity_type": "cloudformation_stack", "subject": {"template": "{responseElements.stackId}", "arn_field": "requestParameters.stackName"}}]},
+    {"event_source": "cloudformation.amazonaws.com", "event_name": "SetStackPolicy", "change": true, "action": "update",
+     "why": "The stack is named by stackName, which is the stack id ARN or its name. Called by name, the stack id is not in the record and the row names the stack without its id. A policy given by URL has no value in the record.",
+     "rows": [{"entity_type": "cloudformation_stack", "subject": {"template": "arn:{partition}:cloudformation:{awsRegion}:{recipientAccountId}:stack/{requestParameters.stackName}", "arn_field": "requestParameters.stackName"},
+               "changes": [{"path": "stackPolicy", "after": "requestParameters.stackPolicyBody"}]}]},
+    {"event_source": "cloudformation.amazonaws.com", "event_name": "DeleteStack", "change": true, "action": "delete",
+     "why": "Called by name, the stack id is not in the record and the row names the stack without its id.",
+     "rows": [{"entity_type": "cloudformation_stack", "subject": {"template": "arn:{partition}:cloudformation:{awsRegion}:{recipientAccountId}:stack/{requestParameters.stackName}", "arn_field": "requestParameters.stackName"}}]}
   ]
 }
