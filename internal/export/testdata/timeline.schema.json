@@ -73,7 +73,7 @@
           },
           "before_known": {
             "type": "boolean",
-            "description": "Whether the value before the change is known: true when an earlier row of the same entity, incarnation and source set this path with a known value, or that source created the entity, with continuous coverage in between; false otherwise, and false when the before value is ambiguous (before_candidates). Absent on create rows (nothing existed before)."
+            "description": "Whether the value before the change is known: true when an earlier row of the same entity, incarnation and source set this path with a known value, or that source created the entity, with continuous coverage in between; false otherwise: unknown, ambiguous (before_candidates) or unknown because of a coverage gap (before_reason). Absent on create rows (nothing existed before)."
           },
           "before_from": {
             "type": "string",
@@ -84,7 +84,14 @@
             "items": {
               "type": "string"
             },
-            "description": "When the before value is ambiguous (before_known is false): every value it may be, sorted. Two or more rows of the same entity, incarnation and source that write this path at the same occurred_at cannot be ordered from the log (CloudTrail records eventTime to the second and its eventIDs are random), so each of them may have run first or after another. A tied row's candidates are the value before that instant and the values the other tied rows wrote; the next row that writes the path after the tie has the tied rows as candidates. Each candidate is the source_event_id of the row that wrote the value, or unknown when that value is not known (nothing earlier in the log set the path, or the row that did set it did not carry its value). Failed calls make no row, so they are never candidates. Compared as a set."
+            "description": "When the before value is ambiguous (before_known is false): every value it may be, sorted. Two or more rows of the same entity, incarnation and source that write this path at the same occurred_at cannot be ordered from the log (CloudTrail records eventTime to the second and its eventIDs are random), so each of them may have run first or after another. A row whose change is * (the record does not say which paths changed) at the same instant ties with every path written then. A tied row's candidates are the value before that instant and the source_event_ids of the other tied rows, whether or not they carried their value; the next row that writes the path after the tie has the tied rows as candidates. The value before the instant is the source_event_id of the row that wrote it, or unknown when nothing earlier in the log set the path or the row that did carried no value. Same-instant adds, or removes, of distinct members of one collection commute: they are not a tie, and their befores stay known in the row order. Failed calls make no row, so they are never candidates. Compared as a set."
+          },
+          "before_reason": {
+            "type": "string",
+            "enum": [
+              "coverage_gap"
+            ],
+            "description": "Why the before value is unknown, when the log says why. coverage_gap: the source's log of the entity has a gap (the trail was stopped) between the row that set the value and this row, or touching this row's instant, so a change may have been missed. A gap takes precedence over an ambiguous before: before_known is false and before_candidates is absent."
           }
         },
         "required": [

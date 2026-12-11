@@ -44,6 +44,9 @@ type Changed struct {
 	// BeforeCandidates is the ambiguous before (before_known false): the
 	// sorted set of values it may be, as row ids or "unknown".
 	BeforeCandidates []string `json:"before_candidates,omitempty"`
+	// BeforeReason says why an unknown before is unknown, when the format
+	// has a value for it: "coverage_gap" only.
+	BeforeReason string `json:"before_reason,omitempty"`
 }
 
 // Actor is who made the change. EntityKey is set only for a high-confidence
@@ -112,7 +115,10 @@ func changed(rv *view.RowView) []Changed {
 			k := c.Before.Known
 			ec.BeforeKnown = &k
 			ec.BeforeFrom = c.Before.From
-			if c.Before.Reason == view.BeforeOrderAmbiguous {
+			switch c.Before.Reason {
+			case view.BeforeCoverageGap:
+				ec.BeforeReason = view.BeforeCoverageGap
+			case view.BeforeOrderAmbiguous:
 				// view.CandidateUnknown is the format's "unknown" too.
 				ec.BeforeCandidates = c.Before.OneOf
 			}

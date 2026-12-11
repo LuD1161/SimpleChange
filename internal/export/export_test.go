@@ -183,3 +183,30 @@ func TestAmbiguousBefore(t *testing.T) {
 	}
 	validate(t, buf.Bytes())
 }
+
+// A before across a coverage gap is written with before_reason
+// "coverage_gap" and no candidates, also when the rows tie: the gap wins.
+func TestCoverageGapBefore(t *testing.T) {
+	cov := view.NewCoverage([]timeline.Interval{{
+		Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: "111111111111", Region: "us-east-1", EventClass: "management"},
+		From:   t0.Add(-time.Hour), To: t0.Add(time.Hour), Status: timeline.CoverageBackfilled,
+	}})
+	stop, start := mk("stop", 1, "disable"), mk("start", 1, "enable")
+	stop.EntityType, start.EntityType = "cloudtrail_trail", "cloudtrail_trail"
+	if n := cov.AddTrailStops([]timeline.Row{start, stop}); n != 1 {
+		t.Fatalf("%d stop windows", n)
+	}
+	pol := func() timeline.Changed { return timeline.Changed{Path: "bucketPolicy", AfterKnown: true} }
+	e := view.Build("o", "arn:aws:s3:::b", []timeline.Row{
+		mk("c", 0, "create"), mk("w1", 1, "update", pol()), mk("w2", 1, "update", pol()), mk("z", 2, "update", pol()),
+	}, cov, rules.MustDefault(), nil)
+	var buf bytes.Buffer
+	_ = Write(&buf, Rows([]*view.Entity{e}, nil))
+	if n := strings.Count(buf.String(), `"before_known":false,"before_reason":"coverage_gap"}`); n != 2 {
+		t.Errorf("%d coverage_gap befores, want 2 (w1, w2):\n%s", n, buf.String())
+	}
+	if strings.Contains(buf.String(), `"before_candidates":["c"`) || !strings.Contains(buf.String(), `"before_candidates":["w1","w2"]`) {
+		t.Errorf("candidates:\n%s", buf.String())
+	}
+	validate(t, buf.Bytes())
+}

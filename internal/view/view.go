@@ -6,10 +6,12 @@
 package view
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/rules"
@@ -36,7 +38,7 @@ const (
 	BeforeKnown           = "known"
 	BeforeNotInLog        = "not_in_log"      // no earlier row in this lifetime carried the value
 	BeforeLifetimeStart   = "lifetime_start"  // the lifetime began before our first row of it
-	BeforeCoverageGap     = "coverage_gap"    // a stream was not covered between the two rows
+	BeforeCoverageGap     = "coverage_gap"    // a stream was not covered, or a trail was stopped, between the two rows
 	BeforeOrderAmbiguous  = "order_ambiguous" // one of the values in OneOf; same-second writes cannot be ordered
 	BeforeDisplayNotInLog = "changed, details not in the log"
 )
@@ -155,6 +157,89 @@ func (e *Entity) Current() *Incarnation {
 // Coverage answers whether a stream was read without a gap over a span.
 type Coverage struct {
 	byStream map[timeline.Stream][]timeline.Interval // backfilled only, sorted by From
+	// stops are the windows a trail of an account was stopped, by source and
+	// account (AddTrailStops).
+	stops map[[2]string][]stopWindow
+}
+
+// stopWindow is a trail's StopLogging to its next StartLogging.
+type stopWindow struct{ from, to time.Time }
+
+// Trail rows whose actions open and close a stop window (StopLogging and
+// StartLogging in the CloudTrail rule set).
+const (
+	trailEntityType = "cloudtrail_trail"
+	trailStop       = "disable"
+	trailStart      = "enable"
+)
+
+// isTrailSubject reports whether a subject names a CloudTrail trail, to find
+// the trails' rows without reading every entity.
+func isTrailSubject(s string) bool {
+	return strings.HasPrefix(s, "arn:") && strings.Contains(s, ":cloudtrail:") && strings.Contains(s, ":trail/")
+}
+
+// AddTrailStops records, from one trail's rows, each window from a
+// successful StopLogging to the trail's next successful StartLogging. While a
+// trail of an account is stopped, a change of any entity in that account may
+// be missing from the log, so a before across the window is a coverage gap.
+// The account's other trails may have kept logging, but the log does not say
+// which trail feeds this store, so every trail counts. A stop the log never
+// sees ended is not a window: such a trail is usually one that is no longer
+// used, and the rows that keep arriving from the account show that another
+// trail still logs. It returns the number of windows added.
+func (c *Coverage) AddTrailStops(rows []timeline.Row) int {
+	if c.stops == nil {
+		c.stops = map[[2]string][]stopWindow{}
+	}
+	rows = slices.Clone(rows)
+	// In one second the log cannot order a stop and a start; a stop first
+	// is the reading that does not hide a gap.
+	slices.SortStableFunc(rows, func(a, b timeline.Row) int {
+		if c := a.OccurredAt.Compare(b.OccurredAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(stopRank(a.Action), stopRank(b.Action))
+	})
+	n := 0
+	var open *timeline.Row
+	for i := range rows {
+		r := &rows[i]
+		if r.EntityType != trailEntityType || !r.Succeeded() {
+			continue
+		}
+		switch {
+		case r.Action == trailStop && open == nil:
+			open = r
+		case r.Action == trailStart && open != nil:
+			k := [2]string{open.Source, open.SourceTenant}
+			c.stops[k] = append(c.stops[k], stopWindow{open.OccurredAt, r.OccurredAt})
+			open = nil
+			n++
+		}
+	}
+	return n
+}
+
+// stopRank orders a stop before a start of the same second.
+func stopRank(action string) int {
+	if action == trailStop {
+		return 0
+	}
+	return 1
+}
+
+// stopped reports whether a stop window of the stream's account ended in
+// (from, to] or overlaps it: a change in the window may be missing. A window
+// that ended at from does not count, since its effect is already in the
+// value that row left.
+func (c *Coverage) stopped(s timeline.Stream, from, to time.Time) bool {
+	for _, w := range c.stops[[2]string{s.Source, s.Tenant}] {
+		if w.to.After(from) && !w.from.After(to) {
+			return true
+		}
+	}
+	return false
 }
 
 // NewCoverage indexes coverage intervals.
@@ -217,7 +302,7 @@ type pathState struct {
 type builder struct {
 	e       *Entity
 	tel     *telemetry.Read
-	covered func(from, to time.Time) bool
+	covered func(from, to time.Time) bool // every stream read, and no trail stopped, over the span
 	states  map[string]pathState
 	initial pathState
 	open    bool
@@ -254,7 +339,7 @@ func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Se
 	}
 	b := &builder{e: e, tel: tel, covered: func(from, to time.Time) bool {
 		for _, s := range streams {
-			if !cov.Covered(s, from, to) {
+			if !cov.Covered(s, from, to) || cov.stopped(s, from, to) {
 				return false
 			}
 		}
@@ -521,6 +606,13 @@ func (b *builder) before(st pathState, t time.Time) *Before {
 		return &Before{Reason: BeforeOrderAmbiguous, OneOf: st.oneOf}
 	}
 	bf := &Before{Known: st.known, Reason: st.reason}
+	if !st.known && !st.at.IsZero() && !b.covered(st.at, t) {
+		// A row set the path without its value, and a later change may be
+		// missing too: the gap is the more useful reason. A lifetime that
+		// began before the log keeps lifetime_start: a gap before its first
+		// row changes nothing about what is unknown.
+		bf.Reason = BeforeCoverageGap
+	}
 	if st.known {
 		if b.covered(st.at, t) {
 			bf.From, bf.FromAt = st.from, st.at
@@ -670,17 +762,44 @@ type Reader struct {
 	Tel   *telemetry.Read
 }
 
-// Entity builds one subject's timeline.
-func (rd *Reader) Entity(ctx context.Context, org, subject string) (*Entity, error) {
+// coverage reads the coverage intervals and the trails' stop windows, and
+// returns the subjects it listed.
+func (rd *Reader) coverage(ctx context.Context, org string) (*Coverage, []string, error) {
 	ivs, err := rd.Store.Coverage(ctx, org)
 	if err != nil {
-		return nil, fmt.Errorf("view: coverage: %w", err)
+		return nil, nil, fmt.Errorf("view: coverage: %w", err)
+	}
+	cov := NewCoverage(ivs)
+	subjects, err := rd.Store.Subjects(ctx, org)
+	if err != nil {
+		return nil, nil, fmt.Errorf("view: subjects: %w", err)
+	}
+	for _, s := range subjects {
+		if !isTrailSubject(s) {
+			continue
+		}
+		rows, err := rd.Store.EntityRows(ctx, org, s)
+		if err != nil {
+			return nil, nil, fmt.Errorf("view: rows of %s: %w", s, err)
+		}
+		if n := cov.AddTrailStops(rows); n > 0 && rd.Tel != nil {
+			rd.Tel.TrailStops.Add(uint64(n))
+		}
+	}
+	return cov, subjects, nil
+}
+
+// Entity builds one subject's timeline.
+func (rd *Reader) Entity(ctx context.Context, org, subject string) (*Entity, error) {
+	cov, _, err := rd.coverage(ctx, org)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := rd.Store.EntityRows(ctx, org, subject)
 	if err != nil {
 		return nil, fmt.Errorf("view: rows of %s: %w", subject, err)
 	}
-	return Build(org, subject, rows, NewCoverage(ivs), rd.Rules, rd.Tel), nil
+	return Build(org, subject, rows, cov, rd.Rules, rd.Tel), nil
 }
 
 // IncarnationOf resolves a link (subject, occurred_at of a row, and the
@@ -696,14 +815,9 @@ func (rd *Reader) IncarnationOf(ctx context.Context, org, subject string, occurr
 
 // All builds every subject's timeline, sorted by subject.
 func (rd *Reader) All(ctx context.Context, org string) ([]*Entity, error) {
-	ivs, err := rd.Store.Coverage(ctx, org)
+	cov, subjects, err := rd.coverage(ctx, org)
 	if err != nil {
-		return nil, fmt.Errorf("view: coverage: %w", err)
-	}
-	cov := NewCoverage(ivs)
-	subjects, err := rd.Store.Subjects(ctx, org)
-	if err != nil {
-		return nil, fmt.Errorf("view: subjects: %w", err)
+		return nil, err
 	}
 	out := make([]*Entity, 0, len(subjects))
 	for _, s := range subjects {

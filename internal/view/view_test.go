@@ -717,3 +717,108 @@ func TestStarBefore(t *testing.T) {
 		t.Errorf("s2: %+v", b)
 	}
 }
+
+// trailRow is a StopLogging ("disable") or StartLogging ("enable") row of a
+// trail in account acct.
+func trailRow(id string, min int, action, acct string) timeline.Row {
+	r := mk(id, min, action, path("logging", true))
+	r.Subject = "arn:aws:cloudtrail:us-east-1:" + acct + ":trail/org-trail"
+	r.EntityKey, r.EntityType, r.SourceTenant = "aws:"+r.Subject, "cloudtrail_trail", acct
+	return r
+}
+
+// While a trail of the account was stopped, a change may have been missed:
+// a before across, or touching, that window is a coverage gap, and the gap
+// beats a tie. The window is derived at read time from the trail's own
+// StopLogging and StartLogging rows, so it does not depend on arrival order.
+func TestTrailStopIsAGap(t *testing.T) {
+	m := store.NewMemory()
+	put := func(rows ...timeline.Row) {
+		for _, r := range rows {
+			if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	put(
+		mk("c0", 0, "create"),
+		mk("w1", 5, "update", path("p", true)), mk("w2", 5, "update", path("p", true)),
+		mk("y", 6, "update", path("q", true)),
+		mk("z", 20, "update", path("q", true)),
+		trailRow("stop", 4, "disable", tenant), trailRow("start", 5, "enable", tenant),
+		// Another account's stopped trail, and a stop never followed by a start.
+		trailRow("stop-other", 10, "disable", "222222222222"), trailRow("start-other", 30, "enable", "222222222222"),
+		trailRow("stop-open", 15, "disable", tenant),
+	)
+	_ = m.AddCoverage(ctx, "o", timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"},
+		From: at(-10), To: at(100), Status: timeline.CoverageBackfilled})
+	tel := &telemetry.Read{}
+	rd := &Reader{Store: m, Rules: rs, Tel: tel}
+	e, err := rd.Entity(ctx, "o", subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"w1", "w2"} {
+		if b := before(t, e, id, "p"); b.Known || b.Reason != BeforeCoverageGap || len(b.OneOf) != 0 {
+			t.Errorf("%s: %+v, want coverage_gap without candidates", id, b)
+		}
+	}
+	if b := before(t, e, "y", "q"); b.Known || b.Reason != BeforeCoverageGap {
+		t.Errorf("y: %+v, want coverage_gap (the stop lies between create and y)", b)
+	}
+	if b := before(t, e, "z", "q"); !b.Known || b.From != "y" {
+		t.Errorf("z: %+v, want known from y (other account, and an unmatched stop, are not gaps)", b)
+	}
+	all, err := rd.All(ctx, "o")
+	if err != nil || len(all) != 3 {
+		t.Fatalf("All: %d %v", len(all), err)
+	}
+	for _, e := range all {
+		if e.Subject == subject {
+			if b := before(t, e, "w1", "p"); b.Reason != BeforeCoverageGap {
+				t.Errorf("All: w1 %+v", b)
+			}
+		}
+	}
+}
+
+// A stop and a start in one second read as stop first, so they still make a
+// window; a failed stop makes none. A path a row set without its value is a
+// coverage gap across the window too.
+func TestTrailStopEdges(t *testing.T) {
+	cov := covered([2]int{-1000, 100000})
+	failed := trailRow("stop-failed", 1, "disable", tenant)
+	failed.Outcome, failed.ErrorCode = timeline.OutcomeFailure, "AccessDenied"
+	if n := cov.AddTrailStops([]timeline.Row{trailRow("start", 3, "enable", tenant), trailRow("stop", 3, "disable", tenant), failed, trailRow("start0", 2, "enable", tenant)}); n != 1 {
+		t.Fatalf("%d windows, want 1", n)
+	}
+	e := Build("o", subject, []timeline.Row{
+		mk("c0", 0, "create"),
+		mk("u1", 1, "update", path("p", false)),
+		mk("u2", 4, "update", path("p", true)),
+		mk("u3", 5, "update", path("p", true)),
+	}, cov, rs, nil)
+	if b := before(t, e, "u2", "p"); b.Known || b.Reason != BeforeCoverageGap {
+		t.Errorf("u2: %+v, want coverage_gap", b)
+	}
+	if b := before(t, e, "u3", "p"); !b.Known || b.From != "u2" {
+		t.Errorf("u3: %+v, want known from u2", b)
+	}
+}
+
+func TestReaderTrailRowsError(t *testing.T) {
+	rd := &Reader{Store: trailErrStore{}, Rules: rs}
+	if _, err := rd.Entity(ctx, "o", subject); err == nil {
+		t.Error("a trail's rows failing to load was not an error")
+	}
+}
+
+type trailErrStore struct{ badStore }
+
+func (trailErrStore) Subjects(context.Context, string) ([]string, error) {
+	return []string{"arn:aws:cloudtrail:us-east-1:111111111111:trail/org-trail"}, nil
+}
+
+func (trailErrStore) EntityRows(context.Context, string, string) ([]timeline.Row, error) {
+	return nil, errors.New("down")
+}

@@ -36,6 +36,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `read.before_known` | Of those, known. |
 | `read.before_unknown_log` | Unknown because the log never carried an earlier value. |
 | `read.before_unknown_gap` | Unknown because coverage has a gap between the two rows. |
+| `read.trail_stops` | Windows a trail was stopped and started again (StopLogging to StartLogging), counted each time coverage is read. A before across one is a coverage gap. |
 | `read.before_ambiguous` | Unknown because writes of the path in one second cannot be ordered; the value is one of the rows listed. |
 | `read.order_ambiguous` | Rows flagged order_ambiguous: same-second rows of one entity from different actors, with a create or delete, or writing one path. |
 | `read.actor_high` | Success rows whose actor resolves to a person at high confidence. |
