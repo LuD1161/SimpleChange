@@ -32,13 +32,23 @@ const (
 	// before_candidates on same-second ties. No SimpleEvents release writes
 	// it yet; unreleased builds do.
 	formatIdentityContext = "identity-context"
+	// formatUnknownPrefix starts the format of a truth file whose
+	// truth_format value the harness does not know.
+	formatUnknownPrefix = "unknown truth_format "
 )
+
+// declaredFormats maps the truth_format a SimpleEvents build writes on each
+// truth row (from timeline-truth/2 on) to the format the harness checks. A
+// file without the field is told apart by its rows, as before.
+var declaredFormats = map[string]string{
+	"timeline-truth/2": formatIdentityContext,
+}
 
 // knownRowFields and friends are every field of a truth row the harness
 // knows. A field outside them means SimpleEvents changed the format, and the
 // harness says so instead of failing on counts it can no longer interpret.
 var (
-	knownRowFields     = []string{"source", "source_event_id", "subject", "entity_key", "occurred_at", "action", "source_action", "incarnation", "changed", "actor", "flags", "scenario", "incident"}
+	knownRowFields     = []string{"source", "source_event_id", "subject", "entity_key", "occurred_at", "action", "source_action", "incarnation", "changed", "actor", "flags", "scenario", "incident", "truth_format"}
 	knownChangedFields = []string{"path", "known", "op", "before_known", "before_from", "before_candidates", "before_reason"}
 	knownActorFields   = []string{"raw_identity", "entity_key", "must_not_link"}
 )
@@ -65,6 +75,7 @@ type timelineRow struct {
 	Changed       []truthChange `json:"changed"`
 	Actor         *truthActor   `json:"actor"`
 	Flags         []string      `json:"flags"`
+	TruthFormat   string        `json:"truth_format"`
 }
 
 func (r timelineRow) key() string { return r.SourceEventID + "\x00" + r.Subject }
@@ -153,6 +164,15 @@ func knownIncarnationID(s string) bool {
 // of the same path in its second. (Tied adds and removes commute, so a known
 // before on them is right in every format.)
 func detectFormat(truth []timelineRow) string {
+	for _, r := range truth {
+		if r.TruthFormat == "" {
+			continue
+		}
+		if f, ok := declaredFormats[r.TruthFormat]; ok {
+			return f
+		}
+		return formatUnknownPrefix + r.TruthFormat
+	}
 	for _, r := range truth {
 		if r.Incarnation == "pre-window" {
 			return formatRelease020

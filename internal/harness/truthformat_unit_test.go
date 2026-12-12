@@ -50,6 +50,16 @@ func TestDetectFormat(t *testing.T) {
 	if got := detectFormat(adds); got != formatIdentityContext {
 		t.Errorf("commuting adds detected as %s", got)
 	}
+	// A declared format wins over the row heuristics, and an unknown one is
+	// reported rather than guessed.
+	declared, _ := mustRows(t, strings.Replace(tPre, `{`, `{"truth_format":"timeline-truth/2",`, 1))
+	if got := detectFormat(declared); got != formatIdentityContext {
+		t.Errorf("timeline-truth/2 detected as %s", got)
+	}
+	future, _ := mustRows(t, strings.Replace(pPre, `{`, `{"truth_format":"timeline-truth/9",`, 1))
+	if got := detectFormat(future); got != formatUnknownPrefix+"timeline-truth/9" {
+		t.Errorf("unknown truth_format detected as %s", got)
+	}
 }
 
 func TestLegacyExplain(t *testing.T) {

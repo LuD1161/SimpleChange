@@ -203,6 +203,10 @@ func TestTimelineTruth(t *testing.T) {
 			"Read the SimpleEvents docs/timeline-truth.md of this build, then teach truthformat_test.go the new format", f)
 	}
 	format := detectFormat(truthRows)
+	if strings.HasPrefix(format, formatUnknownPrefix) {
+		t.Fatalf("SimpleEvents truth format changed: %s, which this harness does not know. "+
+			"Read the SimpleEvents docs/timeline-truth.md of this build, then add it to declaredFormats in truthformat_test.go", format)
+	}
 	res, stderr := score(t, bin, scoped, preds, append(slices.Clone(structuralOver), actorOver...), structuralUnder)
 	passed, failures := res.Gates.Passed, res.Gates.Failures
 	var expl *explained
