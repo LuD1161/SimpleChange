@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
@@ -35,8 +36,8 @@ type renderOpts struct {
 	// event ids, raw record reference, flags and untruncated values.
 	verbose bool
 	// secret reports whether a path names a secret field. Rows never hold
-	// secrets (the rule set refuses to record one); this is a second guard,
-	// so a value under such a path is never printed.
+	// secrets (the rule set stores a hint in place of one); this is a second
+	// guard, so a value under such a path is printed only as a hint.
 	secret func(path string) bool
 }
 
@@ -213,7 +214,7 @@ func (r *renderer) change(row *timeline.Row, c *view.ChangedView, ind string, sh
 		fmt.Fprintf(b, "%schanged, details not in the log\n", ind)
 		return
 	}
-	secret := r.o.secret(c.Path)
+	secret := c.Secret || r.o.secret(c.Path)
 	after := r.value(c.After, c.AfterKnown, secret)
 	if c.AfterKnown && !secret {
 		shown[plain(c.After)] = true
@@ -291,6 +292,7 @@ func (r *renderer) valueAt(id, path string, secret bool) (string, json.RawMessag
 		if c.Path != path {
 			continue
 		}
+		secret := secret || c.Secret
 		v := r.value(c.After, c.AfterKnown, secret)
 		switch c.Op {
 		case timeline.OpAdd:
@@ -313,10 +315,13 @@ func (r *renderer) valueAt(id, path string, secret bool) (string, json.RawMessag
 // default view.
 func (r *renderer) value(raw json.RawMessage, known, secret bool) string {
 	switch {
-	case secret:
-		return "value withheld (secret field)"
 	case !known || len(raw) == 0:
 		return "value not in the log"
+	case secret:
+		if h, ok := hintOf(raw, known, true); ok {
+			return hintText(h, r.o.verbose)
+		}
+		return "value withheld (secret field)"
 	}
 	if string(raw) == "null" {
 		return "(none)"
@@ -333,6 +338,30 @@ func (r *renderer) value(raw json.RawMessage, known, secret bool) string {
 		cut--
 	}
 	return s[:cut] + "…(" + strconv.Itoa(len(s)) + " bytes)"
+}
+
+// hintOf decodes the hint a row stores for a secret value.
+func hintOf(raw json.RawMessage, known, isSecret bool) (secret.Hint, bool) {
+	var h secret.Hint
+	if !isSecret || !known || json.Unmarshal(raw, &h) != nil || !h.Secret || !strings.HasPrefix(h.FP, secret.FPPrefix) {
+		return h, false
+	}
+	return h, true
+}
+
+// hintText prints a hint: <secret: 24 chars, ghp_…a1b2, fp:3f9c…>. The
+// default view shortens the fingerprint; --verbose prints all of it, for
+// `timeline find --fp`. A short fingerprint is a valid search prefix too.
+func hintText(h secret.Hint, full bool) string {
+	parts := []string{fmt.Sprintf("%d %s", h.Len, plural(h.Len, "char"))}
+	if h.Hint != "" {
+		parts = append(parts, safe(h.Hint))
+	}
+	fp := safe(h.FP)
+	if n := len(secret.FPPrefix) + 4; !full && len(fp) > n {
+		fp = fp[:n] + "…"
+	}
+	return "<secret: " + strings.Join(append(parts, fp), ", ") + ">"
 }
 
 // plain is a value as one line of text: a JSON string unquoted (or, when it

@@ -22,6 +22,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/ingest"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -85,6 +86,11 @@ type exportOpts struct {
 	out string
 }
 
+type findOpts struct {
+	common
+	fp string
+}
+
 // Commands lists the subcommands.
 func Commands() []*Command {
 	return []*Command{
@@ -133,6 +139,18 @@ func Commands() []*Command {
 			},
 			run: runExport,
 		},
+		{
+			Name:    "timeline find",
+			Summary: "List every change where a secret with this fingerprint was set. Rows never hold a secret, only its hint: its length, a few edge characters when the value is long, and fp:, a keyed fingerprint that is the same for the same value within one install.",
+			Example: "simple-change timeline find --fp fp:3f9c",
+			flags: func(fs *flag.FlagSet) any {
+				o := &findOpts{}
+				o.register(fs)
+				fs.StringVar(&o.fp, "fp", "", "fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)")
+				return o
+			},
+			run: runFind,
+		},
 	}
 }
 
@@ -179,8 +197,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return run(ctx, args, stdout, stderr, time.Now)
 }
 
+// loadRules returns the rule set; tests swap it for one with secret fields.
+var loadRules = rules.Default
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func() time.Time) int {
-	rs, err := rules.Default()
+	rs, err := loadRules()
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "simple-change:", err)
 		return 1
@@ -259,6 +280,8 @@ func commonOf(o any) *common {
 	case *showOpts:
 		return &v.common
 	case *exportOpts:
+		return &v.common
+	case *findOpts:
 		return &v.common
 	}
 	panic("cli: unknown options type")
@@ -375,7 +398,12 @@ func runIngest(e *env, o any) (err error) {
 	if err != nil {
 		return err
 	}
-	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel}
+	// The fingerprint key lives beside the state, never in it.
+	key, err := secret.LoadKey(filepath.Dir(opts.state), os.Getenv)
+	if err != nil {
+		return err
+	}
+	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
 	r := ingest.New(ingest.Options{Normalizer: n, Store: st, Now: e.now, Log: e.log,
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
 	err = ingestAll(e, r, opts.in)
@@ -488,5 +516,47 @@ func runExport(e *env, o any) (err error) {
 		return err
 	}
 	_, _ = fmt.Fprintf(e.stderr, "simple-change: exported %d rows on %d entities\n", len(rows), len(ents))
+	return nil
+}
+
+func runFind(e *env, o any) (err error) {
+	opts := o.(*findOpts)
+	want := strings.ToLower(opts.fp)
+	if !strings.HasPrefix(want, secret.FPPrefix) || len(want) < len(secret.FPPrefix)+4 || strings.Trim(want[len(secret.FPPrefix):], "0123456789abcdef") != "" {
+		return usageError{fmt.Sprintf("--fp must be fp: and at least 4 hex characters, not %q", opts.fp)}
+	}
+	tel := newReadTel(&opts.common)
+	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
+	st, err := loadState(opts.state)
+	if err != nil {
+		return err
+	}
+	subjects, err := st.Subjects(e.ctx, opts.org)
+	if err != nil {
+		return err
+	}
+	found := 0
+	for _, s := range subjects {
+		rows, err := st.EntityRows(e.ctx, opts.org, s)
+		if err != nil {
+			return err
+		}
+		if tel != nil {
+			tel.Entities.Add(1)
+			tel.Rows.Add(uint64(len(rows)))
+		}
+		for i := range rows {
+			r := &rows[i]
+			for _, c := range r.Changed {
+				h, ok := hintOf(c.After, c.AfterKnown, c.Secret)
+				if !ok || !strings.HasPrefix(h.FP, want) {
+					continue
+				}
+				found++
+				_, _ = fmt.Fprintf(e.stdout, "%s  %s  %s  %s: %s\n", view.FormatTime(r.OccurredAt), safe(r.Subject), r.SourceAction, safe(c.Path), hintText(h, true))
+			}
+		}
+	}
+	_, _ = fmt.Fprintf(e.stderr, "simple-change: %d changes with fingerprint %s\n", found, want)
 	return nil
 }

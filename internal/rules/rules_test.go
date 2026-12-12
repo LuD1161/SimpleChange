@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/secret"
 )
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v6+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v7+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -82,8 +83,7 @@ func TestLoadRejects(t *testing.T) {
 		"when no equals":  base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a"}}]`)),
 		"when both":       base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a","equals":1,"exists":true}}]`)),
 		"no secrets list": `{"source":"a","version":1,"entity_types":{"b":{"streams":["management"]}},"events":[]}`,
-		"secret after":    base(row(`,"changes":[{"path":"p","after":"requestParameters.Password"}]`)),
-		"secret path":     base(row(`,"changes":[{"path":"login/password"}]`)),
+		"secret hint":     strings.Replace(base(""), `"version":1,`, `"version":1,"secret_hint":{"edges_min_len":8,"chars":4},`, 1),
 		"secret when":     base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.password","exists":true}}]`)),
 		"secret row when": base(row(`,"when":{"field":"requestParameters.password","exists":true}`)),
 		"row when bad":    base(row(`,"when":{"field":"requestParameters.a"}`)),
@@ -149,7 +149,7 @@ func TestTemplateRender(t *testing.T) {
 func TestBuild(t *testing.T) {
 	s := MustDefault()
 	r := rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"AddUserToGroup","recipientAccountId":"111111111111","requestParameters":{"userName":"u","groupName":"g"}}`)
-	built, errs := s.Lookup("iam.amazonaws.com", "AddUserToGroup").Build(r)
+	built, errs := s.Lookup("iam.amazonaws.com", "AddUserToGroup").Build(r, nil)
 	if len(errs) != 0 || len(built) != 2 {
 		t.Fatalf("membership: %d rows, errors %v", len(built), errs)
 	}
@@ -158,35 +158,35 @@ func TestBuild(t *testing.T) {
 	}
 	// The ARN field wins when it already holds an ARN.
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"cloudtrail.amazonaws.com","eventName":"StopLogging","awsRegion":"us-east-1","recipientAccountId":"111111111111","requestParameters":{"name":"arn:aws:cloudtrail:us-east-1:222222222222:trail/t"}}`)
-	built, _ = s.Lookup("cloudtrail.amazonaws.com", "StopLogging").Build(r)
+	built, _ = s.Lookup("cloudtrail.amazonaws.com", "StopLogging").Build(r, nil)
 	if built[0].Subject != "arn:aws:cloudtrail:us-east-1:222222222222:trail/t" || string(built[0].Changes[0].After) != "false" {
 		t.Errorf("StopLogging: %+v", built[0])
 	}
 	// Fallback: CreateAccessKey without userName is for the caller.
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","recipientAccountId":"222222222222","userIdentity":{"type":"Root","arn":"arn:aws:iam::222222222222:root"},"responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE"}}}`)
-	built, _ = s.Lookup("iam.amazonaws.com", "CreateAccessKey").Build(r)
+	built, _ = s.Lookup("iam.amazonaws.com", "CreateAccessKey").Build(r, nil)
 	if built[0].Subject != "arn:aws:iam::222222222222:root" {
 		t.Errorf("CreateAccessKey fallback subject %q", built[0].Subject)
 	}
 	// Missing subject field: an error, no row.
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","requestParameters":{}}`)
-	if built, errs := s.Lookup("s3.amazonaws.com", "PutBucketPolicy").Build(r); len(built) != 0 || len(errs) != 1 {
+	if built, errs := s.Lookup("s3.amazonaws.com", "PutBucketPolicy").Build(r, nil); len(built) != 0 || len(errs) != 1 {
 		t.Errorf("missing bucket: %v %v", built, errs)
 	}
 	// A missing after field means the value is not in the log; cleared is a known null.
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketAcl","requestParameters":{"bucketName":"b"}}`)
-	built, _ = s.Lookup("s3.amazonaws.com", "PutBucketAcl").Build(r)
+	built, _ = s.Lookup("s3.amazonaws.com", "PutBucketAcl").Build(r, nil)
 	if built[0].Changes[0].AfterKnown {
 		t.Error("ACL from headers marked known")
 	}
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"DeleteBucketPolicy","requestParameters":{"bucketName":"b"}}`)
-	built, _ = s.Lookup("s3.amazonaws.com", "DeleteBucketPolicy").Build(r)
+	built, _ = s.Lookup("s3.amazonaws.com", "DeleteBucketPolicy").Build(r, nil)
 	if c := built[0].Changes[0]; !c.AfterKnown || string(c.After) != "null" {
 		t.Errorf("cleared: %+v", c)
 	}
 	// A path template that cannot be filled drops the row with an error.
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"PutRolePolicy","recipientAccountId":"111111111111","requestParameters":{"roleName":"r"}}`)
-	if built, errs := s.Lookup("iam.amazonaws.com", "PutRolePolicy").Build(r); len(built) != 0 || len(errs) != 1 {
+	if built, errs := s.Lookup("iam.amazonaws.com", "PutRolePolicy").Build(r, nil); len(built) != 0 || len(errs) != 1 {
 		t.Errorf("unfillable path: %v %v", built, errs)
 	}
 	// A fan-out after yields the list.
@@ -195,7 +195,7 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := &Row{Changes: []*Change{ch}}
-	got, err := row.changes(rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"n","requestParameters":{"l":["a","b"]}}`))
+	got, err := row.changes(rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"n","requestParameters":{"l":["a","b"]}}`), &secret.Policy{}, nil)
 	var list []string
 	if err != nil || json.Unmarshal(got[0].After, &list) != nil || len(list) != 2 {
 		t.Errorf("fan-out after: %s %v", got[0].After, err)
@@ -293,6 +293,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v4": "1126b06c3f6f",
 	"aws.cloudtrail/v5": "60e29f897f76",
 	"aws.cloudtrail/v6": "9256bcedd95b",
+	"aws.cloudtrail/v7": "4dd8ab8c1535",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -343,7 +344,7 @@ func TestShapes(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := rec(t, head+`"eventSource":"`+c.source+`","eventName":"`+c.name+`",`+c.body+`}`)
-		built, errs := s.Lookup(c.source, c.name).Build(r)
+		built, errs := s.Lookup(c.source, c.name).Build(r, nil)
 		var subj, rel []string
 		for _, b := range built {
 			subj = append(subj, b.Subject)
@@ -352,5 +353,69 @@ func TestShapes(t *testing.T) {
 		if len(errs) != 0 || strings.Join(subj, ",") != strings.Join(c.subjects, ",") || (c.related != nil && strings.Join(rel, ",") != strings.Join(c.related, ",")) {
 			t.Errorf("%s: subjects %v related %v errors %v; want %v %v", c.name, subj, rel, errs, c.subjects, c.related)
 		}
+	}
+}
+
+// A change on a secret field stores a hint, never the value: by its after
+// field's name, by its path's name, or by the rule's secret flag. Without a
+// hinter, or when the source wrote its own placeholder, the value is not in
+// the log. Records are synthetic.
+func TestSecretHint(t *testing.T) {
+	const raw = "EXAMPLE-SECRET-0123456789-abcdef"
+	s, err := Load([]byte(`{"source":"aws.cloudtrail","version":1,"secret_fields":["password"],
+		"secret_hint":{"edges_min_len":20,"last_only_min_len":12,"chars":4,"not_in_log_markers":["HIDDEN_DUE_TO_SECURITY_REASONS"]},
+		"entity_types":{"b":{"streams":["management"]}},
+		"events":[{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"arn:aws:s3:::{requestParameters.x}"},
+			"changes":[{"path":"p","after":"requestParameters.Password"},
+			           {"path":"login/password","after":"requestParameters.other"},
+			           {"path":"env","after":"requestParameters.env","secret":true},
+			           {"path":"plain","after":"requestParameters.other"}]}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"N","requestParameters":{"x":"b","Password":"`+raw+`","other":"short","env":{"variables":{"K":"`+raw+`"}}}}`)
+	h := secret.NewHinter([]byte("test-key-0123456789"))
+	built, errs := s.Lookup("s", "N").Build(r, h)
+	if len(errs) != 0 || len(built) != 1 {
+		t.Fatalf("%v %v", built, errs)
+	}
+	ch := built[0].Changes
+	var hp secret.Hint
+	if err := json.Unmarshal(ch[0].After, &hp); err != nil || !ch[0].Secret || !hp.Secret || hp.Len != len(raw) || hp.Hint != "EXAM…cdef" || hp.FP != h.Fingerprint(raw) {
+		t.Errorf("secret after: %s %+v", ch[0].After, ch[0])
+	}
+	var hs secret.Hint
+	if json.Unmarshal(ch[1].After, &hs) != nil || !ch[1].Secret || hs.Len != 5 || hs.Hint != "" {
+		t.Errorf("secret path: %s", ch[1].After)
+	}
+	var he secret.Hint
+	if json.Unmarshal(ch[2].After, &he) != nil || !ch[2].Secret || he.Len != len(`{"variables":{"K":"`+raw+`"}}`) {
+		t.Errorf("secret flag: %s", ch[2].After)
+	}
+	if ch[3].Secret || string(ch[3].After) != `"short"` {
+		t.Errorf("a plain path was hinted: %+v", ch[3])
+	}
+	for _, c := range ch {
+		if strings.Contains(string(c.After), raw) {
+			t.Errorf("a change holds the secret: %s", c.After)
+		}
+	}
+	// No hinter: the secret is not in the log, never the raw value.
+	built, _ = s.Lookup("s", "N").Build(r, nil)
+	if c := built[0].Changes[0]; c.AfterKnown || c.After != nil || !c.Secret {
+		t.Errorf("no hinter: %+v", c)
+	}
+	// The source's own placeholder is not the secret; null is not hinted.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"N","requestParameters":{"x":"b","Password":"HIDDEN_DUE_TO_SECURITY_REASONS","other":null}}`)
+	built, _ = s.Lookup("s", "N").Build(r, h)
+	if c := built[0].Changes[0]; c.AfterKnown {
+		t.Errorf("placeholder recorded: %+v", c)
+	}
+	if c := built[0].Changes[1]; strings.Contains(string(c.After), "fp:") {
+		t.Errorf("a null secret was hinted: %s", c.After)
+	}
+	// The built-in rule set carries the documented thresholds.
+	if p := MustDefault().SecretHint; p.EdgesMinLen != 20 || p.LastMinLen != 12 || p.Chars != 4 || !p.Withheld("HIDDEN_DUE_TO_SECURITY_REASONS") {
+		t.Errorf("default secret_hint %+v", p)
 	}
 }

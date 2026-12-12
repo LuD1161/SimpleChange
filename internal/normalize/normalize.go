@@ -12,6 +12,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
@@ -33,6 +34,8 @@ type Normalizer struct {
 	Org   string
 	Mode  timeline.Mode
 	Tel   *telemetry.Ingest // nil switches telemetry off
+	// Hinter fingerprints secret values; nil records them as not in the log.
+	Hinter *secret.Hinter
 }
 
 // Normalize returns the rows for one record. observedAt is when we ingested
@@ -65,7 +68,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 	if tel != nil {
 		tel.EventsClassified.Add(1)
 	}
-	built, errs := rule.Build(rec)
+	built, errs := rule.Build(rec, n.Hinter)
 	actor, evidence := ActorOf(rec)
 	outcome := timeline.OutcomeSuccess
 	if rec.ErrorCode != "" {
@@ -122,11 +125,18 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 				continue
 			}
 			tel.RowsSuccess.Add(1)
+			unknown := false
 			for _, c := range r.Changed {
-				if !c.AfterKnown {
-					tel.RowsAfterUnknown.Add(1)
-					break
+				unknown = unknown || !c.AfterKnown
+				switch {
+				case c.Secret && c.AfterKnown:
+					tel.SecretsHinted.Add(1)
+				case c.Secret:
+					tel.SecretsNotInLog.Add(1)
 				}
+			}
+			if unknown {
+				tel.RowsAfterUnknown.Add(1)
 			}
 		}
 	}

@@ -76,6 +76,8 @@ type Ingest struct {
 	RowsSuccess             atomic.Uint64 // rows with outcome success
 	RowsFailedOutcome       atomic.Uint64 // rows with outcome failure
 	RowsAfterUnknown        atomic.Uint64 // success rows with at least one after_known=false path
+	SecretsHinted           atomic.Uint64 // secret values on success rows stored as a hint (length, edges, fingerprint)
+	SecretsNotInLog         atomic.Uint64 // secret paths on success rows whose value the record withheld or lacks
 	// input boundaries joined into one coverage claim (ingest joinInputs)
 	CoverageInputsJoined atomic.Uint64
 	// events_seen intervals recorded as trail-stop evidence (Finish)
@@ -268,6 +270,8 @@ func Fields() [][2]string {
 		{"ingest.rows_success", "Rows with outcome success."},
 		{"ingest.rows_failed_outcome", "Rows with outcome failure (stored, never a change)."},
 		{"ingest.rows_after_unknown", "Success rows with at least one path whose new value is not in the log."},
+		{"ingest.secrets_hinted", "Secret values on success rows stored as a hint (length, edge characters, keyed fingerprint), never the value."},
+		{"ingest.secrets_not_in_log", "Secret paths on success rows whose value the record lacks or the source withheld (a placeholder such as HIDDEN_DUE_TO_SECURITY_REASONS)."},
 		{"actor_evidence.<kind>", "Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other."},
 		{"lag_seconds_histogram.<le>", "Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline."},
 		{"read.entities", "Entities built at read time."},
@@ -314,6 +318,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
 			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),
 			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),
+			"secrets_hinted": ing.SecretsHinted.Load(), "secrets_not_in_log": ing.SecretsNotInLog.Load(),
 		}
 		s.Evidence = map[string]uint64{}
 		for i, n := range EvidenceNames {

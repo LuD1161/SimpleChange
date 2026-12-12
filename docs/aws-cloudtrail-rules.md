@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 6. Rows carry `normalizer_version` = `aws.cloudtrail/v6+9256bcedd95b`.
+Source `aws.cloudtrail`, version 7. Rows carry `normalizer_version` = `aws.cloudtrail/v7+4dd8ab8c1535`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -10,7 +10,7 @@ Calls of lambda.amazonaws.com may carry an API version after the name (pattern `
 
 Older records have no `readOnly` flag. An unlisted call without it whose name starts with `Describe`, `Get`, `List`, `Head`, `Lookup`, `BatchGet` is counted as a read; any other is counted as unclassified.
 
-No change takes its value from a field named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKey`, `secretAccessKey`, `sessionToken`, `base32StringSeed`, `qRCodePNG`, `authenticationCode1`, `authenticationCode2`: a row records that a secret changed, never the secret. Loading the rule set fails otherwise.
+Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKey`, `secretAccessKey`, `sessionToken`, `base32StringSeed`, `qRCodePNG`, `authenticationCode1`, `authenticationCode2` are secrets. A change that takes its value from one, names one in its path, or is marked secret stores a hint in place of the value: its length, a keyed fingerprint, and edge characters only for long values (20 characters or more: first and last 4; 12 characters or more: last 4; shorter: length only; a value of `HIDDEN_DUE_TO_SECURITY_REASONS` is the source withholding it and is recorded as not in the log). No condition may test a secret field; loading the rule set fails otherwise. See [secret hints](secret-hints.md).
 
 ## Entity types
 

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -44,10 +45,14 @@ type Set struct {
 	// (older CloudTrail records): an unlisted call whose name starts with
 	// one of them is counted as a read, not as an unclassified write.
 	ReadOnlyPrefixes []string `json:"read_only_name_prefixes,omitempty"`
-	// SecretFields are record field names whose values are secrets. No
-	// change may take its new value, or a condition, from a field of these
-	// names: a row records that a secret changed, never the secret.
+	// SecretFields are record field names whose values are secrets. A
+	// change that takes its new value from such a field (or whose path
+	// names one) stores a hint in place of the value (SecretHint); no
+	// condition may test one. A row never holds the secret itself.
 	SecretFields []string `json:"secret_fields"`
+	// SecretHint says how much of a secret value a hint shows. Without it
+	// a hint shows the length and fingerprint only.
+	SecretHint *secret.Policy `json:"secret_hint,omitempty"`
 
 	// NormalizerVersion is written on every row. It joins the declared
 	// version with a hash of the rule file, so any edit to the rules changes
@@ -142,9 +147,15 @@ type Change struct {
 	// When, if set, limits the change to records where a field holds a
 	// given value; other records of the event do not make this change.
 	When *When `json:"when,omitempty"`
+	// Secret marks the new value as a secret although no field it names is
+	// in secret_fields (a map of environment variables, say): the row
+	// stores a hint, as for a secret field.
+	Secret bool `json:"secret,omitempty"`
 
 	path  *Template
 	after *Path
+	// secret is Secret, or the path or the after field names a secret field.
+	secret bool
 }
 
 // When is a condition on one record field: Field (a path such as
@@ -237,6 +248,12 @@ func (s *Set) compile() error {
 	if len(s.SecretFields) == 0 {
 		return errors.New("secret_fields is required: rules must not record secrets")
 	}
+	if s.SecretHint == nil {
+		s.SecretHint = &secret.Policy{}
+	}
+	if err := s.SecretHint.Validate(); err != nil {
+		return err
+	}
 	s.byArnResource = map[string]string{}
 	for name, et := range s.EntityTypes {
 		if len(et.Streams) == 0 {
@@ -320,11 +337,7 @@ func (e *Event) compile(s *Set) error {
 			if err := c.compile(); err != nil {
 				return fmt.Errorf("change %q: %w", c.Path, err)
 			}
-			for _, f := range []string{c.After, c.Path} {
-				if err := s.notSecret(f); err != nil {
-					return fmt.Errorf("change %q: %w", c.Path, err)
-				}
-			}
+			c.secret = c.Secret || s.NamesSecret(c.After) || s.NamesSecret(c.Path)
 			if c.When != nil {
 				if err := s.notSecret(c.When.Field); err != nil {
 					return fmt.Errorf("change %q: %w", c.Path, err)
@@ -389,8 +402,8 @@ func (c *Change) compile() error {
 }
 
 // NamesSecret reports whether a path or field name names a secret field.
-// Loading guarantees no change takes its value from one; readers use it as
-// a second check before they print a stored value.
+// Loading makes every change on such a field store a hint, not the value;
+// readers use it as a second check before they print a stored value.
 func (s *Set) NamesSecret(path string) bool { return s.notSecret(path) != nil }
 
 // notSecret rejects a field path or template that names a secret field.
@@ -400,7 +413,7 @@ func (s *Set) notSecret(path string) error {
 	}) {
 		for _, f := range s.SecretFields {
 			if strings.EqualFold(seg, f) {
-				return fmt.Errorf("%q names the secret field %q: record that it changed, not its value", path, f)
+				return fmt.Errorf("%q names the secret field %q: a condition may not test a secret", path, f)
 			}
 		}
 	}

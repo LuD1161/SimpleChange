@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -306,8 +307,9 @@ type Built struct {
 
 // Build applies a change rule to a record. It returns one Built per subject,
 // and an error for each row rule whose subject could not be filled (the
-// caller counts these; nothing is guessed).
-func (e *Event) Build(rec *cloudtrail.Record) ([]Built, []error) {
+// caller counts these; nothing is guessed). h makes the hints stored for
+// secret values; with a nil h a secret value is recorded as not in the log.
+func (e *Event) Build(rec *cloudtrail.Record, h *secret.Hinter) ([]Built, []error) {
 	var out []Built
 	var errs []error
 	for _, r := range e.Rows {
@@ -323,7 +325,7 @@ func (e *Event) Build(rec *cloudtrail.Record) ([]Built, []error) {
 			errs = append(errs, fmt.Errorf("%s subject: %w", r.EntityType, err))
 			continue
 		}
-		changes, err := r.changes(rec)
+		changes, err := r.changes(rec, e.set.SecretHint, h)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s change: %w", r.EntityType, err))
 			continue
@@ -362,7 +364,7 @@ func (sb *Subject) render(rec *cloudtrail.Record) ([]string, error) {
 	return out, err
 }
 
-func (r *Row) changes(rec *cloudtrail.Record) ([]timeline.Changed, error) {
+func (r *Row) changes(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hinter) ([]timeline.Changed, error) {
 	if len(r.Changes) == 0 {
 		return nil, nil
 	}
@@ -375,7 +377,7 @@ func (r *Row) changes(rec *cloudtrail.Record) ([]timeline.Changed, error) {
 		if err != nil {
 			return nil, err
 		}
-		ch := timeline.Changed{Path: paths[0], Op: c.Op}
+		ch := timeline.Changed{Path: paths[0], Op: c.Op, Secret: c.secret}
 		switch {
 		case c.Cleared:
 			ch.After, ch.AfterKnown = json.RawMessage("null"), true
@@ -389,12 +391,31 @@ func (r *Row) changes(rec *cloudtrail.Record) ([]timeline.Changed, error) {
 				}
 				b, err := json.Marshal(v)
 				if err != nil {
-					return nil, fmt.Errorf("after %s: %w", c.After, err)
+					return nil, fmt.Errorf("after %s", c.After) // the value may be a secret: not in the error
 				}
-				ch.After, ch.AfterKnown = b, true
+				if c.secret {
+					b = hint(b, p, h)
+				}
+				ch.After, ch.AfterKnown = b, b != nil
 			}
 		}
 		out = append(out, ch)
 	}
 	return out, nil
+}
+
+// hint replaces a secret value (as JSON) with its stored hint, or returns
+// nil when the value is not recorded: no hinter, or a placeholder the source
+// wrote in place of a secret it withheld. A string is hinted as its text,
+// anything else as its compact JSON.
+func hint(raw json.RawMessage, p *secret.Policy, h *secret.Hinter) json.RawMessage {
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		v = string(raw)
+	}
+	if h == nil || p.Withheld(v) {
+		return nil
+	}
+	b, _ := json.Marshal(h.Hint(v, p)) // a struct of strings and ints always marshals
+	return b
 }

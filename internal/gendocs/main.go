@@ -83,7 +83,8 @@ func Rules(rs *rules.Set) string {
 	if len(rs.ReadOnlyPrefixes) > 0 {
 		fmt.Fprintf(&b, "Older records have no `readOnly` flag. An unlisted call without it whose name starts with %s is counted as a read; any other is counted as unclassified.\n\n", "`"+strings.Join(rs.ReadOnlyPrefixes, "`, `")+"`")
 	}
-	fmt.Fprintf(&b, "No change takes its value from a field named %s: a row records that a secret changed, never the secret. Loading the rule set fails otherwise.\n\n", "`"+strings.Join(rs.SecretFields, "`, `")+"`")
+	fmt.Fprintf(&b, "Fields named %s are secrets. A change that takes its value from one, names one in its path, or is marked secret stores a hint in place of the value: its length, a keyed fingerprint, and edge characters only for long values (%s). No condition may test a secret field; loading the rule set fails otherwise. See [secret hints](secret-hints.md).\n\n",
+		"`"+strings.Join(rs.SecretFields, "`, `")+"`", hintPolicyText(rs))
 	b.WriteString("## Entity types\n\n| Type | What | Streams | Notes |\n|---|---|---|---|\n")
 	types := make([]string, 0, len(rs.EntityTypes))
 	for t := range rs.EntityTypes {
@@ -180,4 +181,22 @@ func whenText(w *rules.When) string {
 	default:
 		return fmt.Sprintf("only when `%s` is absent", w.Field)
 	}
+}
+
+// hintPolicyText describes the rule set's secret_hint thresholds.
+func hintPolicyText(rs *rules.Set) string {
+	p := rs.SecretHint
+	var parts []string
+	if p.EdgesMinLen > 0 {
+		parts = append(parts, fmt.Sprintf("%d characters or more: first and last %d", p.EdgesMinLen, p.Chars))
+	}
+	if p.LastMinLen > 0 {
+		parts = append(parts, fmt.Sprintf("%d characters or more: last %d", p.LastMinLen, p.Chars))
+	}
+	parts = append(parts, "shorter: length only")
+	s := strings.Join(parts, "; ")
+	if len(p.NotInLog) > 0 {
+		s += "; a value of `" + strings.Join(p.NotInLog, "`, `") + "` is the source withholding it and is recorded as not in the log"
+	}
+	return s
 }

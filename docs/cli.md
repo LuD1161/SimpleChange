@@ -9,6 +9,7 @@ Usage:
   simple-change timeline ingest  Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline.
   simple-change timeline show    Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution.
   simple-change timeline export  Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.
+  simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change version          print the build version and rule-set version
 
 Run `simple-change <command> -h` for a command's flags.
@@ -88,6 +89,27 @@ simple-change timeline export --out pred.jsonl
     	org id the rows belong to (default "local")
   -out string
     	output file, - for stdout (default "-")
+  -state string
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change timeline find
+
+List every change where a secret with this fingerprint was set. Rows never hold a secret, only its hint: its length, a few edge characters when the value is long, and fp:, a keyed fingerprint that is the same for the same value within one install.
+
+```bash
+simple-change timeline find --fp fp:3f9c
+```
+
+```text
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -fp string
+    	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
+  -org string
+    	org id the rows belong to (default "local")
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string

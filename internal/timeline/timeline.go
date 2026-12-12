@@ -76,8 +76,13 @@ type Changed struct {
 	// Op is set, add or remove; empty means set.
 	Op string `json:"op,omitempty"`
 	// After is the new value as the record carries it, when AfterKnown.
+	// For a secret (Secret) it is never the value but its hint:
+	// {"secret":true,"len":N,"hint":"abcd…wxyz","fp":"fp:<16 hex>"}
+	// (package secret).
 	After      json.RawMessage `json:"after,omitempty"`
 	AfterKnown bool            `json:"after_known"`
+	// Secret marks a path whose value is a secret: After holds a hint.
+	Secret bool `json:"secret,omitempty"`
 }
 
 // Actor is who made the change, exactly as the record states it. No person

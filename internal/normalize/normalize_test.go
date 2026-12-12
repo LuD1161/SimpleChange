@@ -10,6 +10,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
@@ -17,7 +18,7 @@ import (
 var observed = time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 
 func newN(tel *telemetry.Ingest) *Normalizer {
-	return &Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel}
+	return &Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel, Hinter: secret.NewHinter([]byte("test-key-0123456789"))}
 }
 
 type expected struct {
@@ -435,5 +436,35 @@ func TestLagLiveOnly(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %d rows in the lag histogram, want %d", mode, got, want)
 		}
+	}
+}
+
+// Secret values are counted as hinted or as not in the log, and the row
+// holds the hint only. The rule set and record are synthetic.
+func TestSecretTelemetry(t *testing.T) {
+	const raw = "EXAMPLE-SECRET-0123456789-abcdef"
+	rs, err := rules.Load([]byte(`{"source":"aws.cloudtrail","version":1,"secret_fields":["password"],
+		"secret_hint":{"edges_min_len":20,"last_only_min_len":12,"chars":4,"not_in_log_markers":["HIDDEN_DUE_TO_SECURITY_REASONS"]},
+		"entity_types":{"iam_user":{"streams":["management"]}},
+		"events":[{"event_source":"iam.amazonaws.com","event_name":"UpdateLoginProfile","change":true,"action":"update","rows":[{"entity_type":"iam_user",
+			"subject":{"template":"arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}"},
+			"changes":[{"path":"password","after":"requestParameters.password"}]}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel := telemetry.NewIngest(observed)
+	n := &Normalizer{Rules: rs, Org: "o", Mode: timeline.ModeBackfill, Tel: tel, Hinter: secret.NewHinter([]byte("test-key-0123456789"))}
+	for i, pw := range []string{raw, "HIDDEN_DUE_TO_SECURITY_REASONS"} {
+		rec := `{"eventVersion":"1.10","eventID":"e` + string(rune('0'+i)) + `","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"UpdateLoginProfile","awsRegion":"us-east-1","recipientAccountId":"111111111111","userIdentity":{"type":"Root","arn":"arn:aws:iam::111111111111:root"},"requestParameters":{"userName":"example-user","password":"` + pw + `"}}`
+		rows, res := n.Normalize(parse(t, rec), "ref", observed)
+		if res != Change || len(rows) != 1 {
+			t.Fatalf("%d: %v %d rows", i, res, len(rows))
+		}
+		if b, _ := json.Marshal(rows[0]); strings.Contains(string(b), raw) {
+			t.Errorf("a row holds the secret: %s", b)
+		}
+	}
+	if tel.SecretsHinted.Load() != 1 || tel.SecretsNotInLog.Load() != 1 || tel.RowsAfterUnknown.Load() != 1 {
+		t.Errorf("hinted %d, not in log %d, after unknown %d", tel.SecretsHinted.Load(), tel.SecretsNotInLog.Load(), tel.RowsAfterUnknown.Load())
 	}
 }
