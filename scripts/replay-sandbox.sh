@@ -23,7 +23,7 @@ PY=${SANDBOX_PYTHON:-}
 if [[ -z $PY ]]; then
   if [[ -x $DIR/.venv/bin/python ]]; then PY=$DIR/.venv/bin/python; else PY=python3; fi
 fi
-MIN=${SANDBOX_MIN_FOUND:-119}
+MIN=${SANDBOX_MIN_FOUND:-131}
 read -r WFROM WTO <<<"${SANDBOX_WINDOW:-2026-12-12T21:32:00Z 2026-12-12T22:03:00Z}"
 OUT=${SANDBOX_OUT:-$(mktemp -d)}
 
