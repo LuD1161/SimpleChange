@@ -94,7 +94,7 @@ func renderRow(b *strings.Builder, rv *view.RowView) {
 	}
 	for _, f := range rv.Flags {
 		if f == view.FlagOrderAmbiguous {
-			fmt.Fprintf(b, "      order unknown: another actor changed this in the same second\n")
+			fmt.Fprintf(b, "      order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)\n")
 		}
 	}
 }

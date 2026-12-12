@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
@@ -421,6 +422,17 @@ func TestDirSyncFailureWarns(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "s.jsonl")); err != nil {
 		t.Errorf("state not written: %v", err)
+	}
+}
+
+// The order_ambiguous note must not claim another actor: one actor's
+// same-second calls (a Terraform replace) are flagged too.
+func TestOrderUnknownText(t *testing.T) {
+	var b strings.Builder
+	renderRow(&b, &view.RowView{Row: timeline.Row{Outcome: timeline.OutcomeSuccess, Action: "update", SourceAction: "PutBucketPolicy"},
+		Flags: []string{view.FlagOrderAmbiguous}})
+	if s := b.String(); strings.Contains(s, "another actor") || !strings.Contains(s, "one actor or several") {
+		t.Errorf("text:\n%s", s)
 	}
 }
 
