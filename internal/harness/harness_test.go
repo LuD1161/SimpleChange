@@ -1,12 +1,18 @@
 // Package harness scores SimpleChange's timeline against SimpleEvents'
 // planted ground truth (ADR-0002 "Test harness and data").
 //
-// It needs a simple-events binary built from a version that has
-// `generate --timeline-truth` and `score-timeline` with Identity Center user
-// context and unknown-start incarnations (commit 70b2a5f or later; earlier
-// truth uses pre-window ids and role-name links). Point SIMPLE_EVENTS_BIN at
+// It needs a simple-events binary with `generate --timeline-truth` and
+// `score-timeline` (SimpleEvents v0.2.0 or later). Point SIMPLE_EVENTS_BIN at
 // it (or put simple-events on PATH); without one the test is skipped, with a
-// message that says how to run it. `make harness` runs it.
+// message that says how to run it. A SIMPLE_EVENTS_BIN that does not run is
+// an error, not a skip. `make harness` runs it; `make harness-all` runs it on
+// every build listed in scripts/harness-all.sh.
+//
+// SimpleEvents writes no format version into its truth, so the harness
+// detects it (truthformat_test.go). Truth from v0.2.0 carries three known
+// defects; their differences are counted and must match the scorer exactly,
+// and everything else is gated as usual. A truth field the harness does not
+// know fails the run with a message naming it.
 package harness
 
 import (
@@ -76,15 +82,22 @@ const DefaultOut = "out/timeline-score.jsonl"
 func binary(t *testing.T) string {
 	t.Helper()
 	bin := os.Getenv("SIMPLE_EVENTS_BIN")
-	if bin == "" {
+	if bin != "" {
+		// Set on purpose: a path that does not run is a mistake to report,
+		// not a reason to skip. go test runs in this package's directory,
+		// so a relative path resolves against internal/harness.
+		if err := exec.Command(bin, "version").Run(); err != nil {
+			t.Fatalf("SIMPLE_EVENTS_BIN=%s does not run (%v); relative paths resolve against internal/harness, so pass an absolute path (make harness does)", bin, err)
+		}
+	} else {
 		bin, _ = exec.LookPath("simple-events")
 	}
 	if bin == "" {
 		t.Skip("timeline harness skipped: no simple-events binary. Build one with `generate --timeline-truth` and " +
-			"`score-timeline` (SimpleEvents commit 70b2a5f or later) and run: SIMPLE_EVENTS_BIN=/path/to/simple-events make harness")
+			"`score-timeline` (SimpleEvents v0.2.0 or later) and run: SIMPLE_EVENTS_BIN=/path/to/simple-events make harness")
 	}
 	if err := exec.Command(bin, "score-timeline", "-h").Run(); err != nil {
-		t.Skipf("timeline harness skipped: %s has no score-timeline command (%v); it needs SimpleEvents 70b2a5f or later", bin, err)
+		t.Skipf("timeline harness skipped: %s has no score-timeline command (%v); it needs SimpleEvents v0.2.0 or later", bin, err)
 	}
 	return bin
 }
@@ -134,6 +147,10 @@ type Line struct {
 	NotCovered     map[string]int             `json:"not_covered"` // story -> truth rows of other sources
 	OrderAgnostic  bool                       `json:"arrival_order_independent"`
 	IngestDuration float64                    `json:"ingest_seconds"`
+	TruthFormat    string                     `json:"truth_format"`
+	// Explained counts the scorer's errors that known SimpleEvents truth
+	// defects account for (v0.2.0 truth only; nil otherwise).
+	Explained *explained `json:"explained_by_truth_defects,omitempty"`
 }
 
 func runCLI(t *testing.T, args ...string) string {
@@ -177,8 +194,44 @@ func TestTimelineTruth(t *testing.T) {
 	// Scope the truth to M1's source.
 	scoped := filepath.Join(dir, "truth-aws.jsonl")
 	awsRows, notCovered := splitTruth(t, truth, scoped)
+	truthRows, truthRaw, err := readRows(scoped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := checkKnownFields(truthRaw); f != "" {
+		t.Fatalf("SimpleEvents truth format changed: %s, which this harness does not know. "+
+			"Read the SimpleEvents docs/timeline-truth.md of this build, then teach truthformat_test.go the new format", f)
+	}
+	format := detectFormat(truthRows)
 	res, stderr := score(t, bin, scoped, preds, append(slices.Clone(structuralOver), actorOver...), structuralUnder)
+	passed, failures := res.Gates.Passed, res.Gates.Failures
+	var expl *explained
+	if format == formatRelease020 {
+		predRows, _, err := readRows(preds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]bool{}
+		for _, r := range truthRows {
+			want[r.SourceEventID] = true
+		}
+		onBehalf, err := identityContext(events, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := legacyExplain(truthRows, predRows, onBehalf)
+		expl = &e
+		failures = legacyVerdict(res.Gates.Failures, res.Report.Metrics, e)
+		passed = len(failures) == 0
+		t.Logf("truth format %s: SimpleEvents v0.2.0 truth defects explain incarnation_errors=%d (pre-window ids), "+
+			"before_errors=%d (same-second ties given a known before), actor_links_missing=%d (links from an AWSReservedSSO_ "+
+			"name with no onBehalfOf in the record); these gates are checked against those counts, all others as usual",
+			format, e.Incarnation, e.Before, e.ActorsMissing)
+	}
 
+	if !orderAgnostic {
+		failures = append(failures, "reversed input gave different predictions")
+	}
 	seVersion, _ := exec.Command(bin, "version").Output()
 	line := Line{
 		Schema: "simple-change.timeline-score.v1", RunID: ids.New(), At: time.Now().UTC(),
@@ -187,10 +240,11 @@ func TestTimelineTruth(t *testing.T) {
 		Machine:  map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version()},
 		Scope:    "truth rows with source " + m1Source,
 		Gates:    map[string][]string{"fail_over": append(slices.Clone(structuralOver), actorOver...), "fail_under": structuralUnder},
-		Passed:   res.Gates.Passed && orderAgnostic,
-		Failures: res.Gates.Failures,
+		Passed:   passed && orderAgnostic,
+		Failures: failures,
 		Metrics:  res.Report.Metrics, MetricsNA: res.Report.MetricsNA, ByStory: res.Report.ByScenario,
 		AWSTruthRows: awsRows, NotCovered: notCovered, OrderAgnostic: orderAgnostic, IngestDuration: ingestSecs,
+		TruthFormat: format, Explained: expl,
 	}
 	out := os.Getenv("TIMELINE_SCORE_OUT")
 	if out == "" {
@@ -212,11 +266,8 @@ func TestTimelineTruth(t *testing.T) {
 	for _, m := range append(res.Report.Merges, res.Report.Splits...) {
 		t.Log("  ", m)
 	}
-	if !orderAgnostic {
-		line.Failures = append(line.Failures, "reversed input gave different predictions")
-	}
-	if !res.Gates.Passed {
-		t.Errorf("gates failed: %s\n%s", strings.Join(line.Failures, "; "), stderr)
+	if !passed || !orderAgnostic {
+		t.Errorf("gates failed (truth format %s): %s\n%s", format, strings.Join(line.Failures, "; "), stderr)
 	}
 }
 
