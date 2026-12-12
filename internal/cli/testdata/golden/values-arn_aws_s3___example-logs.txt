@@ -1,0 +1,13 @@
+arn:aws:s3:::example-logs  (s3_bucket, aws:arn:aws:s3:::example-logs)
+coverage from 2026-10-24T00:00:00Z
+
+lifetime 1 of 1: created 2026-10-25T00:01:00Z
+  2026-10-25T00:01:00Z  create   CreateBucket
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+  2026-10-25T00:01:01Z  update   PutBucketPolicy
+      bucketPolicy: none (not set at create) -> {"Statement":[{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"a…(187 bytes)
+  2026-10-25T00:01:02Z  update   PutBucketPolicy
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_1/alice@example.com  [person person:29ee4588-0038-828c-9016-ad2c02705f13, high: IAM Identity Center session: onBehalfOf.userId with identityStoreArn]
+      bucketPolicy: {"Statement":[{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"a…(187 bytes) -> {"Statement":[{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"a…(341 bytes)  (+1 statement)
+  2026-10-25T00:01:03Z  update   PutBucketLifecycle
+      LifecycleConfiguration: none (not set at create) -> {"Rule":{"Expiration":{"Days":1},"Filter":{"Prefix":""},"ID":"expire-after-one-day","Status":"Enabled"}}

@@ -7,7 +7,7 @@ simple-change: who changed what, and was it planned
 
 Usage:
   simple-change timeline ingest  Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline.
-  simple-change timeline show    Print one entity's timeline: incarnations, each change with its derived before value, flags and actor resolution.
+  simple-change timeline show    Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution.
   simple-change timeline export  Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.
   simple-change version          print the build version and rule-set version
 
@@ -43,7 +43,7 @@ simple-change timeline ingest --in events.jsonl
 
 ## simple-change timeline show
 
-Print one entity's timeline: incarnations, each change with its derived before value, flags and actor resolution.
+Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution. --verbose adds event ids, identity reasoning and whole values.
 
 ```bash
 simple-change timeline show --entity arn:aws:s3:::example-bucket
@@ -68,6 +68,9 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+  -v	short for --verbose
+  -verbose
+    	print every row in full: actor and identity reasoning on each row, event id, raw record reference, flags, before-value event ids and untruncated values
 ```
 
 ## simple-change timeline export

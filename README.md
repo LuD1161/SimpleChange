@@ -213,6 +213,33 @@ go run ./cmd/simple-change timeline show --entity arn:aws:s3:::example-bucket --
 go run ./cmd/simple-change timeline export --out pred.jsonl      # SimpleEvents timeline predictions format
 ```
 
+**Reading the timeline.** `timeline show` prints a compact view by default and everything with `--verbose` (`-v`). Both read the same derived view; `--json` and `timeline export` are unchanged by either. The sample below is a reviewed golden file (`internal/cli/testdata/golden/values-*.txt`, synthetic records; the `.verbose.txt` files beside it show `--verbose`).
+
+```text
+lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
+  2026-10-25T00:00:00Z  create   CreateRole
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      assumeRolePolicyDocument = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeR…(127 bytes)
+  2026-10-25T00:00:03Z  4 changes in the same second (order unknown):
+    update   AttachRolePolicy
+        attachedPolicies + arn:aws:iam::aws:policy/ReadOnlyAccess
+    update   AttachRolePolicy
+        attachedPolicies + arn:aws:iam::aws:policy/SecurityAudit
+    update   DetachRolePolicy
+        attachedPolicies - arn:aws:iam::aws:policy/ReadOnlyAccess
+    update   UpdateAssumeRolePolicy
+        assumeRolePolicyDocument: {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeR…(127 bytes) -> {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:Assu…(130 bytes)  (+1 statement, -1 statement)
+  2026-10-25T00:00:04Z  delete   DeleteRole
+```
+
+- **Values, not references.** A set reads `path: before -> after`; a collection change reads `path + member` or `path - member`; a value a create states reads `path = value`. The before is the value the earlier row left, looked up when printing. When the log cannot order same-second writes it is `one of A | B` (the distinct candidate values). A value the record does not carry reads `value not in the log`; a before lost to a coverage gap or to a lifetime that began before our first record says so. A path that names a secret field of the rule set (`secret_fields`) never prints a value; the rule set already refuses to record one.
+- **One line per value.** JSON values print compacted; a policy that AWS sends as a JSON string prints as the document. In the default view a value longer than 120 bytes is cut and ends with `…(N bytes)`, the full length. When both sides of a change are policy documents, the line ends with the statements added and removed. Control characters in a value are escaped.
+- **Actor once.** `by <identity> [resolution]` prints on the first row of a lifetime and again only when the actor or its resolution changes.
+- **Same second, one note.** Consecutive rows of a lifetime that share a second the log cannot order (flag `order_ambiguous`) print under one `N changes in the same second (order unknown)` heading, in no meaningful order.
+- **`--verbose`** prints each row in full: the actor and its identity fields and resolution reason on every row, `source_event_id`, account, region, event class, observed time, ingest mode and rule-set version, `raw_ref`, flags, the before's source event id or candidate event ids with its reason, untruncated values, and the incarnation id of each lifetime. Use it to check a line of the default view against the record.
+
+The 120-byte cut is a display choice, not a rule: it lives in the renderer (`valueWidth`) and `--verbose` turns it off.
+
 **Coverage.** A `before` value is only shown as known when every stream that can write the entity was read without a gap in between. By default each input file claims, for each account, region and event class, the span from its earliest to its latest eventTime. The files of one ingest run join into one claim per account where the next file starts no later than the previous one ends plus the widest gap between two events of that account that either file already spans inside: such a boundary is no evidence of a missing file. A wider boundary is a real gap and is never claimed, so an October file and a December file still say nothing about November. Within a file a region's first event can come late, which under-claims; when you know the span your inputs fully cover, for example an S3 export of whole days, pass it with `--window-from` and `--window-to`. A trail stopped with `StopLogging` or removed with `DeleteTrail` is a gap for every entity in that account, from the stop to its next `StartLogging` (or with no end), unless something shows the account was still recorded: another trail of the account logging over the whole window, events of the account inside it, or events from before the stopped trail was created. The log does not say which trail feeds the store, so without such evidence the window stays a gap: a before across it, or a tie in the second it ends, is unknown with reason `coverage_gap`.
 
 State lives in `.simple-change/timeline.jsonl`. An ingest holds an exclusive lock on `<state>.lock` while it reads, changes and rewrites the snapshot, so concurrent ingests into one state wait for each other instead of dropping rows. The new snapshot is synced to disk before it replaces the old one. Each run appends a telemetry line to `.simple-change/telemetry.jsonl`. References, generated by `go generate ./...`: [CLI](docs/cli.md), [CloudTrail rule set](docs/aws-cloudtrail-rules.md), [telemetry fields](docs/telemetry.md).

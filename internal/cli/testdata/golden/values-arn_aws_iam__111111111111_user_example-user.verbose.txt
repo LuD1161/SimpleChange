@@ -1,0 +1,26 @@
+arn:aws:iam::111111111111:user/example-user  (iam_user, aws:arn:aws:iam::111111111111:user/example-user)
+coverage from 2026-10-24T00:00:00Z
+
+lifetime 1 of 1: created 2026-10-25T00:02:00Z
+  incarnation id 2026-10-25T00:02:00Z
+  2026-10-25T00:02:00Z  create   CreateUser
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
+      resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
+      event u1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L11
+      tags = value not in the log
+      flags: order_ambiguous
+      order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)
+  2026-10-25T00:02:00Z  update   AttachUserPolicy
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
+      resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
+      event u2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L12
+      attachedPolicies + arn:aws:iam::aws:policy/AdministratorAccess
+          before: none (not set at create)
+          before source: from u1 at 2026-10-25T00:02:00Z (reason known)
+      related: arn:aws:iam::aws:policy/AdministratorAccess
+      flags: order_ambiguous
+      order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)

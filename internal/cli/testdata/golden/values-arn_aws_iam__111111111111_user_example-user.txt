@@ -1,0 +1,10 @@
+arn:aws:iam::111111111111:user/example-user  (iam_user, aws:arn:aws:iam::111111111111:user/example-user)
+coverage from 2026-10-24T00:00:00Z
+
+lifetime 1 of 1: created 2026-10-25T00:02:00Z
+  2026-10-25T00:02:00Z  2 changes in the same second (order unknown):
+    create   CreateUser
+        by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+        tags = value not in the log
+    update   AttachUserPolicy
+        attachedPolicies + arn:aws:iam::aws:policy/AdministratorAccess

@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
@@ -20,17 +25,50 @@ func writeJSON(w io.Writer, e *view.Entity, only *view.Incarnation) error {
 	return enc.Encode(out)
 }
 
+// valueWidth is how many bytes of a value the default view prints on one
+// line; the rest is counted, not shown. --verbose prints values whole.
+const valueWidth = 120
+
+// renderOpts are the choices of one text rendering.
+type renderOpts struct {
+	// verbose prints every row in full: actor and identity on each row,
+	// event ids, raw record reference, flags and untruncated values.
+	verbose bool
+	// secret reports whether a path names a secret field. Rows never hold
+	// secrets (the rule set refuses to record one); this is a second guard,
+	// so a value under such a path is never printed.
+	secret func(path string) bool
+}
+
+// renderer prints one entity's timeline.
+type renderer struct {
+	b    strings.Builder
+	o    renderOpts
+	byID map[string]*view.RowView // the entity's rows by source_event_id
+	// lastActor is the actor line printed last in the current lifetime: the
+	// default view prints it again only when it changes.
+	lastActor string
+}
+
 // render prints a timeline for people. It states what is not known in words:
 // a lifetime whose create we never saw, a before value lost to a coverage
-// gap, a value the log does not carry, a self-asserted name.
-func render(w io.Writer, e *view.Entity, only *view.Incarnation) error {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s  (%s, %s)\n", e.Subject, e.EntityType, e.EntityKey)
+// gap, a value the log does not carry, a self-asserted name. Before values
+// are printed as the value the earlier row left, not as that row's id.
+func render(w io.Writer, e *view.Entity, only *view.Incarnation, o renderOpts) error {
+	if o.secret == nil {
+		o.secret = func(string) bool { return false }
+	}
+	r := &renderer{o: o, byID: make(map[string]*view.RowView, len(e.Rows))}
+	for i := range e.Rows {
+		r.byID[e.Rows[i].Row.SourceEventID] = &e.Rows[i]
+	}
+	b := &r.b
+	fmt.Fprintf(b, "%s  (%s, %s)\n", e.Subject, e.EntityType, e.EntityKey)
 	if e.CoveredFrom != nil {
-		fmt.Fprintf(&b, "coverage from %s\n", view.FormatTime(*e.CoveredFrom))
+		fmt.Fprintf(b, "coverage from %s\n", view.FormatTime(*e.CoveredFrom))
 	}
 	if len(e.Incarnations) > 1 {
-		fmt.Fprintf(&b, "%d lifetimes of this name\n", len(e.Incarnations))
+		fmt.Fprintf(b, "%d lifetimes of this name\n", len(e.Incarnations))
 	}
 	for i := range e.Incarnations {
 		inc := &e.Incarnations[i]
@@ -40,63 +78,354 @@ func render(w io.Writer, e *view.Entity, only *view.Incarnation) error {
 		b.WriteString("\n")
 		switch {
 		case inc.StartKnown:
-			fmt.Fprintf(&b, "lifetime %d of %d: created %s", i+1, len(e.Incarnations), view.FormatTime(inc.Start))
+			fmt.Fprintf(b, "lifetime %d of %d: created %s", i+1, len(e.Incarnations), view.FormatTime(inc.Start))
 		case i == 0:
-			fmt.Fprintf(&b, "lifetime %d of %d: existed before %s, no earlier history", i+1, len(e.Incarnations), view.FormatTime(inc.Start))
+			fmt.Fprintf(b, "lifetime %d of %d: existed before %s, no earlier history", i+1, len(e.Incarnations), view.FormatTime(inc.Start))
 		default:
-			fmt.Fprintf(&b, "lifetime %d of %d: first seen %s after a delete; its create is not in the log", i+1, len(e.Incarnations), view.FormatTime(inc.Start))
+			fmt.Fprintf(b, "lifetime %d of %d: first seen %s after a delete; its create is not in the log", i+1, len(e.Incarnations), view.FormatTime(inc.Start))
 		}
 		if inc.Ended != nil {
-			fmt.Fprintf(&b, ", deleted %s", view.FormatTime(*inc.Ended))
+			fmt.Fprintf(b, ", deleted %s", view.FormatTime(*inc.Ended))
 		}
 		b.WriteString("\n")
-		for _, idx := range inc.Rows {
-			renderRow(&b, &e.Rows[idx])
+		if o.verbose {
+			fmt.Fprintf(b, "  incarnation id %s\n", inc.ID)
 		}
+		r.rows(e, inc.Rows)
 	}
 	if only == nil {
+		var outside []int
 		for i := range e.Rows {
 			if e.Rows[i].Incarnation == "" {
-				b.WriteString("\noutside any lifetime\n")
-				renderRow(&b, &e.Rows[i])
+				outside = append(outside, i)
 			}
+		}
+		if len(outside) > 0 {
+			b.WriteString("\noutside any lifetime\n")
+			r.rows(e, outside)
 		}
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
-func renderRow(b *strings.Builder, rv *view.RowView) {
-	r := &rv.Row
-	status := ""
-	if !r.Succeeded() {
-		status = "  FAILED " + r.ErrorCode + " (no change)"
-	}
-	fmt.Fprintf(b, "  %s  %-8s %s%s\n", view.FormatTime(r.OccurredAt), r.Action, r.SourceAction, status)
-	fmt.Fprintf(b, "      by %s  [%s]\n", r.Actor.SourceIdentity, actorText(&rv.Actor))
-	for _, c := range rv.Changes {
-		op := ""
-		if c.Op != "" && c.Op != timeline.OpSet {
-			op = " (" + c.Op + ")"
+func ambiguous(rv *view.RowView) bool { return slices.Contains(rv.Flags, view.FlagOrderAmbiguous) }
+
+// rows prints rows of one lifetime (or of the failed calls outside any).
+// The default view puts consecutive rows that share a second the log cannot
+// order under one heading; --verbose prints each row with its own note.
+func (r *renderer) rows(e *view.Entity, idxs []int) {
+	r.lastActor = ""
+	for i := 0; i < len(idxs); {
+		rv := &e.Rows[idxs[i]]
+		j := i + 1
+		if !r.o.verbose && ambiguous(rv) {
+			for j < len(idxs) && ambiguous(&e.Rows[idxs[j]]) && e.Rows[idxs[j]].Row.OccurredAt.Equal(rv.Row.OccurredAt) {
+				j++
+			}
 		}
-		if c.Path == timeline.AnyPath {
-			fmt.Fprintf(b, "      changed, details not in the log\n")
+		if j-i > 1 {
+			fmt.Fprintf(&r.b, "  %s  %d changes in the same second (order unknown):\n", view.FormatTime(rv.Row.OccurredAt), j-i)
+			for k := i; k < j; k++ {
+				r.row(&e.Rows[idxs[k]], "    ", "        ", false)
+			}
+		} else {
+			r.row(rv, "  "+view.FormatTime(rv.Row.OccurredAt)+"  ", "      ", true)
+		}
+		i = j
+	}
+}
+
+// orderNote explains a lone order_ambiguous row. It must not claim another
+// actor: one actor's same-second calls (a Terraform replace) are flagged too.
+const orderNote = "order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)"
+
+func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
+	row, b := &rv.Row, &r.b
+	status := ""
+	if !row.Succeeded() {
+		status = "  FAILED " + row.ErrorCode + " (no change)"
+	}
+	fmt.Fprintf(b, "%s%-8s %s%s\n", head, row.Action, row.SourceAction, status)
+	actor := "by " + row.Actor.SourceIdentity + "  [" + actorText(&rv.Actor) + "]"
+	if r.o.verbose || actor != r.lastActor {
+		fmt.Fprintf(b, "%s%s\n", ind, actor)
+		r.lastActor = actor
+	}
+	if r.o.verbose {
+		r.identity(rv, ind)
+	}
+	shown := map[string]bool{}
+	for i := range rv.Changes {
+		r.change(row, &rv.Changes[i], ind, shown)
+	}
+	for _, rel := range row.Related {
+		if r.o.verbose || !shown[rel] {
+			fmt.Fprintf(b, "%srelated: %s\n", ind, safe(rel))
+		}
+	}
+	if r.o.verbose && len(rv.Flags) > 0 {
+		fmt.Fprintf(b, "%sflags: %s\n", ind, strings.Join(rv.Flags, ", "))
+	}
+	if ambiguous(rv) && (alone || r.o.verbose) {
+		fmt.Fprintf(b, "%s%s\n", ind, orderNote)
+	}
+}
+
+// identity prints what --verbose adds about a row: the record's identity
+// fields behind the resolution, and where the row came from.
+func (r *renderer) identity(rv *view.RowView, ind string) {
+	a, row, b := &rv.Row.Actor, &rv.Row, &r.b
+	var parts []string
+	for _, f := range [][2]string{
+		{"type", a.Type}, {"issuer", a.IssuerARN}, {"session name (self-asserted)", a.AssertedIdentity},
+		{"on behalf of user", a.OnBehalfOfUserID}, {"identity store", a.IdentityStoreARN},
+	} {
+		if f[1] != "" {
+			parts = append(parts, f[0]+" "+safe(f[1]))
+		}
+	}
+	if len(a.Evidence) > 0 {
+		parts = append(parts, "evidence "+strings.Join(a.Evidence, ", "))
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "%sidentity: %s\n", ind, strings.Join(parts, "; "))
+	}
+	res := &rv.Actor
+	fmt.Fprintf(b, "%sresolution: kind %s, confidence %s: %s\n", ind, res.Kind, res.Confidence, res.Reason)
+	fmt.Fprintf(b, "%sevent %s  account %s  region %s  class %s  observed %s  ingest %s  rules %s\n", ind,
+		row.SourceEventID, row.SourceTenant, row.SourceRegion, row.EventClass, view.FormatTime(row.ObservedAt), row.IngestMode, row.NormalizerVersion)
+	if row.RawRef != "" {
+		fmt.Fprintf(b, "%sraw %s\n", ind, safe(row.RawRef))
+	}
+	if row.CausationID != "" {
+		fmt.Fprintf(b, "%scaused by %s\n", ind, safe(row.CausationID))
+	}
+}
+
+// change prints one changed path: `path: before -> after` for a set,
+// `path + member` or `path - member` for a collection, `path = value` for a
+// value a create or delete states. It records the values it printed in
+// shown, so a related entity that only repeats one is not printed again.
+func (r *renderer) change(row *timeline.Row, c *view.ChangedView, ind string, shown map[string]bool) {
+	b := &r.b
+	if c.Path == timeline.AnyPath {
+		fmt.Fprintf(b, "%schanged, details not in the log\n", ind)
+		return
+	}
+	secret := r.o.secret(c.Path)
+	after := r.value(c.After, c.AfterKnown, secret)
+	if c.AfterKnown && !secret {
+		shown[plain(c.After)] = true
+	}
+	path := safe(c.Path)
+	if !row.Succeeded() {
+		path = "attempted " + path
+	}
+	switch {
+	case c.Op == timeline.OpAdd || c.Op == timeline.OpRemove:
+		sign := "+"
+		if c.Op == timeline.OpRemove {
+			sign = "-"
+		}
+		fmt.Fprintf(b, "%s%s %s %s\n", ind, path, sign, after)
+	case c.Before == nil:
+		fmt.Fprintf(b, "%s%s = %s\n", ind, path, after)
+	default:
+		before, raw := r.before(c.Path, c.Before, secret)
+		diff := ""
+		if raw != nil && c.AfterKnown && !secret {
+			diff = statementDiff(raw, c.After)
+		}
+		fmt.Fprintf(b, "%s%s: %s -> %s%s\n", ind, path, before, after, diff)
+	}
+	if r.o.verbose && c.Before != nil {
+		if c.Op == timeline.OpAdd || c.Op == timeline.OpRemove {
+			v, _ := r.before(c.Path, c.Before, secret)
+			fmt.Fprintf(b, "%s    before: %s\n", ind, v)
+		}
+		fmt.Fprintf(b, "%s    before source: %s (reason %s)\n", ind, beforeText(c.Before), c.Before.Reason)
+	}
+}
+
+// before is the value before a change, resolved from the row it names, and
+// that value's raw JSON when it is one known value.
+func (r *renderer) before(path string, bf *view.Before, secret bool) (string, json.RawMessage) {
+	switch {
+	case bf.Known && bf.Default != "":
+		return "the create's default: " + bf.Default, nil
+	case bf.Known:
+		return r.valueAt(bf.From, path, secret)
+	case bf.Reason == view.BeforeCoverageGap:
+		return "unknown (coverage gap)", nil
+	case bf.Reason == view.BeforeLifetimeStart:
+		return "unknown (before our first record of it)", nil
+	case bf.Reason == view.BeforeOrderAmbiguous && len(bf.OneOf) > 0:
+		var vals []string
+		for _, id := range bf.OneOf {
+			v := "unknown"
+			if id != view.CandidateUnknown {
+				v, _ = r.valueAt(id, path, secret)
+			}
+			vals = append(vals, v)
+		}
+		slices.Sort(vals)
+		vals = slices.Compact(vals)
+		if len(vals) == 1 {
+			return vals[0], nil
+		}
+		return "one of " + strings.Join(vals, " | "), nil
+	case bf.Reason == view.BeforeOrderAmbiguous:
+		return "unknown (same-second writes cannot be ordered)", nil
+	}
+	return "value not in the log", nil
+}
+
+// valueAt is the value of path as the row with that event id left it.
+func (r *renderer) valueAt(id, path string, secret bool) (string, json.RawMessage) {
+	rv := r.byID[id]
+	if rv == nil {
+		return "value not in the log", nil
+	}
+	for _, c := range rv.Row.Changed {
+		if c.Path != path {
 			continue
 		}
-		after := "new value not in the log"
-		if c.AfterKnown {
-			after = "new value in the log"
+		v := r.value(c.After, c.AfterKnown, secret)
+		switch c.Op {
+		case timeline.OpAdd:
+			return "after + " + v, nil
+		case timeline.OpRemove:
+			return "after - " + v, nil
 		}
-		fmt.Fprintf(b, "      %s%s: %s; before: %s\n", c.Path, op, after, beforeText(c.Before))
+		if !c.AfterKnown || secret {
+			return v, nil
+		}
+		return v, c.After
 	}
-	for _, rel := range r.Related {
-		fmt.Fprintf(b, "      related: %s\n", rel)
+	if rv.Row.Action == "create" {
+		return "none (not set at create)", nil
 	}
-	for _, f := range rv.Flags {
-		if f == view.FlagOrderAmbiguous {
-			fmt.Fprintf(b, "      order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)\n")
+	return "value not in the log", nil
+}
+
+// value is one stored value as text: compact, on one line, truncated in the
+// default view.
+func (r *renderer) value(raw json.RawMessage, known, secret bool) string {
+	switch {
+	case secret:
+		return "value withheld (secret field)"
+	case !known || len(raw) == 0:
+		return "value not in the log"
+	}
+	if string(raw) == "null" {
+		return "(none)"
+	}
+	s := plain(raw)
+	if s == "" {
+		return "(empty)"
+	}
+	if r.o.verbose || len(s) <= valueWidth {
+		return s
+	}
+	cut := valueWidth
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…(" + strconv.Itoa(len(s)) + " bytes)"
+}
+
+// plain is a value as one line of text: a JSON string unquoted (or, when it
+// holds a JSON document, as AWS sends policies, that document compacted),
+// anything else compacted JSON. Control and format characters are escaped,
+// so a value from a record cannot move the terminal's cursor.
+func plain(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		t := strings.TrimSpace(s)
+		if (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(t)) {
+			raw = json.RawMessage(t)
+		} else {
+			return safe(s)
 		}
 	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) != nil {
+		return safe(string(raw))
+	}
+	return buf.String()
+}
+
+// safe quotes a string that holds anything but printable characters.
+func safe(s string) string {
+	if strings.ContainsFunc(s, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		return strconv.QuoteToGraphic(s)
+	}
+	return s
+}
+
+// statementDiff summarizes a policy change as statements added and
+// removed, when both values are policy documents.
+func statementDiff(before, after json.RawMessage) string {
+	bs, ok1 := statements(before)
+	as, ok2 := statements(after)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	added, removed := 0, 0
+	for k := range as {
+		if !bs[k] {
+			added++
+		}
+	}
+	for k := range bs {
+		if !as[k] {
+			removed++
+		}
+	}
+	var parts []string
+	if added > 0 {
+		parts = append(parts, fmt.Sprintf("+%d %s", added, plural(added, "statement")))
+	}
+	if removed > 0 {
+		parts = append(parts, fmt.Sprintf("-%d %s", removed, plural(removed, "statement")))
+	}
+	if len(parts) == 0 {
+		return "  (statements unchanged)"
+	}
+	return "  (" + strings.Join(parts, ", ") + ")"
+}
+
+func plural(n int, s string) string {
+	if n == 1 {
+		return s
+	}
+	return s + "s"
+}
+
+// statements is the set of a policy document's statements, each in a
+// canonical form (encoding/json sorts object keys).
+func statements(raw json.RawMessage) (map[string]bool, bool) {
+	var doc struct {
+		Statement json.RawMessage
+	}
+	if json.Unmarshal([]byte(plain(raw)), &doc) != nil || len(doc.Statement) == 0 {
+		return nil, false
+	}
+	var list []any
+	if json.Unmarshal(doc.Statement, &list) != nil {
+		var one map[string]any
+		if json.Unmarshal(doc.Statement, &one) != nil {
+			return nil, false
+		}
+		list = []any{one}
+	}
+	out := map[string]bool{}
+	for _, st := range list {
+		b, _ := json.Marshal(st)
+		out[string(b)] = true
+	}
+	return out, true
 }
 
 func actorText(r *view.Resolution) string {
@@ -104,11 +433,13 @@ func actorText(r *view.Resolution) string {
 	case view.ConfidenceHigh:
 		return "person " + r.PersonKey + ", high: " + r.Reason
 	case view.ConfidenceLow:
-		return "suggestion " + r.Suggestion + ", low, " + r.Reason
+		return "suggestion " + safe(r.Suggestion) + ", low, " + r.Reason
 	}
 	return r.Kind + ": " + r.Reason
 }
 
+// beforeText names where a before value comes from, by event id: the
+// --verbose detail behind the value the row prints.
 func beforeText(b *view.Before) string {
 	switch {
 	case b == nil:

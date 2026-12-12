@@ -4,4 +4,4 @@ coverage from 2026-10-26T13:33:45Z
 lifetime 1 of 1: existed before 2026-10-26T13:33:45Z, no earlier history
   2026-10-26T13:33:45Z  disable  StopLogging
       by arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/heidi@example.com  [suggestion heidi@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
-      logging: new value in the log; before: unknown (lifetime began before our first row)
+      logging: unknown (before our first record of it) -> false

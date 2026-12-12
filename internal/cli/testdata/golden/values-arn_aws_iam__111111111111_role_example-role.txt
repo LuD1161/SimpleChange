@@ -1,0 +1,17 @@
+arn:aws:iam::111111111111:role/example-role  (iam_role, aws:arn:aws:iam::111111111111:role/example-role)
+coverage from 2026-10-24T00:00:00Z
+
+lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
+  2026-10-25T00:00:00Z  create   CreateRole
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      assumeRolePolicyDocument = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeR…(127 bytes)
+  2026-10-25T00:00:03Z  4 changes in the same second (order unknown):
+    update   AttachRolePolicy
+        attachedPolicies + arn:aws:iam::aws:policy/ReadOnlyAccess
+    update   AttachRolePolicy
+        attachedPolicies + arn:aws:iam::aws:policy/SecurityAudit
+    update   DetachRolePolicy
+        attachedPolicies - arn:aws:iam::aws:policy/ReadOnlyAccess
+    update   UpdateAssumeRolePolicy
+        assumeRolePolicyDocument: {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeR…(127 bytes) -> {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:Assu…(130 bytes)  (+1 statement, -1 statement)
+  2026-10-25T00:00:04Z  delete   DeleteRole

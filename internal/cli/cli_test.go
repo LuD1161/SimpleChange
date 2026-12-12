@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
@@ -100,7 +99,13 @@ func TestGoldenFixtures(t *testing.T) {
 		if r.code != 0 {
 			t.Fatalf("show %s: %d %s", entity, r.code, r.stderr)
 		}
-		golden(t, "show-"+strings.NewReplacer(":", "_", "/", "_").Replace(entity)+".txt", r.stdout)
+		name := "show-" + strings.NewReplacer(":", "_", "/", "_").Replace(entity)
+		golden(t, name+".txt", r.stdout)
+		v := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", entity, "--verbose")
+		if v.code != 0 {
+			t.Fatalf("show --verbose %s: %d %s", entity, v.code, v.stderr)
+		}
+		golden(t, name+".verbose.txt", stableRules(t, v.stdout))
 	}
 	// Telemetry: one line per command, ingest counters as the fixtures dictate.
 	b, err := os.ReadFile(tel)
@@ -273,7 +278,7 @@ func TestShowSameSecondTies(t *testing.T) {
 	}
 	base := []string{"timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:s3:::b"}
 	cur := sc(t, base...)
-	for _, want := range []string{"created 2026-10-25T00:05:00Z", "order unknown", "one of the values from a-create, w2"} {
+	for _, want := range []string{"created 2026-10-25T00:05:00Z", "order unknown", "2 changes in the same second (order unknown):", "bucketPolicy: one of none (not set at create) | {} -> {}"} {
 		if !strings.Contains(cur.stdout, want) {
 			t.Errorf("current lifetime lacks %q:\n%s", want, cur.stdout)
 		}
@@ -422,17 +427,6 @@ func TestDirSyncFailureWarns(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "s.jsonl")); err != nil {
 		t.Errorf("state not written: %v", err)
-	}
-}
-
-// The order_ambiguous note must not claim another actor: one actor's
-// same-second calls (a Terraform replace) are flagged too.
-func TestOrderUnknownText(t *testing.T) {
-	var b strings.Builder
-	renderRow(&b, &view.RowView{Row: timeline.Row{Outcome: timeline.OutcomeSuccess, Action: "update", SourceAction: "PutBucketPolicy"},
-		Flags: []string{view.FlagOrderAmbiguous}})
-	if s := b.String(); strings.Contains(s, "another actor") || !strings.Contains(s, "one actor or several") {
-		t.Errorf("text:\n%s", s)
 	}
 }
 

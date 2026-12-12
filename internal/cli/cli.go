@@ -72,11 +72,12 @@ type ingestOpts struct {
 
 type showOpts struct {
 	common
-	entity string
-	all    bool
-	at     string
-	event  string
-	json   bool
+	entity  string
+	all     bool
+	at      string
+	event   string
+	json    bool
+	verbose bool
 }
 
 type exportOpts struct {
@@ -104,7 +105,7 @@ func Commands() []*Command {
 		},
 		{
 			Name:    "timeline show",
-			Summary: "Print one entity's timeline: incarnations, each change with its derived before value, flags and actor resolution.",
+			Summary: "Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution. --verbose adds event ids, identity reasoning and whole values.",
 			Example: "simple-change timeline show --entity arn:aws:s3:::example-bucket",
 			flags: func(fs *flag.FlagSet) any {
 				o := &showOpts{}
@@ -114,6 +115,8 @@ func Commands() []*Command {
 				fs.StringVar(&o.at, "at", "", "show the incarnation holding the row at this RFC 3339 time (a stable link)")
 				fs.StringVar(&o.event, "event", "", "with --at: the row's source_event_id, when rows of that second are in different incarnations")
 				fs.BoolVar(&o.json, "json", false, "print the derived view as JSON")
+				fs.BoolVar(&o.verbose, "verbose", false, "print every row in full: actor and identity reasoning on each row, event id, raw record reference, flags, before-value event ids and untruncated values")
+				fs.BoolVar(&o.verbose, "v", false, "short for --verbose")
 				return o
 			},
 			run: runShow,
@@ -445,7 +448,7 @@ func runShow(e *env, o any) (err error) {
 	if opts.json {
 		err = writeJSON(e.stdout, ent, only)
 	} else {
-		err = render(e.stdout, ent, only)
+		err = render(e.stdout, ent, only, renderOpts{verbose: opts.verbose, secret: e.rules.NamesSecret})
 	}
 	return err
 }

@@ -388,6 +388,11 @@ func (c *Change) compile() error {
 	return nil
 }
 
+// NamesSecret reports whether a path or field name names a secret field.
+// Loading guarantees no change takes its value from one; readers use it as
+// a second check before they print a stored value.
+func (s *Set) NamesSecret(path string) bool { return s.notSecret(path) != nil }
+
 // notSecret rejects a field path or template that names a secret field.
 func (s *Set) notSecret(path string) error {
 	for _, seg := range strings.FieldsFunc(path, func(r rune) bool {
