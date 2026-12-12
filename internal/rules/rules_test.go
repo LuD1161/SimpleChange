@@ -11,7 +11,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v4+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v5+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -233,7 +233,8 @@ func TestVersionSuffix(t *testing.T) {
 	for subj, want := range map[string]string{
 		"arn:aws:ec2:us-east-1:111111111111:instance/i-1":        "ec2_instance",
 		"arn:aws:ec2:us-east-1:111111111111:security-group/sg-1": "ec2_security_group",
-		"arn:aws:ec2:us-east-1:111111111111:volume/vol-1":        "ec2_resource",
+		"arn:aws:ec2:us-east-1:111111111111:volume/vol-1":        "ec2_volume",
+		"arn:aws:ec2:us-east-1:111111111111:subnet/subnet-1":     "ec2_resource",
 		"not-an-arn": "ec2_resource",
 	} {
 		if got := s.refine(subj, "ec2_resource"); got != want {
@@ -290,6 +291,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v2": "561e29a2634d",
 	"aws.cloudtrail/v3": "123e409aef0e",
 	"aws.cloudtrail/v4": "1126b06c3f6f",
+	"aws.cloudtrail/v5": "60e29f897f76",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -298,5 +300,51 @@ func TestRuleVersionPinned(t *testing.T) {
 	want, ok := pinned[base]
 	if !ok || want != hash {
 		t.Errorf("rule set %s is not pinned (pin for %s: %q). If the rules changed, bump \"version\" in aws_cloudtrail.json and pin the new hash", v, base, want)
+	}
+}
+
+// Rules whose records come in uncommon shapes: EC2's XML-shaped flow log
+// calls, and key pairs named by id on delete. Records are synthetic.
+func TestShapes(t *testing.T) {
+	s := MustDefault()
+	const head = `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","awsRegion":"us-east-1","recipientAccountId":"111111111111",`
+	const ec2 = "arn:aws:ec2:us-east-1:111111111111:"
+	cases := []struct {
+		source, name, body string
+		subjects, related  []string
+	}{
+		{"ec2.amazonaws.com", "CreateFlowLogs", `"requestParameters":{"CreateFlowLogsRequest":{"ResourceId":{"tag":1,"content":"vpc-1"},"LogDestination":"arn:aws:logs:us-east-1:111111111111:log-group:example"}},
+			"responseElements":{"CreateFlowLogsResponse":{"flowLogIdSet":{"item":"fl-1"}}}`,
+			[]string{ec2 + "vpc-flow-log/fl-1"}, []string{ec2 + "vpc/vpc-1"}},
+		{"ec2.amazonaws.com", "CreateFlowLogs", `"requestParameters":{"CreateFlowLogsRequest":{"ResourceId":[{"tag":1,"content":"vpc-1"},{"tag":2,"content":"subnet-2"}]}},
+			"responseElements":{"CreateFlowLogsResponse":{"flowLogIdSet":{"item":["fl-1","fl-2"]}}}`,
+			[]string{ec2 + "vpc-flow-log/fl-1", ec2 + "vpc-flow-log/fl-2"}, nil},
+		{"ec2.amazonaws.com", "DeleteFlowLogs", `"requestParameters":{"DeleteFlowLogsRequest":{"FlowLogId":{"tag":1,"content":"fl-1"}}}`,
+			[]string{ec2 + "vpc-flow-log/fl-1"}, nil},
+		{"ec2.amazonaws.com", "CreateKeyPair", `"requestParameters":{"keyName":"example"},"responseElements":{"keyName":"example","keyPairId":"key-1"}`,
+			[]string{ec2 + "key-pair/key-1"}, nil},
+		{"ec2.amazonaws.com", "DeleteKeyPair", `"requestParameters":{"keyPairId":"key-1"},"responseElements":{"keyPairId":"key-1"}`,
+			[]string{ec2 + "key-pair/key-1"}, nil},
+		{"ec2.amazonaws.com", "DeleteKeyPair", `"requestParameters":{"keyName":"example"},"responseElements":{"keyPairId":"key-1"}`,
+			[]string{ec2 + "key-pair/key-1"}, nil},
+		{"ec2.amazonaws.com", "CreateVpc", `"responseElements":{"vpc":{"vpcId":"vpc-1"}}`, []string{ec2 + "vpc/vpc-1"}, nil},
+		{"ec2.amazonaws.com", "AttachVolume", `"requestParameters":{"volumeId":"vol-1","instanceId":"i-1"}`,
+			[]string{ec2 + "volume/vol-1"}, []string{ec2 + "instance/i-1"}},
+		{"cloudtrail.amazonaws.com", "PutEventSelectors", `"requestParameters":{"trailName":"arn:aws:cloudtrail:us-east-1:111111111111:trail/example","eventSelectors":[]}`,
+			[]string{"arn:aws:cloudtrail:us-east-1:111111111111:trail/example"}, nil},
+		{"logs.amazonaws.com", "PutRetentionPolicy", `"requestParameters":{"logGroupName":"/example","retentionInDays":1}`,
+			[]string{"arn:aws:logs:us-east-1:111111111111:log-group:/example"}, nil},
+	}
+	for _, c := range cases {
+		r := rec(t, head+`"eventSource":"`+c.source+`","eventName":"`+c.name+`",`+c.body+`}`)
+		built, errs := s.Lookup(c.source, c.name).Build(r)
+		var subj, rel []string
+		for _, b := range built {
+			subj = append(subj, b.Subject)
+			rel = append(rel, b.Related...)
+		}
+		if len(errs) != 0 || strings.Join(subj, ",") != strings.Join(c.subjects, ",") || (c.related != nil && strings.Join(rel, ",") != strings.Join(c.related, ",")) {
+			t.Errorf("%s: subjects %v related %v errors %v; want %v %v", c.name, subj, rel, errs, c.subjects, c.related)
+		}
 	}
 }

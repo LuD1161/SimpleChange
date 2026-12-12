@@ -13,7 +13,8 @@ import (
 
 // Path is a field reference into a CloudTrail record, such as
 // requestParameters.bucketName or responseElements.instancesSet.items[].instanceId.
-// A "[]" step fans out over every element of a list.
+// A "[]" step fans out over every element of a list; a value that is not a
+// list is one element.
 type Path struct {
 	text  string
 	root  string
@@ -110,9 +111,12 @@ func (p *Path) Values(rec *cloudtrail.Record) []any {
 				continue
 			}
 			if st.fanOut {
+				// Bodies converted from XML (EC2's CreateFlowLogs, say) give
+				// a one-element list as the bare element: fan out over it
+				// as a list of one.
 				list, ok := x.([]any)
 				if !ok {
-					continue
+					list = []any{x}
 				}
 				for _, e := range list {
 					if e != nil {
@@ -162,7 +166,7 @@ var ec2Types = map[string]string{
 	"i": "instance", "sg": "security-group", "vol": "volume", "vpc": "vpc", "subnet": "subnet",
 	"eni": "network-interface", "snap": "snapshot", "igw": "internet-gateway", "rtb": "route-table",
 	"acl": "network-acl", "nat": "natgateway", "eipalloc": "elastic-ip", "lt": "launch-template",
-	"key": "key-pair", "vpce": "vpc-endpoint", "pcx": "vpc-peering-connection", "tgw": "transit-gateway",
+	"key": "key-pair", "fl": "vpc-flow-log", "vpce": "vpc-endpoint", "pcx": "vpc-peering-connection", "tgw": "transit-gateway",
 }
 
 func ec2Resource(id string) (string, error) {

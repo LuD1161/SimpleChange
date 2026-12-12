@@ -260,7 +260,7 @@ func TestMoreCalls(t *testing.T) {
 		mfa    = "arn:aws:iam::" + acct + ":mfa/example-user"
 		bucket = "arn:aws:s3:::example-bucket"
 		snap   = "arn:aws:ec2:us-east-1:" + acct + ":snapshot/snap-0123456789abcdef0"
-		key    = "arn:aws:ec2:us-east-1:" + acct + ":key-pair/example-key"
+		key    = "arn:aws:ec2:us-east-1:" + acct + ":key-pair/key-0123456789abcdef0"
 		fn     = "arn:aws:lambda:us-east-1:" + acct + ":function:example-fn"
 		secret = "EXAMPLE-SECRET-MUST-NOT-APPEAR"
 	)
@@ -322,15 +322,16 @@ func TestMoreCalls(t *testing.T) {
 			[]want{{snap, "ec2_snapshot", "update", `createVolumePermission:add:[{"group":"all"}]`}}},
 		{"ec2", "ModifySnapshotAttribute", `"requestParameters":{"snapshotId":"snap-0123456789abcdef0","createVolumePermission":{"remove":{"items":[{"userId":"222222222222"}]}}}`,
 			[]want{{snap, "ec2_snapshot", "update", `createVolumePermission:remove:[{"userId":"222222222222"}]`}}},
-		{"ec2", "CreateKeyPair", `"requestParameters":{"keyName":"example-key"},"responseElements":{"keyName":"example-key","keyFingerprint":"aa:bb","keyMaterial":"` + secret + `"}`,
-			[]want{{key, "ec2_key_pair", "create", `fingerprint::"aa:bb"`}}},
-		{"ec2", "ImportKeyPair", `"requestParameters":{"keyName":"example-key","publicKeyMaterial":"ssh-ed25519 AAAA"},"responseElements":{"keyFingerprint":"cc:dd"}`,
-			[]want{{key, "ec2_key_pair", "create", `fingerprint::"cc:dd"`}}},
-		{"ec2", "DeleteKeyPair", `"requestParameters":{"keyName":"example-key"}`, []want{{key, "ec2_key_pair", "delete", ""}}},
+		{"ec2", "CreateKeyPair", `"requestParameters":{"keyName":"example-key"},"responseElements":{"keyName":"example-key","keyPairId":"key-0123456789abcdef0","keyFingerprint":"aa:bb","keyMaterial":"` + secret + `"}`,
+			[]want{{key, "ec2_key_pair", "create", `keyName::"example-key",fingerprint::"aa:bb"`}}},
+		{"ec2", "ImportKeyPair", `"requestParameters":{"keyName":"example-key","publicKeyMaterial":"ssh-ed25519 AAAA"},"responseElements":{"keyPairId":"key-0123456789abcdef0","keyFingerprint":"cc:dd"}`,
+			[]want{{key, "ec2_key_pair", "create", `keyName::"example-key",fingerprint::"cc:dd"`}}},
+		{"ec2", "DeleteKeyPair", `"requestParameters":{"keyPairId":"key-0123456789abcdef0"}`, []want{{key, "ec2_key_pair", "delete", ""}}},
+		{"ec2", "DeleteKeyPair", `"requestParameters":{"keyName":"example-key"},"responseElements":{"keyPairId":"key-0123456789abcdef0"}`, []want{{key, "ec2_key_pair", "delete", ""}}},
 		// Tags on an instance land on the instance's own timeline type.
 		{"ec2", "CreateTags", `"requestParameters":{"resourcesSet":{"items":[{"resourceId":"i-0abc"},{"resourceId":"vol-0abc"}]},"tagSet":{"items":[{"key":"k"}]}}`,
 			[]want{{"arn:aws:ec2:us-east-1:" + acct + ":instance/i-0abc", "ec2_instance", "update", `tags:add:{"items":[{"key":"k"}]}`},
-				{"arn:aws:ec2:us-east-1:" + acct + ":volume/vol-0abc", "ec2_resource", "update", `tags:add:{"items":[{"key":"k"}]}`}}},
+				{"arn:aws:ec2:us-east-1:" + acct + ":volume/vol-0abc", "ec2_volume", "update", `tags:add:{"items":[{"key":"k"}]}`}}},
 		// Lambda logs names with an API version; the rule is listed by the base name.
 		{"lambda", "CreateFunction20150331", `"requestParameters":{"functionName":"example-fn","role":"arn:aws:iam::` + acct + `:role/r","runtime":"python3.12","environment":{"variables":{"K":"` + secret + `"}}}`,
 			[]want{{fn, "lambda_function", "create", `role::"arn:aws:iam::` + acct + `:role/r",runtime::"python3.12"`}}},

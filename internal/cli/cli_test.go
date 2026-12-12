@@ -199,7 +199,7 @@ func TestUsageAndErrors(t *testing.T) {
 	if r := sc(t, "help"); r.code != 0 {
 		t.Errorf("help: %+v", r)
 	}
-	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v4+") {
+	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v5+") {
 		t.Errorf("version: %+v", r)
 	}
 	if r := sc(t, "timeline", "ingest", "-h"); r.code != 0 || !strings.Contains(r.stderr, "-window-from") {
