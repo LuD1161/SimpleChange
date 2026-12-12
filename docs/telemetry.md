@@ -13,6 +13,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.records_not_cloudtrail` | Valid JSON from another source; skipped in M1 (AWS only). |
 | `ingest.events_read` | CloudTrail records read. |
 | `ingest.events_read_only` | Calls with readOnly=true and no rule, and calls with no readOnly flag whose name starts with a read prefix of the rule set (Describe, Get, List, ...): reads are not changes. |
+| `ingest.coverage_inputs_joined` | Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside. |
 | `ingest.events_read_only_inferred` | Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix. |
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
 | `ingest.events_unclassified` | Writes the rule set does not list. Counted, never written; names in unclassified_event_names. |

@@ -76,7 +76,9 @@ type Ingest struct {
 	RowsSuccess             atomic.Uint64 // rows with outcome success
 	RowsFailedOutcome       atomic.Uint64 // rows with outcome failure
 	RowsAfterUnknown        atomic.Uint64 // success rows with at least one after_known=false path
-	firstRowNanos           atomic.Int64  // time from run start to the first stored row
+	// input boundaries joined into one coverage claim (ingest joinInputs)
+	CoverageInputsJoined atomic.Uint64
+	firstRowNanos        atomic.Int64 // time from run start to the first stored row
 
 	evidence [numEvidence]atomic.Uint64
 	lag      [lagBuckets]atomic.Uint64
@@ -245,6 +247,7 @@ func Fields() [][2]string {
 		{"ingest.records_not_cloudtrail", "Valid JSON from another source; skipped in M1 (AWS only)."},
 		{"ingest.events_read", "CloudTrail records read."},
 		{"ingest.events_read_only", "Calls with readOnly=true and no rule, and calls with no readOnly flag whose name starts with a read prefix of the rule set (Describe, Get, List, ...): reads are not changes."},
+		{"ingest.coverage_inputs_joined", "Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside."},
 		{"ingest.events_read_only_inferred", "Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix."},
 		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
 		{"ingest.events_unclassified", "Writes the rule set does not list. Counted, never written; names in unclassified_event_names."},
@@ -298,6 +301,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"records_read": ing.RecordsRead.Load(), "records_malformed": ing.RecordsMalformed.Load(),
 			"records_not_cloudtrail": ing.RecordsNotCloudTrail.Load(), "events_read": ing.EventsRead.Load(),
 			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
+			"coverage_inputs_joined":    ing.CoverageInputsJoined.Load(),
 			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "rows_written": ing.RowsWritten.Load(),

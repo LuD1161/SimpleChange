@@ -134,7 +134,10 @@ func TestStopsOnCancelAndStoreError(t *testing.T) {
 		t.Error("store error not returned")
 	}
 	r3 := New(Options{Normalizer: r.opt.Normalizer, Store: coverageFails{store.NewMemory()}})
-	if err := r3.JSONL(ctx, strings.NewReader(create), "x"); err == nil {
+	if err := r3.JSONL(ctx, strings.NewReader(create), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r3.Finish(ctx); err == nil {
 		t.Error("coverage error not returned")
 	}
 	r4 := New(Options{Normalizer: r.opt.Normalizer, Store: coverageFails{store.NewMemory()}, WindowFrom: now.Add(-time.Hour), WindowTo: now})
@@ -260,6 +263,9 @@ func TestOverlongLineCounted(t *testing.T) {
 	if err := r.JSONL(ctx, strings.NewReader(in), "big"); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if tel.RecordsMalformed.Load() != 1 || tel.RowsWritten.Load() != 1 {
 		t.Errorf("malformed %d rows %d", tel.RecordsMalformed.Load(), tel.RowsWritten.Load())
 	}
@@ -294,5 +300,69 @@ func TestOlderRulesSkipped(t *testing.T) {
 	rows, _ := m.EntityRows(ctx, "o", "arn:aws:s3:::b")
 	if len(rows) != 1 || rows[0].NormalizerVersion != "aws.cloudtrail/v5+aaaaaaaaaaaa" {
 		t.Errorf("rows %+v", rows)
+	}
+}
+
+// Consecutive files of one export join into one claim: the boundary between
+// them (here 20 minutes for us-east-1, though the account logged on in
+// eu-west-1) is no wider than gaps the files already span inside. The order
+// the files are given in does not matter. A file after a boundary wider than
+// any gap inside either file is not joined.
+func TestCoverageJoinsConsecutiveFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, recs ...string) string {
+		p := filepath.Join(dir, name)
+		_ = os.WriteFile(p, []byte(strings.Join(recs, "\n")+"\n"), 0o644)
+		return p
+	}
+	a := write("a.jsonl",
+		ctRecord("c", "2026-10-01T09:00:00Z", "us-east-1", "CreateBucket", ""),
+		ctRecord("x1", "2026-10-01T09:40:00Z", "eu-west-1", "GetBucketAcl", ""),
+		ctRecord("p1", "2026-10-01T09:50:50Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`),
+		ctRecord("x2", "2026-10-01T10:05:00Z", "eu-west-1", "GetBucketAcl", ""))
+	b := write("b.jsonl",
+		ctRecord("x3", "2026-10-01T10:05:00Z", "eu-west-1", "GetBucketAcl", ""),
+		ctRecord("p2", "2026-10-01T10:09:31Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`),
+		ctRecord("x4", "2026-10-01T10:30:00Z", "eu-west-1", "GetBucketAcl", ""))
+	late := write("late.jsonl",
+		ctRecord("p3", "2026-10-03T00:00:00Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`))
+	for _, order := range [][]string{{a, b, late}, {late, b, a}} {
+		tel := telemetry.NewIngest(now)
+		r, m := newRun(t, tel, Options{})
+		for _, f := range order {
+			if err := r.File(ctx, f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if tel.CoverageInputsJoined.Load() != 1 {
+			t.Errorf("%d boundaries joined, want 1", tel.CoverageInputsJoined.Load())
+		}
+		e, err := (&view.Reader{Store: m, Rules: rules.MustDefault()}).Entity(ctx, "o", "arn:aws:s3:::b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rv := range e.Rows {
+			b := rv.Changes
+			switch rv.Row.SourceEventID {
+			case "p2":
+				if len(b) == 0 || !b[0].Before.Known || b[0].Before.From != "p1" {
+					t.Errorf("p2 across the joined boundary: %+v", b)
+				}
+			case "p3":
+				if len(b) == 0 || b[0].Before.Reason != view.BeforeCoverageGap {
+					t.Errorf("p3 after a real gap: %+v", b)
+				}
+			}
+		}
+	}
+}
+
+func TestEarlierLater(t *testing.T) {
+	a, b := now, now.Add(time.Second)
+	if earlier(a, b) != a || earlier(b, a) != a || later(a, b) != b || later(b, a) != b {
+		t.Error("earlier/later")
 	}
 }

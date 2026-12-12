@@ -5,12 +5,15 @@
 package ingest
 
 import (
+	"cmp"
 	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,10 +47,12 @@ type Run struct {
 	// older counts events skipped because a newer rule set wrote them.
 	older int
 	// spans holds, for the input being read, each stream's earliest and
-	// latest eventTime. Coverage is claimed per input and per stream from
-	// these, never across inputs: an October file and a December file say
-	// nothing about November.
+	// latest eventTime, and times every eventTime by account. Finish claims
+	// coverage from the inputs read (see joinInputs).
 	spans map[timeline.Stream][2]time.Time
+	times map[string][]int64
+	// inputs are the inputs read so far, for Finish.
+	inputs []input
 	// windowed collects every stream seen when the caller gave the window.
 	windowed map[timeline.Stream]bool
 }
@@ -60,7 +65,21 @@ func New(opt Options) *Run {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, windowed: map[timeline.Stream]bool{}}
+	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string][]int64{},
+		windowed: map[timeline.Stream]bool{}}
+}
+
+// input is what one input showed of each account: its streams' spans, the
+// account's earliest and latest eventTime, and the widest gap between two
+// consecutive eventTimes of the account inside the input.
+type input struct {
+	streams map[timeline.Stream][2]time.Time
+	tenants map[string]tenantSpan
+}
+
+type tenantSpan struct {
+	from, to time.Time
+	widest   time.Duration
 }
 
 // File ingests one file: .json is one JSON document, anything else is JSONL;
@@ -101,9 +120,9 @@ func (r *Run) Document(ctx context.Context, rd io.Reader, ref string) error {
 
 // endInput claims coverage for the input just read. An input that failed
 // part-way claims nothing: what it would have held is unknown.
-func (r *Run) endInput(ctx context.Context, readErr error) error {
-	spans := r.spans
-	r.spans = map[timeline.Stream][2]time.Time{}
+func (r *Run) endInput(_ context.Context, readErr error) error {
+	spans, times := r.spans, r.times
+	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string][]int64{}
 	if readErr != nil {
 		return readErr
 	}
@@ -113,12 +132,108 @@ func (r *Run) endInput(ctx context.Context, readErr error) error {
 		}
 		return nil
 	}
-	for s, sp := range spans {
-		if err := r.claim(ctx, s, sp[0], sp[1]); err != nil {
+	in := input{streams: spans, tenants: make(map[string]tenantSpan, len(times))}
+	for tenant, ts := range times {
+		slices.Sort(ts)
+		var widest int64
+		for i := 1; i < len(ts); i++ {
+			widest = max(widest, ts[i]-ts[i-1])
+		}
+		in.tenants[tenant] = tenantSpan{from: time.Unix(ts[0], 0).UTC(), to: time.Unix(ts[len(ts)-1], 0).UTC(), widest: time.Duration(widest) * time.Second}
+	}
+	r.inputs = append(r.inputs, in)
+	return nil
+}
+
+// joinInputs claims coverage from the inputs of a run read without a
+// window. Each input covers, per stream, its earliest to its latest
+// eventTime: the claim a single file has always made. Inputs of one account
+// join into one claim when the next starts no later than the previous ends
+// plus the widest gap either already spans inside (at least the one-second
+// precision of eventTime): such a boundary is no evidence of a missing
+// file, since a gap that wide is already trusted inside a file. A boundary
+// wider than that is a real gap and is never claimed: an October file and a
+// December file say nothing about November. Joining sorts the inputs by
+// time, so the claim does not depend on the order they were given in.
+func (r *Run) joinInputs(ctx context.Context) error {
+	byTenant := map[string][]int{}
+	for i, in := range r.inputs {
+		for tenant := range in.tenants {
+			byTenant[tenant] = append(byTenant[tenant], i)
+		}
+	}
+	for tenant, idx := range byTenant {
+		slices.SortFunc(idx, func(a, b int) int {
+			return r.inputs[a].tenants[tenant].from.Compare(r.inputs[b].tenants[tenant].from)
+		})
+		var chain []int
+		var reach time.Time
+		var widest time.Duration
+		flush := func() error {
+			if len(chain) > 1 && r.tel != nil {
+				r.tel.CoverageInputsJoined.Add(uint64(len(chain) - 1))
+			}
+			return r.claimChain(ctx, tenant, chain)
+		}
+		for _, i := range idx {
+			ts := r.inputs[i].tenants[tenant]
+			if len(chain) > 0 && ts.from.After(reach.Add(max(widest, ts.widest, time.Second))) {
+				if err := flush(); err != nil {
+					return err
+				}
+				chain = nil
+			}
+			// The boundary to the next input is judged by the inputs on
+			// either side of it, not by every input joined so far.
+			if len(chain) == 0 || ts.to.After(reach) {
+				widest = ts.widest
+			}
+			reach = later(reach, ts.to)
+			chain = append(chain, i)
+		}
+		if err := flush(); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// claimChain claims each stream of the account over the joined inputs.
+func (r *Run) claimChain(ctx context.Context, tenant string, chain []int) error {
+	spans := map[timeline.Stream][2]time.Time{}
+	for _, i := range chain {
+		for s, sp := range r.inputs[i].streams {
+			if s.Tenant != tenant {
+				continue
+			}
+			if cur, ok := spans[s]; ok {
+				sp = [2]time.Time{earlier(cur[0], sp[0]), later(cur[1], sp[1])}
+			}
+			spans[s] = sp
+		}
+	}
+	for _, s := range slices.SortedFunc(maps.Keys(spans), func(a, b timeline.Stream) int {
+		return cmp.Compare(a.Region+"/"+a.EventClass, b.Region+"/"+b.EventClass)
+	}) {
+		if err := r.claim(ctx, s, spans[s][0], spans[s][1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (r *Run) windowGiven() bool { return !r.opt.WindowFrom.IsZero() && !r.opt.WindowTo.IsZero() }
@@ -200,14 +315,16 @@ func (r *Run) observe(rec *cloudtrail.Record) {
 		sp[1] = t
 	}
 	r.spans[s] = sp
+	r.times[s.Tenant] = append(r.times[s.Tenant], t.Unix())
 }
 
-// Finish completes the run. When the caller gave the window the inputs
-// cover (--window-from, --window-to), every stream seen is claimed over that
-// window; otherwise each input already claimed its own streams' spans.
+// Finish completes the run and claims coverage. When the caller gave the
+// window the inputs cover (--window-from, --window-to), every stream seen
+// is claimed over that window; otherwise the inputs' own spans are claimed
+// (joinInputs).
 func (r *Run) Finish(ctx context.Context) error {
 	if !r.windowGiven() {
-		return nil
+		return r.joinInputs(ctx)
 	}
 	for s := range r.windowed {
 		if err := r.claim(ctx, s, r.opt.WindowFrom, r.opt.WindowTo); err != nil {
