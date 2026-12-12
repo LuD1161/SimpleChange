@@ -11,7 +11,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v3+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v4+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -47,7 +47,7 @@ func TestVersionFollowsContent(t *testing.T) {
 
 func TestLoadRejects(t *testing.T) {
 	base := func(events string) string {
-		return `{"source":"aws.cloudtrail","version":1,"entity_types":{"b":{"streams":["management"]}},"events":[` + events + `]}`
+		return `{"source":"aws.cloudtrail","version":1,"secret_fields":["password"],"entity_types":{"b":{"streams":["management"]}},"events":[` + events + `]}`
 	}
 	row := func(extra string) string {
 		return `{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"arn:aws:s3:::{requestParameters.x}"}` + extra + `}]}`
@@ -80,6 +80,17 @@ func TestLoadRejects(t *testing.T) {
 		"when bad field":  base(row(`,"changes":[{"path":"p","when":{"field":"nope","equals":true}}]`)),
 		"when fan-out":    base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a[]","equals":true}}]`)),
 		"when no equals":  base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a"}}]`)),
+		"when both":       base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a","equals":1,"exists":true}}]`)),
+		"no secrets list": `{"source":"a","version":1,"entity_types":{"b":{"streams":["management"]}},"events":[]}`,
+		"secret after":    base(row(`,"changes":[{"path":"p","after":"requestParameters.Password"}]`)),
+		"secret path":     base(row(`,"changes":[{"path":"login/password"}]`)),
+		"secret when":     base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.password","exists":true}}]`)),
+		"secret row when": base(row(`,"when":{"field":"requestParameters.password","exists":true}`)),
+		"row when bad":    base(row(`,"when":{"field":"requestParameters.a"}`)),
+		"row action":      base(row(`,"action":"poke"`)),
+		"suffix pattern":  strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":["s"],"pattern":"("},`, 1),
+		"suffix sources":  strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":[],"pattern":"[0-9]+"},`, 1),
+		"dup arn type":    `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"arn_resource":"ec2:i"},"c":{"streams":["m"],"arn_resource":"ec2:i"}},"events":[]}`,
 	}
 	for name, in := range cases {
 		if _, err := Load([]byte(in)); !errors.Is(err, ErrInvalid) {
@@ -199,6 +210,55 @@ func TestMustDefaultPanicsOnBadData(t *testing.T) {
 	t.Error("MustDefault did not panic")
 }
 
+// Lambda logs event names with an API version; a rule listed by the base
+// name finds them, and only for the sources the rule set names.
+func TestVersionSuffix(t *testing.T) {
+	s := MustDefault()
+	for _, name := range []string{"UpdateFunctionCode", "UpdateFunctionCode20150331v2", "UpdateFunctionCode20150331", "UpdateFunctionCode202224v2"} {
+		if e := s.Lookup("lambda.amazonaws.com", name); e == nil || e.EventName != "UpdateFunctionCode" {
+			t.Errorf("%s: %+v", name, e)
+		}
+	}
+	for _, c := range [][2]string{{"lambda.amazonaws.com", "UpdateFunctionCodeX"}, {"lambda.amazonaws.com", "Nope20150331"}, {"s3.amazonaws.com", "PutBucketPolicy20150331"}} {
+		if e := s.Lookup(c[0], c[1]); e != nil {
+			t.Errorf("%s %s matched %s", c[0], c[1], e.EventName)
+		}
+	}
+	if !s.InferredRead("DescribeSnapshots") || !s.InferredRead("ListFunctions202224") || s.InferredRead("CreateDefaultVpc") {
+		t.Error("read name prefixes")
+	}
+	if s.CreateDefault("s3_bucket", "AccessControlPolicy") == "" || s.CreateDefault("s3_bucket", "bucketPolicy") != "" {
+		t.Error("create_defaults")
+	}
+	for subj, want := range map[string]string{
+		"arn:aws:ec2:us-east-1:111111111111:instance/i-1":        "ec2_instance",
+		"arn:aws:ec2:us-east-1:111111111111:security-group/sg-1": "ec2_security_group",
+		"arn:aws:ec2:us-east-1:111111111111:volume/vol-1":        "ec2_resource",
+		"not-an-arn": "ec2_resource",
+	} {
+		if got := s.refine(subj, "ec2_resource"); got != want {
+			t.Errorf("%s: %s, want %s", subj, got, want)
+		}
+	}
+}
+
+func TestWhenExists(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		exists *bool
+		vals   []any
+		want   bool
+	}{{&yes, []any{"x"}, true}, {&yes, nil, false}, {&yes, []any{nil}, false}, {&no, nil, true}, {&no, []any{"x"}, false}} {
+		w := &When{Field: "requestParameters.q", Exists: c.exists}
+		if err := w.compile(); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.matches(c.vals); got != c.want {
+			t.Errorf("exists %v on %v: %v", *c.exists, c.vals, got)
+		}
+	}
+}
+
 func TestWhenMatches(t *testing.T) {
 	w := &When{Field: "requestParameters.n", Equals: []byte(`{"a":[1,"x"]}`)}
 	if err := w.compile(); err != nil {
@@ -229,6 +289,7 @@ func TestWhenMatches(t *testing.T) {
 var pinned = map[string]string{
 	"aws.cloudtrail/v2": "561e29a2634d",
 	"aws.cloudtrail/v3": "123e409aef0e",
+	"aws.cloudtrail/v4": "1126b06c3f6f",
 }
 
 func TestRuleVersionPinned(t *testing.T) {

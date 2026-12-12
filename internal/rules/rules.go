@@ -19,8 +19,11 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
+	"strings"
+	"unicode"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
@@ -34,13 +37,36 @@ type Set struct {
 	Version     int                   `json:"version"`
 	EntityTypes map[string]EntityType `json:"entity_types"`
 	Events      []*Event              `json:"events"`
+	// VersionSuffix lets an event rule listed by its base name match the
+	// names a service logs with an API version appended.
+	VersionSuffix *VersionSuffix `json:"event_name_version_suffix,omitempty"`
+	// ReadOnlyPrefixes name reads, for records that lack the readOnly flag
+	// (older CloudTrail records): an unlisted call whose name starts with
+	// one of them is counted as a read, not as an unclassified write.
+	ReadOnlyPrefixes []string `json:"read_only_name_prefixes,omitempty"`
+	// SecretFields are record field names whose values are secrets. No
+	// change may take its new value, or a condition, from a field of these
+	// names: a row records that a secret changed, never the secret.
+	SecretFields []string `json:"secret_fields"`
 
 	// NormalizerVersion is written on every row. It joins the declared
 	// version with a hash of the rule file, so any edit to the rules changes
 	// it even if nobody bumps the version number.
 	NormalizerVersion string `json:"-"`
 
-	byKey map[[2]string]*Event
+	byKey  map[[2]string]*Event
+	suffix *regexp.Regexp
+	// byArnResource maps "service:resource type" to the entity type that
+	// declares it (EntityType.ArnResource).
+	byArnResource map[string]string
+}
+
+// VersionSuffix is the API version some services append to event names
+// (Lambda logs UpdateFunctionCode as UpdateFunctionCode20150331v2). Pattern
+// matches the suffix; it is anchored at the end of the name.
+type VersionSuffix struct {
+	Sources []string `json:"sources"`
+	Pattern string   `json:"pattern"`
 }
 
 // EntityType declares an entity type and every stream (event class) that can
@@ -49,6 +75,17 @@ type Set struct {
 type EntityType struct {
 	Summary string   `json:"summary"`
 	Streams []string `json:"streams"`
+	// ArnResource, "service:resource type" (ec2:instance), names this type's
+	// subjects. A row with refine_entity_type takes this type when its
+	// subject has that service and resource type, so a call that names
+	// resources of several types (CreateTags) agrees with the call that
+	// created each one.
+	ArnResource string `json:"arn_resource,omitempty"`
+	// CreateDefaults describes, by path, the documented value the service
+	// gives a path a create does not set, when that value is not "empty"
+	// (a new S3 bucket's owner ACL). The before of the next change is still
+	// known from the create, and shown as this default.
+	CreateDefaults map[string]string `json:"create_defaults,omitempty"`
 }
 
 // Event is the rule for one API call.
@@ -59,6 +96,8 @@ type Event struct {
 	Action      string `json:"action,omitempty"`
 	Why         string `json:"why,omitempty"`
 	Rows        []*Row `json:"rows,omitempty"`
+
+	set *Set
 }
 
 // Row says how to build one timeline row (one subject, or one per element
@@ -68,6 +107,14 @@ type Row struct {
 	Subject    Subject   `json:"subject"`
 	Changes    []*Change `json:"changes,omitempty"`
 	Related    []Subject `json:"related,omitempty"`
+	// RefineEntityType picks the entity type from the subject's ARN when
+	// an entity type declares it (EntityType.ArnResource).
+	RefineEntityType bool `json:"refine_entity_type,omitempty"`
+	// When, if set, limits the row to records that match; Action, if set,
+	// replaces the event's action for this row (DeleteFunction with a
+	// qualifier deletes one version, not the function).
+	When   *When  `json:"when,omitempty"`
+	Action string `json:"action,omitempty"`
 }
 
 // Subject builds an ARN from a template. ArnField names a record field that
@@ -101,11 +148,13 @@ type Change struct {
 }
 
 // When is a condition on one record field: Field (a path such as
-// requestParameters.setAsDefault) must hold exactly Equals. A missing field
-// does not match.
+// requestParameters.setAsDefault) must hold exactly Equals, or, with
+// Exists, must be present (true) or absent (false). A missing field does
+// not match Equals.
 type When struct {
 	Field  string          `json:"field"`
-	Equals json.RawMessage `json:"equals"`
+	Equals json.RawMessage `json:"equals,omitempty"`
+	Exists *bool           `json:"exists,omitempty"`
 
 	field  *Path
 	equals any
@@ -119,14 +168,22 @@ func (w *When) compile() error {
 	if w.field.FansOut() {
 		return errors.New("when: the field may not fan out")
 	}
-	if w.Equals == nil {
-		return errors.New("when: equals is required")
+	if (w.Equals == nil) == (w.Exists == nil) {
+		return errors.New("when: give exactly one of equals and exists")
+	}
+	if w.Exists != nil {
+		return nil
 	}
 	return json.Unmarshal(w.Equals, &w.equals) // already checked to be JSON by the decoder
 }
 
-// matches reports whether the record's field holds the value.
+// matches reports whether the record's field holds the value, or is
+// present or absent as the condition says.
 func (w *When) matches(vals []any) bool {
+	if w.Exists != nil {
+		present := len(vals) > 0 && vals[0] != nil
+		return present == *w.Exists
+	}
 	if len(vals) != 1 {
 		return false
 	}
@@ -177,10 +234,30 @@ func (s *Set) compile() error {
 	if s.Source == "" || s.Version < 1 {
 		return errors.New("source and version (>= 1) are required")
 	}
+	if len(s.SecretFields) == 0 {
+		return errors.New("secret_fields is required: rules must not record secrets")
+	}
+	s.byArnResource = map[string]string{}
 	for name, et := range s.EntityTypes {
 		if len(et.Streams) == 0 {
 			return fmt.Errorf("entity type %s declares no streams", name)
 		}
+		if et.ArnResource != "" {
+			if prev, dup := s.byArnResource[et.ArnResource]; dup {
+				return fmt.Errorf("entity types %s and %s both declare arn_resource %s", prev, name, et.ArnResource)
+			}
+			s.byArnResource[et.ArnResource] = name
+		}
+	}
+	if v := s.VersionSuffix; v != nil {
+		if len(v.Sources) == 0 || v.Pattern == "" {
+			return errors.New("event_name_version_suffix: needs sources and a pattern")
+		}
+		re, err := regexp.Compile("^(.+?)(?:" + v.Pattern + ")$")
+		if err != nil {
+			return fmt.Errorf("event_name_version_suffix: %w", err)
+		}
+		s.suffix = re
 	}
 	s.byKey = map[[2]string]*Event{}
 	for _, e := range s.Events {
@@ -200,6 +277,7 @@ func (s *Set) compile() error {
 }
 
 func (e *Event) compile(s *Set) error {
+	e.set = s
 	if !e.Change {
 		if e.Action != "" || len(e.Rows) > 0 {
 			return errors.New("a non-change has no action or rows")
@@ -219,6 +297,17 @@ func (e *Event) compile(s *Set) error {
 		if _, ok := s.EntityTypes[r.EntityType]; !ok {
 			return fmt.Errorf("entity type %q is not declared", r.EntityType)
 		}
+		if r.Action != "" && !slices.Contains(timeline.Actions, r.Action) {
+			return fmt.Errorf("row action %q is not one of %v", r.Action, timeline.Actions)
+		}
+		if r.When != nil {
+			if err := s.notSecret(r.When.Field); err != nil {
+				return err
+			}
+			if err := r.When.compile(); err != nil {
+				return fmt.Errorf("row: %w", err)
+			}
+		}
 		if err := r.Subject.compile(); err != nil {
 			return fmt.Errorf("subject: %w", err)
 		}
@@ -230,6 +319,16 @@ func (e *Event) compile(s *Set) error {
 		for _, c := range r.Changes {
 			if err := c.compile(); err != nil {
 				return fmt.Errorf("change %q: %w", c.Path, err)
+			}
+			for _, f := range []string{c.After, c.Path} {
+				if err := s.notSecret(f); err != nil {
+					return fmt.Errorf("change %q: %w", c.Path, err)
+				}
+			}
+			if c.When != nil {
+				if err := s.notSecret(c.When.Field); err != nil {
+					return fmt.Errorf("change %q: %w", c.Path, err)
+				}
 			}
 		}
 	}
@@ -289,10 +388,64 @@ func (c *Change) compile() error {
 	return nil
 }
 
+// notSecret rejects a field path or template that names a secret field.
+func (s *Set) notSecret(path string) error {
+	for _, seg := range strings.FieldsFunc(path, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		for _, f := range s.SecretFields {
+			if strings.EqualFold(seg, f) {
+				return fmt.Errorf("%q names the secret field %q: record that it changed, not its value", path, f)
+			}
+		}
+	}
+	return nil
+}
+
 // Lookup returns the rule for one call, or nil when the rule set does not
-// list it.
+// list it. For a source with an API-version suffix, a name with the suffix
+// finds the rule listed by its base name.
 func (s *Set) Lookup(eventSource, eventName string) *Event {
-	return s.byKey[[2]string{eventSource, eventName}]
+	if e := s.byKey[[2]string{eventSource, eventName}]; e != nil {
+		return e
+	}
+	if s.suffix == nil || !slices.Contains(s.VersionSuffix.Sources, eventSource) {
+		return nil
+	}
+	if m := s.suffix.FindStringSubmatch(eventName); m != nil {
+		return s.byKey[[2]string{eventSource, m[1]}]
+	}
+	return nil
+}
+
+// InferredRead reports whether a call with no readOnly flag is a read by
+// its name (ReadOnlyPrefixes).
+func (s *Set) InferredRead(eventName string) bool {
+	for _, p := range s.ReadOnlyPrefixes {
+		if strings.HasPrefix(eventName, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// CreateDefault returns the documented value a create of the entity type
+// gives a path it does not set, or "" when that value is empty.
+func (s *Set) CreateDefault(entityType, path string) string {
+	return s.EntityTypes[entityType].CreateDefaults[path]
+}
+
+// refine returns the entity type a subject ARN declares, or def.
+func (s *Set) refine(subject, def string) string {
+	parts := strings.SplitN(subject, ":", 6)
+	if len(parts) < 6 {
+		return def
+	}
+	typ, _, _ := strings.Cut(parts[5], "/")
+	if t, ok := s.byArnResource[parts[2]+":"+typ]; ok {
+		return t
+	}
+	return def
 }
 
 // Streams returns the event classes an entity type declares.

@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -75,7 +77,14 @@ func Rules(rs *rules.Set) string {
 	b.WriteString(header)
 	fmt.Fprintf(&b, "# AWS CloudTrail rule set\n\nSource `%s`, version %d. Rows carry `normalizer_version` = `%s`.\n\n", rs.Source, rs.Version, rs.NormalizerVersion)
 	b.WriteString("The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.\n\n")
-	b.WriteString("## Entity types\n\n| Type | What | Streams |\n|---|---|---|\n")
+	if v := rs.VersionSuffix; v != nil {
+		fmt.Fprintf(&b, "Calls of %s may carry an API version after the name (pattern `%s`): a rule listed by the base name matches them.\n\n", strings.Join(v.Sources, ", "), v.Pattern)
+	}
+	if len(rs.ReadOnlyPrefixes) > 0 {
+		fmt.Fprintf(&b, "Older records have no `readOnly` flag. An unlisted call without it whose name starts with %s is counted as a read; any other is counted as unclassified.\n\n", "`"+strings.Join(rs.ReadOnlyPrefixes, "`, `")+"`")
+	}
+	fmt.Fprintf(&b, "No change takes its value from a field named %s: a row records that a secret changed, never the secret. Loading the rule set fails otherwise.\n\n", "`"+strings.Join(rs.SecretFields, "`, `")+"`")
+	b.WriteString("## Entity types\n\n| Type | What | Streams | Notes |\n|---|---|---|---|\n")
 	types := make([]string, 0, len(rs.EntityTypes))
 	for t := range rs.EntityTypes {
 		types = append(types, t)
@@ -83,7 +92,14 @@ func Rules(rs *rules.Set) string {
 	sort.Strings(types)
 	for _, t := range types {
 		et := rs.EntityTypes[t]
-		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", t, et.Summary, strings.Join(et.Streams, ", "))
+		var notes []string
+		if et.ArnResource != "" {
+			notes = append(notes, fmt.Sprintf("subjects of resource type `%s`", et.ArnResource))
+		}
+		for _, p := range slices.Sorted(maps.Keys(et.CreateDefaults)) {
+			notes = append(notes, fmt.Sprintf("a create leaves `%s` as %s", p, et.CreateDefaults[p]))
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", t, et.Summary, strings.Join(et.Streams, ", "), strings.Join(notes, "; "))
 	}
 	b.WriteString("\n## Calls\n\n| Event source | Event name | Change | Action | Subject | Paths (op, new value from) | Notes |\n|---|---|---|---|---|---|---|\n")
 	for _, e := range rs.Sorted() {
@@ -99,6 +115,15 @@ func Rules(rs *rules.Set) string {
 			}
 			if r.Subject.Fallback != "" {
 				s += fmt.Sprintf(" (else `%s`)", r.Subject.Fallback)
+			}
+			if r.RefineEntityType {
+				s += " (entity type from the resource type)"
+			}
+			if r.When != nil {
+				s += " " + whenText(r.When)
+			}
+			if r.Action != "" {
+				s += fmt.Sprintf(" (action %s)", r.Action)
 			}
 			subj = append(subj, s)
 			for _, c := range r.Changes {
@@ -116,7 +141,7 @@ func Rules(rs *rules.Set) string {
 					from = "`" + string(c.Value) + "`"
 				}
 				if c.When != nil {
-					from += fmt.Sprintf(", only when `%s` is `%s`", c.When.Field, c.When.Equals)
+					from += ", " + whenText(c.When)
 				}
 				paths = append(paths, fmt.Sprintf("`%s` (%s, %s)", c.Path, op, from))
 			}
@@ -143,4 +168,16 @@ func Telemetry() string {
 		fmt.Fprintf(&b, "| `%s` | %s |\n", f[0], cell(f[1]))
 	}
 	return b.String()
+}
+
+// whenText describes a condition.
+func whenText(w *rules.When) string {
+	switch {
+	case w.Exists == nil:
+		return fmt.Sprintf("only when `%s` is `%s`", w.Field, w.Equals)
+	case *w.Exists:
+		return fmt.Sprintf("only when `%s` is present", w.Field)
+	default:
+		return fmt.Sprintf("only when `%s` is absent", w.Field)
+	}
 }

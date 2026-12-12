@@ -46,8 +46,15 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			tel.EventsReadOnly.Add(1)
 		}
 		return nil, ReadOnly
+	case rule == nil && rec.ReadOnly == nil && n.Rules.InferredRead(rec.EventName):
+		// Older records lack readOnly; a Describe/Get/List name is a read.
+		if tel != nil {
+			tel.EventsReadOnly.Add(1)
+			tel.EventsReadOnlyInferred.Add(1)
+		}
+		return nil, ReadOnly
 	case rule == nil:
-		tel.Unclassified(rec.EventSource, rec.EventName)
+		tel.Unclassified(rec.EventSource, rec.EventName, rec.ReadOnly == nil)
 		return nil, Unclassified
 	case !rule.Change:
 		if tel != nil {
@@ -78,7 +85,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 		}
 		seen[b.Subject] = true
 		changed := b.Changes
-		if len(changed) == 0 && rule.Action != "create" && rule.Action != "delete" {
+		if len(changed) == 0 && b.Action != "create" && b.Action != "delete" {
 			// The log says only that something changed.
 			changed = []timeline.Changed{{Path: timeline.AnyPath}}
 		}
@@ -88,7 +95,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			SourceEventID: rec.EventID, EventClass: rec.EventClass(),
 			OccurredAt: occurred, ObservedAt: observedAt.UTC(),
 			Outcome: outcome, ErrorCode: rec.ErrorCode,
-			Action: rule.Action, SourceAction: rec.EventName,
+			Action: b.Action, SourceAction: rec.EventName,
 			Changed: changed, Actor: actor, Related: b.Related,
 			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
 		})
@@ -105,7 +112,11 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 		for i := range rows {
 			r := &rows[i]
 			tel.Evidence(evidence)
-			tel.Lag(r.ObservedAt.Sub(r.OccurredAt))
+			if r.IngestMode == timeline.ModeLive {
+				// A backfill row's lag is the age of the file, not the
+				// delay of the pipeline.
+				tel.Lag(r.ObservedAt.Sub(r.OccurredAt))
+			}
 			if !r.Succeeded() {
 				tel.RowsFailedOutcome.Add(1)
 				continue

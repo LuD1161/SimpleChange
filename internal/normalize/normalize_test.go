@@ -97,7 +97,11 @@ func TestResults(t *testing.T) {
 		rows int
 	}{
 		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"GetBucketAcl","readOnly":true}`, ReadOnly, 0},
-		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketCors","readOnly":false}`, Unclassified, 0},
+		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketReplication","readOnly":false}`, Unclassified, 0},
+		// Older records have no readOnly flag: a read name prefix makes a read,
+		// any other name stays unclassified, counted as flag-less.
+		{`{` + head + `,"eventSource":"ec2.amazonaws.com","eventName":"DescribeSnapshots"}`, ReadOnly, 0},
+		{`{` + head + `,"eventSource":"ec2.amazonaws.com","eventName":"CreateDefaultVpc"}`, Unclassified, 0},
 		{`{` + head + `,"eventSource":"signin.amazonaws.com","eventName":"ConsoleLogin"}`, NotChange, 0},
 		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","errorCode":"AccessDenied","requestParameters":{"bucketName":"b","bucketPolicy":{}}}`, Change, 1},
 		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","requestParameters":{}}`, Change, 0},
@@ -111,16 +115,17 @@ func TestResults(t *testing.T) {
 			t.Errorf("case %d: result %d rows %d, want %d rows %d", i, res, len(rows), c.want, c.rows)
 		}
 	}
-	if tel.EventsReadOnly.Load() != 1 || tel.EventsUnclassified.Load() != 1 || tel.EventsNotChange.Load() != 1 ||
+	if tel.EventsReadOnly.Load() != 2 || tel.EventsReadOnlyInferred.Load() != 1 || tel.EventsUnclassified.Load() != 2 ||
+		tel.EventsUnclassifiedReadOnlyUnknown.Load() != 1 || tel.EventsNotChange.Load() != 1 ||
 		tel.EventsSubjectError.Load() != 2 || tel.RowsFailedOutcome.Load() != 1 || tel.RowsAfterUnknown.Load() != 1 {
 		t.Errorf("counters: %+v", telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil).Ingest)
 	}
 	// The whole-entity path: ModifyInstanceAttribute says only that the instance changed.
-	rows, _ := n.Normalize(parse(t, cases[6].rec), "ref", observed)
+	rows, _ := n.Normalize(parse(t, cases[8].rec), "ref", observed)
 	if rows[0].Changed[0].Path != timeline.AnyPath || rows[0].Changed[0].AfterKnown {
 		t.Errorf("ModifyInstanceAttribute changed %+v", rows[0].Changed)
 	}
-	failed, _ := n.Normalize(parse(t, cases[3].rec), "ref", observed)
+	failed, _ := n.Normalize(parse(t, cases[5].rec), "ref", observed)
 	if failed[0].Outcome != timeline.OutcomeFailure || failed[0].ErrorCode != "AccessDenied" {
 		t.Errorf("failed call: %+v", failed[0])
 	}
@@ -240,6 +245,149 @@ func TestCloudFormationStacks(t *testing.T) {
 		}
 		if strings.Join(got, ",") != strings.Join(c.paths, ",") {
 			t.Errorf("%s: paths %v, want %v", c.rec[:30], got, c.paths)
+		}
+	}
+}
+
+// Each call the rule set lists makes the rows it says, and no row ever
+// carries a secret the record holds (a private key, a password).
+func TestMoreCalls(t *testing.T) {
+	const (
+		acct   = "111111111111"
+		user   = "arn:aws:iam::" + acct + ":user/example-user"
+		group  = "arn:aws:iam::" + acct + ":group/example-group"
+		policy = "arn:aws:iam::" + acct + ":policy/example-policy"
+		mfa    = "arn:aws:iam::" + acct + ":mfa/example-user"
+		bucket = "arn:aws:s3:::example-bucket"
+		snap   = "arn:aws:ec2:us-east-1:" + acct + ":snapshot/snap-0123456789abcdef0"
+		key    = "arn:aws:ec2:us-east-1:" + acct + ":key-pair/example-key"
+		fn     = "arn:aws:lambda:us-east-1:" + acct + ":function:example-fn"
+		secret = "EXAMPLE-SECRET-MUST-NOT-APPEAR"
+	)
+	type want struct {
+		subject, entityType, action string
+		paths                       string // path:op:after, ...
+	}
+	cases := []struct {
+		source, name, body string
+		want               []want
+	}{
+		// A canned ACL given with the create is the bucket's ACL; without one
+		// the create sets no ACL change (the default is documented instead).
+		{"s3", "CreateBucket", `"requestParameters":{"bucketName":"example-bucket","x-amz-acl":["public-read"]}`,
+			[]want{{bucket, "s3_bucket", "create", `AccessControlPolicy::["public-read"]`}}},
+		{"s3", "CreateBucket", `"requestParameters":{"bucketName":"example-bucket"}`, []want{{bucket, "s3_bucket", "create", ""}}},
+		{"iam", "CreatePolicy", `"requestParameters":{"policyName":"example-policy","policyDocument":"{}"},"responseElements":{"policy":{"arn":"` + policy + `","defaultVersionId":"v1"}}`,
+			[]want{{policy, "iam_policy", "create", `policyDocument::"{}",defaultVersionId::"v1"`}}},
+		{"iam", "DeletePolicy", `"requestParameters":{"policyArn":"` + policy + `"}`, []want{{policy, "iam_policy", "delete", ""}}},
+		{"iam", "CreateLoginProfile", `"requestParameters":{"userName":"example-user","password":"` + secret + `","passwordResetRequired":true}`,
+			[]want{{user, "iam_user", "grant", `loginProfile::true,passwordResetRequired::true`}}},
+		{"iam", "UpdateLoginProfile", `"requestParameters":{"userName":"example-user","password":"` + secret + `"}`,
+			[]want{{user, "iam_user", "update", `loginProfile/credential::?`}}},
+		{"iam", "DeleteLoginProfile", `"requestParameters":{"userName":"example-user"}`, []want{{user, "iam_user", "revoke", `loginProfile::false`}}},
+		{"iam", "UpdateAccessKey", `"requestParameters":{"userName":"example-user","accessKeyId":"AKIAEXAMPLE","status":"Inactive"}`,
+			[]want{{user, "iam_user", "update", `accessKeys/AKIAEXAMPLE/status::"Inactive"`}}},
+		{"iam", "CreateVirtualMFADevice", `"requestParameters":{"virtualMFADeviceName":"example-user"},"responseElements":{"virtualMFADevice":{"serialNumber":"` + mfa + `","base32StringSeed":"` + secret + `"}}`,
+			[]want{{mfa, "iam_mfa_device", "create", ""}}},
+		{"iam", "DeleteVirtualMFADevice", `"requestParameters":{"serialNumber":"` + mfa + `"}`, []want{{mfa, "iam_mfa_device", "delete", ""}}},
+		{"iam", "EnableMFADevice", `"requestParameters":{"userName":"example-user","serialNumber":"` + mfa + `","authenticationCode1":"` + secret + `"}`,
+			[]want{{user, "iam_user", "enable", `mfaDevices:add:"` + mfa + `"`}}},
+		{"iam", "DeactivateMFADevice", `"requestParameters":{"userName":"example-user","serialNumber":"` + mfa + `"}`,
+			[]want{{user, "iam_user", "disable", `mfaDevices:remove:"` + mfa + `"`}}},
+		{"iam", "PutUserPolicy", `"requestParameters":{"userName":"example-user","policyName":"p","policyDocument":"{}"}`,
+			[]want{{user, "iam_user", "update", `inlinePolicies/p::"{}"`}}},
+		{"iam", "DeleteUserPolicy", `"requestParameters":{"userName":"example-user","policyName":"p"}`, []want{{user, "iam_user", "update", `inlinePolicies/p::null`}}},
+		{"iam", "CreateGroup", `"requestParameters":{"groupName":"example-group"}`, []want{{group, "iam_group", "create", ""}}},
+		{"iam", "DeleteGroup", `"requestParameters":{"groupName":"example-group"}`, []want{{group, "iam_group", "delete", ""}}},
+		{"iam", "PutGroupPolicy", `"requestParameters":{"groupName":"example-group","policyName":"p","policyDocument":"{}"}`,
+			[]want{{group, "iam_group", "update", `inlinePolicies/p::"{}"`}}},
+		{"iam", "DeleteGroupPolicy", `"requestParameters":{"groupName":"example-group","policyName":"p"}`, []want{{group, "iam_group", "update", `inlinePolicies/p::null`}}},
+		{"iam", "AttachGroupPolicy", `"requestParameters":{"groupName":"example-group","policyArn":"` + policy + `"}`,
+			[]want{{group, "iam_group", "update", `attachedPolicies:add:"` + policy + `"`}}},
+		{"iam", "DetachGroupPolicy", `"requestParameters":{"groupName":"example-group","policyArn":"` + policy + `"}`,
+			[]want{{group, "iam_group", "update", `attachedPolicies:remove:"` + policy + `"`}}},
+		{"s3", "PutBucketWebsite", `"requestParameters":{"bucketName":"example-bucket","WebsiteConfiguration":{"IndexDocument":{"Suffix":"index.html"}}}`,
+			[]want{{bucket, "s3_bucket", "update", `WebsiteConfiguration::{"IndexDocument":{"Suffix":"index.html"}}`}}},
+		{"s3", "DeleteBucketWebsite", `"requestParameters":{"bucketName":"example-bucket"}`, []want{{bucket, "s3_bucket", "update", `WebsiteConfiguration::null`}}},
+		{"s3", "PutBucketCors", `"requestParameters":{"bucketName":"example-bucket","CORSConfiguration":{}}`, []want{{bucket, "s3_bucket", "update", `CORSConfiguration::{}`}}},
+		{"s3", "DeleteBucketCors", `"requestParameters":{"bucketName":"example-bucket"}`, []want{{bucket, "s3_bucket", "update", `CORSConfiguration::null`}}},
+		{"s3", "PutBucketNotification", `"requestParameters":{"bucketName":"example-bucket","NotificationConfiguration":{}}`,
+			[]want{{bucket, "s3_bucket", "update", `NotificationConfiguration::{}`}}},
+		{"s3", "PutBucketNotificationConfiguration", `"requestParameters":{"bucketName":"example-bucket","NotificationConfiguration":{}}`,
+			[]want{{bucket, "s3_bucket", "update", `NotificationConfiguration::{}`}}},
+		{"ec2", "CreateSnapshot", `"requestParameters":{"volumeId":"vol-1"},"responseElements":{"snapshotId":"snap-0123456789abcdef0"}`,
+			[]want{{snap, "ec2_snapshot", "create", ""}}},
+		{"ec2", "DeleteSnapshot", `"requestParameters":{"snapshotId":"snap-0123456789abcdef0"}`, []want{{snap, "ec2_snapshot", "delete", ""}}},
+		{"ec2", "ModifySnapshotAttribute", `"requestParameters":{"snapshotId":"snap-0123456789abcdef0","attributeType":"CREATE_VOLUME_PERMISSION","createVolumePermission":{"add":{"items":[{"group":"all"}]}}}`,
+			[]want{{snap, "ec2_snapshot", "update", `createVolumePermission:add:[{"group":"all"}]`}}},
+		{"ec2", "ModifySnapshotAttribute", `"requestParameters":{"snapshotId":"snap-0123456789abcdef0","createVolumePermission":{"remove":{"items":[{"userId":"222222222222"}]}}}`,
+			[]want{{snap, "ec2_snapshot", "update", `createVolumePermission:remove:[{"userId":"222222222222"}]`}}},
+		{"ec2", "CreateKeyPair", `"requestParameters":{"keyName":"example-key"},"responseElements":{"keyName":"example-key","keyFingerprint":"aa:bb","keyMaterial":"` + secret + `"}`,
+			[]want{{key, "ec2_key_pair", "create", `fingerprint::"aa:bb"`}}},
+		{"ec2", "ImportKeyPair", `"requestParameters":{"keyName":"example-key","publicKeyMaterial":"ssh-ed25519 AAAA"},"responseElements":{"keyFingerprint":"cc:dd"}`,
+			[]want{{key, "ec2_key_pair", "create", `fingerprint::"cc:dd"`}}},
+		{"ec2", "DeleteKeyPair", `"requestParameters":{"keyName":"example-key"}`, []want{{key, "ec2_key_pair", "delete", ""}}},
+		// Tags on an instance land on the instance's own timeline type.
+		{"ec2", "CreateTags", `"requestParameters":{"resourcesSet":{"items":[{"resourceId":"i-0abc"},{"resourceId":"vol-0abc"}]},"tagSet":{"items":[{"key":"k"}]}}`,
+			[]want{{"arn:aws:ec2:us-east-1:" + acct + ":instance/i-0abc", "ec2_instance", "update", `tags:add:{"items":[{"key":"k"}]}`},
+				{"arn:aws:ec2:us-east-1:" + acct + ":volume/vol-0abc", "ec2_resource", "update", `tags:add:{"items":[{"key":"k"}]}`}}},
+		// Lambda logs names with an API version; the rule is listed by the base name.
+		{"lambda", "CreateFunction20150331", `"requestParameters":{"functionName":"example-fn","role":"arn:aws:iam::` + acct + `:role/r","runtime":"python3.12","environment":{"variables":{"K":"` + secret + `"}}}`,
+			[]want{{fn, "lambda_function", "create", `role::"arn:aws:iam::` + acct + `:role/r",runtime::"python3.12"`}}},
+		{"lambda", "DeleteFunction20150331", `"requestParameters":{"functionName":"example-fn"}`, []want{{fn, "lambda_function", "delete", ""}}},
+		{"lambda", "DeleteFunction20150331", `"requestParameters":{"functionName":"example-fn","qualifier":"3"}`,
+			[]want{{fn, "lambda_function", "update", `versions:remove:"3"`}}},
+		{"lambda", "PublishVersion20150331", `"requestParameters":{"functionName":"example-fn"},"responseElements":{"version":"4"}`,
+			[]want{{fn, "lambda_function", "update", `versions:add:"4"`}}},
+		{"lambda", "AddPermission20150331v2", `"requestParameters":{"functionName":"example-fn","statementId":"s1"},"responseElements":{"statement":"{}"}`,
+			[]want{{fn, "lambda_function", "update", `resourcePolicy/s1::"{}"`}}},
+		{"lambda", "RemovePermission20150331v2", `"requestParameters":{"functionName":"example-fn","statementId":"s1"}`,
+			[]want{{fn, "lambda_function", "update", `resourcePolicy/s1::null`}}},
+		{"lambda", "UpdateFunctionCode20150331v2", `"requestParameters":{"functionName":"example-fn"}`, []want{{fn, "lambda_function", "update", `code::?`}}},
+	}
+	n := newN(nil)
+	for _, c := range cases {
+		rec := `{` + head + `,"eventSource":"` + c.source + `.amazonaws.com","eventName":"` + c.name + `",` + c.body + `}`
+		rows, res := n.Normalize(parse(t, rec), "ref", observed)
+		if res != Change || len(rows) != len(c.want) {
+			t.Errorf("%s: result %v, %d rows, want %d", c.name, res, len(rows), len(c.want))
+			continue
+		}
+		for i, w := range c.want {
+			r := rows[i]
+			var paths []string
+			for _, ch := range r.Changed {
+				after := "?"
+				if ch.AfterKnown {
+					after = string(ch.After)
+				}
+				paths = append(paths, ch.Path+":"+ch.Op+":"+after)
+			}
+			got := want{r.Subject, r.EntityType, r.Action, strings.Join(paths, ",")}
+			if got != w {
+				t.Errorf("%s row %d:\n got %+v\nwant %+v", c.name, i, got, w)
+			}
+			if b, _ := json.Marshal(r); strings.Contains(string(b), secret) {
+				t.Errorf("%s: a row holds the secret: %s", c.name, b)
+			}
+		}
+	}
+}
+
+// Lag is the pipeline's delay, so only live rows go into the histogram: a
+// backfill row's lag is the age of the file.
+func TestLagLiveOnly(t *testing.T) {
+	rec := `{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","requestParameters":{"bucketName":"b","bucketPolicy":{}}}`
+	for mode, want := range map[timeline.Mode]int{timeline.ModeBackfill: 0, timeline.ModeLive: 1} {
+		tel := telemetry.NewIngest(observed)
+		n := &Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: mode, Tel: tel}
+		n.Normalize(parse(t, rec), "ref", observed)
+		got := 0
+		for _, v := range telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil).LagSeconds {
+			got += int(v)
+		}
+		if got != want {
+			t.Errorf("%s: %d rows in the lag histogram, want %d", mode, got, want)
 		}
 	}
 }

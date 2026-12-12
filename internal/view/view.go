@@ -56,6 +56,10 @@ type Before struct {
 	// source_event_id, whether or not the row carried the value), or
 	// CandidateUnknown for a value before the tie that is not known.
 	OneOf []string `json:"one_of,omitempty"`
+	// Default, for a known before that a create left as the service's
+	// default, describes that documented default (the create record does
+	// not show it).
+	Default string `json:"default,omitempty"`
 }
 
 // ChangedView is one changed path with its derived before.
@@ -296,6 +300,7 @@ type pathState struct {
 	at     time.Time
 	reason string
 	oneOf  []string // after a same-second tie on the path: the tie's rows
+	dflt   string   // a create's documented default for the path (rules.CreateDefault)
 }
 
 // builder carries the state of one Build.
@@ -305,7 +310,10 @@ type builder struct {
 	covered func(from, to time.Time) bool // every stream read, and no trail stopped, over the span
 	states  map[string]pathState
 	initial pathState
-	open    bool
+	// createDefault is the documented default a create gives a path it
+	// does not set, when that is not empty.
+	createDefault func(path string) string
+	open          bool
 	// tiePaths are the paths whose value after the current same-second
 	// group depends on the order of its rows; tiePre is each one's state
 	// before the group's first update, captured once (tieSeen).
@@ -337,7 +345,12 @@ func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Se
 			e.CoveredFrom = &t
 		}
 	}
-	b := &builder{e: e, tel: tel, covered: func(from, to time.Time) bool {
+	b := &builder{e: e, tel: tel, createDefault: func(p string) string {
+		if rs == nil {
+			return ""
+		}
+		return rs.CreateDefault(e.EntityType, p)
+	}, covered: func(from, to time.Time) bool {
 		for _, s := range streams {
 			if !cov.Covered(s, from, to) || cov.stopped(s, from, to) {
 				return false
@@ -548,19 +561,12 @@ func (b *builder) add(r *timeline.Row) {
 		// group is its state now, whichever row of the tie touches it first.
 		b.tieSeen = true
 		for p := range b.tiePaths {
-			st, ok := b.states[p]
-			if !ok {
-				st = b.initial
-			}
-			b.tiePre[p] = st
+			b.tiePre[p] = b.state(p)
 		}
 	}
 	for j := range rv.Changes {
 		c := &rv.Changes[j]
-		st, ok := b.states[c.Path]
-		if !ok {
-			st = b.initial
-		}
+		st := b.state(c.Path)
 		tp, tie := b.tiePaths[c.Path]
 		if tie {
 			c.Before = b.tieBefore(r, c.Path, tp)
@@ -580,6 +586,21 @@ func (b *builder) add(r *timeline.Row) {
 		}
 		b.states[c.Path] = next // a tie path is settled after the group (settleTie)
 	}
+}
+
+// state is a path's state now: what the last row that wrote it left, else
+// the lifetime's initial state. A path a create did not set holds the
+// service's default, which is empty unless the rule set documents another
+// (a new bucket's owner ACL).
+func (b *builder) state(path string) pathState {
+	if st, ok := b.states[path]; ok {
+		return st
+	}
+	st := b.initial
+	if st.known {
+		st.dflt = b.createDefault(path)
+	}
+	return st
 }
 
 // settleTie sets the state of every tie path after a same-second group:
@@ -613,7 +634,7 @@ func (b *builder) before(st pathState, t time.Time) *Before {
 	}
 	if st.known {
 		if b.covered(st.at, t) {
-			bf.From, bf.FromAt = st.from, st.at
+			bf.From, bf.FromAt, bf.Default = st.from, st.at, st.dflt
 		} else {
 			bf.Known, bf.Reason = false, BeforeCoverageGap
 		}

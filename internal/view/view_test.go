@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -837,4 +838,26 @@ func (trailErrStore) Subjects(context.Context, string) ([]string, error) {
 
 func (trailErrStore) EntityRows(context.Context, string, string) ([]timeline.Row, error) {
 	return nil, errors.New("down")
+}
+
+// A new bucket has an owner ACL the create record does not show: the ACL's
+// before right after the create is known from the create and described as
+// the documented default, not as empty. A path the create leaves empty (the
+// bucket policy) has no default text.
+func TestCreateDefault(t *testing.T) {
+	e := Build("o", subject, []timeline.Row{
+		mk("c0", 0, "create"),
+		mk("a1", 1, "update", path("AccessControlPolicy", true)),
+		mk("p1", 2, "update", path("bucketPolicy", true)),
+		mk("a2", 3, "update", path("AccessControlPolicy", true)),
+	}, all, rs, nil)
+	if b := before(t, e, "a1", "AccessControlPolicy"); !b.Known || b.From != "c0" || !strings.Contains(b.Default, "FULL_CONTROL") {
+		t.Errorf("ACL after create: %+v, want known from c0 as the owner default", b)
+	}
+	if b := before(t, e, "p1", "bucketPolicy"); !b.Known || b.From != "c0" || b.Default != "" {
+		t.Errorf("policy after create: %+v, want known from c0, empty", b)
+	}
+	if b := before(t, e, "a2", "AccessControlPolicy"); !b.Known || b.From != "a1" || b.Default != "" {
+		t.Errorf("ACL after a1: %+v, want known from a1", b)
+	}
 }

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata/golden")
@@ -196,7 +198,7 @@ func TestUsageAndErrors(t *testing.T) {
 	if r := sc(t, "help"); r.code != 0 {
 		t.Errorf("help: %+v", r)
 	}
-	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v3+") {
+	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v4+") {
 		t.Errorf("version: %+v", r)
 	}
 	if r := sc(t, "timeline", "ingest", "-h"); r.code != 0 || !strings.Contains(r.stderr, "-window-from") {
@@ -419,5 +421,26 @@ func TestDirSyncFailureWarns(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "s.jsonl")); err != nil {
 		t.Errorf("state not written: %v", err)
+	}
+}
+
+func TestBeforeText(t *testing.T) {
+	at := time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		b    *view.Before
+		want string
+	}{
+		{nil, "n/a"},
+		{&view.Before{Known: true, From: "c0", FromAt: at, Default: "private"}, "the default when c0 created it"},
+		{&view.Before{Known: true, From: "w1", FromAt: at}, "from w1 at"},
+		{&view.Before{Reason: view.BeforeCoverageGap}, "coverage gap"},
+		{&view.Before{Reason: view.BeforeLifetimeStart}, "lifetime began"},
+		{&view.Before{Reason: view.BeforeOrderAmbiguous, OneOf: []string{"a", "b"}}, "one of the values from a, b"},
+		{&view.Before{Reason: view.BeforeOrderAmbiguous}, "cannot be ordered"},
+		{&view.Before{Reason: view.BeforeNotInLog}, "not in the log"},
+	} {
+		if got := beforeText(c.b); !strings.Contains(got, c.want) {
+			t.Errorf("%+v: %q, want %q", c.b, got, c.want)
+		}
 	}
 }

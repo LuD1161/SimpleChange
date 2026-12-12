@@ -12,9 +12,11 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.records_malformed` | Items that are not valid JSON or lack eventID, eventSource, eventName or eventTime. |
 | `ingest.records_not_cloudtrail` | Valid JSON from another source; skipped in M1 (AWS only). |
 | `ingest.events_read` | CloudTrail records read. |
-| `ingest.events_read_only` | Calls with readOnly=true and no rule: reads are not changes. |
+| `ingest.events_read_only` | Calls with readOnly=true and no rule, and calls with no readOnly flag whose name starts with a read prefix of the rule set (Describe, Get, List, ...): reads are not changes. |
+| `ingest.events_read_only_inferred` | Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix. |
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
 | `ingest.events_unclassified` | Writes the rule set does not list. Counted, never written; names in unclassified_event_names. |
+| `ingest.events_unclassified_readonly_unknown` | Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |
 | `ingest.events_subject_error` | Successful changes whose subject could not be built from the record (a rule or record problem worth a look). |
 | `ingest.events_failed_no_subject` | Failed calls with no subject, so no row: a failed create (RunInstances, CreateSecurityGroup) whose resource id would only be in the response, which is null. Nothing was created. |
@@ -27,7 +29,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.rows_failed_outcome` | Rows with outcome failure (stored, never a change). |
 | `ingest.rows_after_unknown` | Success rows with at least one path whose new value is not in the log. |
 | `actor_evidence.<kind>` | Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other. |
-| `lag_seconds_histogram.<le>` | Rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). |
+| `lag_seconds_histogram.<le>` | Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline. |
 | `read.entities` | Entities built at read time. |
 | `read.rows` | Rows read. |
 | `read.incarnations` | Incarnations derived. |

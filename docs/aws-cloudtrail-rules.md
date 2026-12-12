@@ -2,26 +2,35 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 3. Rows carry `normalizer_version` = `aws.cloudtrail/v3+123e409aef0e`.
+Source `aws.cloudtrail`, version 4. Rows carry `normalizer_version` = `aws.cloudtrail/v4+1126b06c3f6f`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 
+Calls of lambda.amazonaws.com may carry an API version after the name (pattern `[0-9]{6,8}(v[0-9]+)?`): a rule listed by the base name matches them.
+
+Older records have no `readOnly` flag. An unlisted call without it whose name starts with `Describe`, `Get`, `List`, `Head`, `Lookup`, `BatchGet` is counted as a read; any other is counted as unclassified.
+
+No change takes its value from a field named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKey`, `secretAccessKey`, `sessionToken`, `base32StringSeed`, `qRCodePNG`, `authenticationCode1`, `authenticationCode2`: a row records that a secret changed, never the secret. Loading the rule set fails otherwise.
+
 ## Entity types
 
-| Type | What | Streams |
-|---|---|---|
-| `cloudformation_stack` | CloudFormation stack, named by its stack id ARN | management |
-| `cloudtrail_trail` | CloudTrail trail | management |
-| `ec2_instance` | EC2 instance | management |
-| `ec2_resource` | EC2 resource named by id (instance, security group, volume, ...) | management |
-| `ec2_security_group` | EC2 security group | management |
-| `iam_group` | IAM group | management |
-| `iam_policy` | IAM customer-managed policy | management |
-| `iam_role` | IAM role | management |
-| `iam_user` | IAM user, or the account root user | management |
-| `lambda_function` | Lambda function | management |
-| `s3_bucket` | S3 bucket | management |
-| `ssm_parameter` | SSM Parameter Store parameter | management |
+| Type | What | Streams | Notes |
+|---|---|---|---|
+| `cloudformation_stack` | CloudFormation stack, named by its stack id ARN | management |  |
+| `cloudtrail_trail` | CloudTrail trail | management |  |
+| `ec2_instance` | EC2 instance | management | subjects of resource type `ec2:instance` |
+| `ec2_key_pair` | EC2 key pair, named by its key name | management |  |
+| `ec2_resource` | EC2 resource named by id, of a type with no entity type of its own (volume, VPC, ...) | management |  |
+| `ec2_security_group` | EC2 security group | management | subjects of resource type `ec2:security-group` |
+| `ec2_snapshot` | EBS snapshot | management | subjects of resource type `ec2:snapshot` |
+| `iam_group` | IAM group | management |  |
+| `iam_mfa_device` | IAM virtual MFA device, named by its serial number ARN | management |  |
+| `iam_policy` | IAM customer-managed policy | management |  |
+| `iam_role` | IAM role | management |  |
+| `iam_user` | IAM user, or the account root user | management |  |
+| `lambda_function` | Lambda function | management |  |
+| `s3_bucket` | S3 bucket | management | a create leaves `AccessControlPolicy` as private, the S3 default for a new bucket: the owner has FULL_CONTROL and no one else has access |
+| `ssm_parameter` | SSM Parameter Store parameter | management |  |
 
 ## Calls
 
@@ -37,50 +46,85 @@ The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call thi
 | `cloudtrail.amazonaws.com` | `StopLogging` | yes | disable | cloudtrail_trail `arn:{partition}:cloudtrail:{awsRegion}:{recipientAccountId}:trail/{requestParameters.name}` (or the ARN in `requestParameters.name`) | `logging` (set, `false`) |  |
 | `ec2.amazonaws.com` | `AuthorizeSecurityGroupEgress` | yes | update | ec2_security_group `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:security-group/{requestParameters.groupId}` | `ipPermissionsEgress` (add, `requestParameters.ipPermissions`) |  |
 | `ec2.amazonaws.com` | `AuthorizeSecurityGroupIngress` | yes | update | ec2_security_group `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:security-group/{requestParameters.groupId}` | `ipPermissions` (add, `requestParameters.ipPermissions`) |  |
+| `ec2.amazonaws.com` | `CreateKeyPair` | yes | create | ec2_key_pair `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:key-pair/{requestParameters.keyName}` | `fingerprint` (set, `responseElements.keyFingerprint`) | The response carries the private key: it is never recorded, only the public fingerprint. The subject uses the key name, which is what the record gives; AWS's own ARN uses the key pair id. |
 | `ec2.amazonaws.com` | `CreateSecurityGroup` | yes | create | ec2_security_group `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:security-group/{responseElements.groupId}` |  |  |
-| `ec2.amazonaws.com` | `CreateTags` | yes | update | ec2_resource `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:{requestParameters.resourcesSet.items[].resourceId\|ec2resource}` | `tags` (add, `requestParameters.tagSet`) | One record can tag several resources: each gets its own row. |
+| `ec2.amazonaws.com` | `CreateSnapshot` | yes | create | ec2_snapshot `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:snapshot/{responseElements.snapshotId}` |  | AWS's own snapshot ARN has no account; the subject keeps the account so that CreateTags rows, which name resources with it, join. The id is in the response; a failed create has none and makes no row. |
+| `ec2.amazonaws.com` | `CreateTags` | yes | update | ec2_resource `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:{requestParameters.resourcesSet.items[].resourceId\|ec2resource}` (entity type from the resource type) | `tags` (add, `requestParameters.tagSet`) | One record can tag several resources: each gets its own row, of the entity type its id names (an instance is an ec2_instance, as RunInstances makes it). |
+| `ec2.amazonaws.com` | `DeleteKeyPair` | yes | delete | ec2_key_pair `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:key-pair/{requestParameters.keyName}` |  |  |
 | `ec2.amazonaws.com` | `DeleteSecurityGroup` | yes | delete | ec2_security_group `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:security-group/{requestParameters.groupId}` |  |  |
-| `ec2.amazonaws.com` | `DeleteTags` | yes | update | ec2_resource `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:{requestParameters.resourcesSet.items[].resourceId\|ec2resource}` | `tags` (remove, `requestParameters.tagSet`) |  |
+| `ec2.amazonaws.com` | `DeleteSnapshot` | yes | delete | ec2_snapshot `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:snapshot/{requestParameters.snapshotId}` |  |  |
+| `ec2.amazonaws.com` | `DeleteTags` | yes | update | ec2_resource `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:{requestParameters.resourcesSet.items[].resourceId\|ec2resource}` (entity type from the resource type) | `tags` (remove, `requestParameters.tagSet`) |  |
+| `ec2.amazonaws.com` | `ImportKeyPair` | yes | create | ec2_key_pair `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:key-pair/{requestParameters.keyName}` | `fingerprint` (set, `responseElements.keyFingerprint`) |  |
 | `ec2.amazonaws.com` | `ModifyInstanceAttribute` | yes | update | ec2_instance `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:instance/{requestParameters.instanceId}` | `*` (details not in the log) | The changed attribute varies by request field, so the row says only that the instance changed. |
+| `ec2.amazonaws.com` | `ModifySnapshotAttribute` | yes | update | ec2_snapshot `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:snapshot/{requestParameters.snapshotId}` | `createVolumePermission` (add, `requestParameters.createVolumePermission.add.items`, only when `requestParameters.createVolumePermission.add` is present); `createVolumePermission` (remove, `requestParameters.createVolumePermission.remove.items`, only when `requestParameters.createVolumePermission.remove` is present) | createVolumePermission is who may create volumes from the snapshot: adding an account shares it, and adding the group all makes it public. |
 | `ec2.amazonaws.com` | `RevokeSecurityGroupEgress` | yes | update | ec2_security_group `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:security-group/{requestParameters.groupId}` | `ipPermissionsEgress` (remove, `requestParameters.ipPermissions`) |  |
 | `ec2.amazonaws.com` | `RevokeSecurityGroupIngress` | yes | update | ec2_security_group `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:security-group/{requestParameters.groupId}` | `ipPermissions` (remove, `requestParameters.ipPermissions`) |  |
 | `ec2.amazonaws.com` | `RunInstances` | yes | create | ec2_instance `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:instance/{responseElements.instancesSet.items[].instanceId}` |  |  |
 | `ec2.amazonaws.com` | `TerminateInstances` | yes | delete | ec2_instance `arn:{partition}:ec2:{awsRegion}:{recipientAccountId}:instance/{requestParameters.instancesSet.items[].instanceId}` |  |  |
 | `iam.amazonaws.com` | `AddUserToGroup` | yes | add_member | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}`; iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `groups` (add, `requestParameters.groupName`); `members` (add, `requestParameters.userName`) | Membership writes two rows, one on the user and one on the group, each naming the other in related. |
+| `iam.amazonaws.com` | `AttachGroupPolicy` | yes | update | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `AttachRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `AttachUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `CreateAccessKey` | yes | grant | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys` (add, `responseElements.accessKey.accessKeyId`) | Without userName the key is for the caller itself (an IAM user or the root user). |
+| `iam.amazonaws.com` | `CreateGroup` | yes | create | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` |  |  |
+| `iam.amazonaws.com` | `CreateLoginProfile` | yes | grant | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile` (set, `true`); `passwordResetRequired` (set, `requestParameters.passwordResetRequired`) | Gives the user a console password. The password is never recorded, only that the user now has one. |
+| `iam.amazonaws.com` | `CreatePolicy` | yes | create | iam_policy `{responseElements.policy.arn}` (else `arn:{partition}:iam::{recipientAccountId}:policy/{requestParameters.policyName}`) | `policyDocument` (set, `requestParameters.policyDocument`); `defaultVersionId` (set, `responseElements.policy.defaultVersionId`) | Starts the policy's lifetime. The ARN is in the response; a failed create has none and is named from the policy name (under a path the real ARN would differ, but the call made nothing). |
 | `iam.amazonaws.com` | `CreatePolicyVersion` | yes | update | iam_policy `{requestParameters.policyArn}` | `policyVersions` (add, `responseElements.policyVersion.versionId`); `policyDocument` (set, `requestParameters.policyDocument`, only when `requestParameters.setAsDefault` is `true`); `defaultVersionId` (set, `responseElements.policyVersion.versionId`, only when `requestParameters.setAsDefault` is `true`) | Adds a version. Only a version created with setAsDefault=true changes what the policy grants; otherwise the default version, and so the effective document, stays as it was. Roles the policy is attached to are not in the record; showing the change on their timelines is a read-time join over attachment rows (not built in M1). |
 | `iam.amazonaws.com` | `CreateRole` | yes | create | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `assumeRolePolicyDocument` (set, `requestParameters.assumeRolePolicyDocument`) |  |
 | `iam.amazonaws.com` | `CreateUser` | yes | create | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `tags` (set, `requestParameters.tags`) |  |
+| `iam.amazonaws.com` | `CreateVirtualMFADevice` | yes | create | iam_mfa_device `{responseElements.virtualMFADevice.serialNumber}` |  | The seed is never recorded. The serial number ARN is in the response; a failed create has none and makes no row. |
+| `iam.amazonaws.com` | `DeactivateMFADevice` | yes | disable | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `mfaDevices` (remove, `requestParameters.serialNumber`) |  |
 | `iam.amazonaws.com` | `DeleteAccessKey` | yes | revoke | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys` (remove, `requestParameters.accessKeyId`) |  |
+| `iam.amazonaws.com` | `DeleteGroup` | yes | delete | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` |  |  |
+| `iam.amazonaws.com` | `DeleteGroupPolicy` | yes | update | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `inlinePolicies/{requestParameters.policyName}` (set, cleared) |  |
+| `iam.amazonaws.com` | `DeleteLoginProfile` | yes | revoke | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile` (set, `false`) |  |
+| `iam.amazonaws.com` | `DeletePolicy` | yes | delete | iam_policy `{requestParameters.policyArn}` |  |  |
 | `iam.amazonaws.com` | `DeletePolicyVersion` | yes | update | iam_policy `{requestParameters.policyArn}` | `policyVersions` (remove, `requestParameters.versionId`) | Removes a version that is not the default (AWS refuses to delete the default), so the effective document does not change. |
 | `iam.amazonaws.com` | `DeleteRole` | yes | delete | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` |  |  |
 | `iam.amazonaws.com` | `DeleteRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `inlinePolicies/{requestParameters.policyName}` (set, cleared) |  |
 | `iam.amazonaws.com` | `DeleteUser` | yes | delete | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` |  |  |
+| `iam.amazonaws.com` | `DeleteUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `inlinePolicies/{requestParameters.policyName}` (set, cleared) |  |
+| `iam.amazonaws.com` | `DeleteVirtualMFADevice` | yes | delete | iam_mfa_device `{requestParameters.serialNumber}` |  |  |
+| `iam.amazonaws.com` | `DetachGroupPolicy` | yes | update | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `attachedPolicies` (remove, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `DetachRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `attachedPolicies` (remove, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `DetachUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `attachedPolicies` (remove, `requestParameters.policyArn`) |  |
+| `iam.amazonaws.com` | `EnableMFADevice` | yes | enable | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `mfaDevices` (add, `requestParameters.serialNumber`) | The authentication codes in the request are never recorded. |
+| `iam.amazonaws.com` | `PutGroupPolicy` | yes | update | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `inlinePolicies/{requestParameters.policyName}` (set, `requestParameters.policyDocument`) |  |
 | `iam.amazonaws.com` | `PutRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `inlinePolicies/{requestParameters.policyName}` (set, `requestParameters.policyDocument`) |  |
+| `iam.amazonaws.com` | `PutUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `inlinePolicies/{requestParameters.policyName}` (set, `requestParameters.policyDocument`) |  |
 | `iam.amazonaws.com` | `RemoveUserFromGroup` | yes | remove_member | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}`; iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `groups` (remove, `requestParameters.groupName`); `members` (remove, `requestParameters.userName`) |  |
 | `iam.amazonaws.com` | `SetDefaultPolicyVersion` | yes | update | iam_policy `{requestParameters.policyArn}` | `defaultVersionId` (set, `requestParameters.versionId`); `policyDocument` (set, not in the log) | Makes an existing version the default, which changes what the policy grants. The record names the version but not its document, so the new document is unknown here (it is in the CreatePolicyVersion row of that version). |
+| `iam.amazonaws.com` | `UpdateAccessKey` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys/{requestParameters.accessKeyId}/status` (set, `requestParameters.status`) | Activates or deactivates a key. Without userName the key is the caller's own. |
 | `iam.amazonaws.com` | `UpdateAssumeRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `assumeRolePolicyDocument` (set, `requestParameters.policyDocument`) |  |
-| `lambda.amazonaws.com` | `UpdateFunctionCode20150331v2` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `code` (set, not in the log) |  |
-| `lambda.amazonaws.com` | `UpdateFunctionConfiguration20150331v2` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `*` (details not in the log) | The changed settings vary by request field, so the row says only that the function changed. |
-| `s3.amazonaws.com` | `CreateBucket` | yes | create | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` |  |  |
+| `iam.amazonaws.com` | `UpdateLoginProfile` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile/credential` (set, not in the log); `passwordResetRequired` (set, `requestParameters.passwordResetRequired`, only when `requestParameters.passwordResetRequired` is present) | Changes the console password (never recorded: the row says only that it changed) or the reset flag. |
+| `lambda.amazonaws.com` | `AddPermission` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `resourcePolicy/{requestParameters.statementId}` (set, `responseElements.statement`) | Adds a statement to the function's resource policy: who may invoke it. |
+| `lambda.amazonaws.com` | `CreateFunction` | yes | create | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `role` (set, `requestParameters.role`); `runtime` (set, `requestParameters.runtime`) | Environment variables may hold secrets and are not recorded. |
+| `lambda.amazonaws.com` | `DeleteFunction` | yes | delete | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) only when `requestParameters.qualifier` is absent; lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) only when `requestParameters.qualifier` is present (action update) | `versions` (remove, `requestParameters.qualifier`) | With a qualifier the call deletes one version, and the function lives on. |
+| `lambda.amazonaws.com` | `PublishVersion` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `versions` (add, `responseElements.version`) |  |
+| `lambda.amazonaws.com` | `RemovePermission` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `resourcePolicy/{requestParameters.statementId}` (set, cleared) |  |
+| `lambda.amazonaws.com` | `UpdateFunctionCode` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `code` (set, not in the log) |  |
+| `lambda.amazonaws.com` | `UpdateFunctionConfiguration` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `*` (details not in the log) | The changed settings vary by request field, so the row says only that the function changed. |
+| `s3.amazonaws.com` | `CreateBucket` | yes | create | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `AccessControlPolicy` (set, `requestParameters.x-amz-acl`, only when `requestParameters.x-amz-acl` is present) | A canned ACL given with the create (x-amz-acl) is its ACL. Without one, the bucket gets the S3 default owner ACL, which the record does not show: the before of the next ACL change is that documented default (create_defaults), not an empty ACL. |
 | `s3.amazonaws.com` | `DeleteBucket` | yes | delete | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` |  |  |
+| `s3.amazonaws.com` | `DeleteBucketCors` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `CORSConfiguration` (set, cleared) |  |
 | `s3.amazonaws.com` | `DeleteBucketEncryption` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `ServerSideEncryptionConfiguration` (set, cleared) |  |
 | `s3.amazonaws.com` | `DeleteBucketLifecycle` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `LifecycleConfiguration` (set, cleared) |  |
 | `s3.amazonaws.com` | `DeleteBucketPolicy` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `bucketPolicy` (set, cleared) |  |
 | `s3.amazonaws.com` | `DeleteBucketPublicAccessBlock` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `PublicAccessBlockConfiguration` (set, cleared) |  |
 | `s3.amazonaws.com` | `DeleteBucketTagging` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `Tagging` (set, cleared) |  |
+| `s3.amazonaws.com` | `DeleteBucketWebsite` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `WebsiteConfiguration` (set, cleared) |  |
 | `s3.amazonaws.com` | `PutBucketAcl` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `AccessControlPolicy` (set, `requestParameters.AccessControlPolicy`) | An ACL set through canned-ACL headers carries no AccessControlPolicy body, so the new value is then unknown. |
+| `s3.amazonaws.com` | `PutBucketCors` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `CORSConfiguration` (set, `requestParameters.CORSConfiguration`) |  |
 | `s3.amazonaws.com` | `PutBucketEncryption` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `ServerSideEncryptionConfiguration` (set, `requestParameters.ServerSideEncryptionConfiguration`) |  |
 | `s3.amazonaws.com` | `PutBucketLifecycle` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `LifecycleConfiguration` (set, `requestParameters.LifecycleConfiguration`) | CloudTrail logs PutBucketLifecycleConfiguration as PutBucketLifecycle. Archiving a bucket is this call: a lifecycle rule set. |
 | `s3.amazonaws.com` | `PutBucketLogging` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `BucketLoggingStatus` (set, `requestParameters.BucketLoggingStatus`) |  |
+| `s3.amazonaws.com` | `PutBucketNotification` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `NotificationConfiguration` (set, `requestParameters.NotificationConfiguration`) | CloudTrail logs PutBucketNotificationConfiguration under this name too. The whole configuration is replaced. |
+| `s3.amazonaws.com` | `PutBucketNotificationConfiguration` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `NotificationConfiguration` (set, `requestParameters.NotificationConfiguration`) |  |
 | `s3.amazonaws.com` | `PutBucketPolicy` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `bucketPolicy` (set, `requestParameters.bucketPolicy`) |  |
 | `s3.amazonaws.com` | `PutBucketPublicAccessBlock` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `PublicAccessBlockConfiguration` (set, `requestParameters.PublicAccessBlockConfiguration`) |  |
 | `s3.amazonaws.com` | `PutBucketTagging` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `Tagging` (set, `requestParameters.Tagging`) |  |
 | `s3.amazonaws.com` | `PutBucketVersioning` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `VersioningConfiguration` (set, `requestParameters.VersioningConfiguration`) |  |
+| `s3.amazonaws.com` | `PutBucketWebsite` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `WebsiteConfiguration` (set, `requestParameters.WebsiteConfiguration`) | Website hosting serves the bucket's objects over HTTP. |
 | `signin.amazonaws.com` | `ConsoleLogin` | no | | | | A sign-in, not a change to any resource. |
 | `ssm.amazonaws.com` | `DeleteParameter` | yes | delete | ssm_parameter `arn:{partition}:ssm:{awsRegion}:{recipientAccountId}:parameter/{requestParameters.name\|trimslash}` |  |  |
 | `ssm.amazonaws.com` | `PutParameter` | yes | update | ssm_parameter `arn:{partition}:ssm:{awsRegion}:{recipientAccountId}:parameter/{requestParameters.name\|trimslash}` | `value` (set, not in the log) | CloudTrail never logs the parameter value, so the new value is unknown. |

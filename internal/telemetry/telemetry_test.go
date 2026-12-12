@@ -29,7 +29,7 @@ func TestNilIsOff(t *testing.T) {
 	var ing *Ingest
 	ing.Evidence(EvidenceRoot)
 	ing.Lag(time.Second)
-	ing.Unclassified("s", "n")
+	ing.Unclassified("s", "n", true)
 	ing.RowStored(time.Now())
 	s := Summarize(Run{}, time.Now(), "src", "", "v", nil, nil)
 	if s.Ingest != nil || s.Read != nil || len(s.Shares) != 0 {
@@ -49,7 +49,7 @@ func TestSummaryAndFile(t *testing.T) {
 				ing.RowsSuccess.Add(1)
 				ing.Evidence(EvidenceSessionName)
 				ing.Lag(time.Duration(j) * time.Second)
-				ing.Unclassified("s3.amazonaws.com", "PutBucketCors")
+				ing.Unclassified("s3.amazonaws.com", "PutBucketCors", false)
 			}
 		}()
 	}

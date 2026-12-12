@@ -294,6 +294,7 @@ func scalar(v any) (string, bool) {
 // Built is one row's worth of facts the rules extracted from a record.
 type Built struct {
 	EntityType string
+	Action     string // the event's action, or the row's override
 	Subject    string
 	Changes    []timeline.Changed
 	Related    []string
@@ -306,6 +307,13 @@ func (e *Event) Build(rec *cloudtrail.Record) ([]Built, []error) {
 	var out []Built
 	var errs []error
 	for _, r := range e.Rows {
+		if r.When != nil && !r.When.matches(r.When.field.Values(rec)) {
+			continue
+		}
+		action := e.Action
+		if r.Action != "" {
+			action = r.Action
+		}
 		subjects, err := r.Subject.render(rec)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s subject: %w", r.EntityType, err))
@@ -324,7 +332,11 @@ func (e *Event) Build(rec *cloudtrail.Record) ([]Built, []error) {
 			}
 		}
 		for _, s := range subjects {
-			out = append(out, Built{EntityType: r.EntityType, Subject: s, Changes: changes, Related: related})
+			et := r.EntityType
+			if r.RefineEntityType {
+				et = e.set.refine(s, et)
+			}
+			out = append(out, Built{EntityType: et, Action: action, Subject: s, Changes: changes, Related: related})
 		}
 	}
 	return out, errs

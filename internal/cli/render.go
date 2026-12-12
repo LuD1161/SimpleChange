@@ -113,6 +113,8 @@ func beforeText(b *view.Before) string {
 	switch {
 	case b == nil:
 		return "n/a"
+	case b.Known && b.Default != "":
+		return "the default when " + b.From + " created it at " + view.FormatTime(b.FromAt) + ": " + b.Default
 	case b.Known:
 		return "from " + b.From + " at " + view.FormatTime(b.FromAt)
 	case b.Reason == view.BeforeCoverageGap:
