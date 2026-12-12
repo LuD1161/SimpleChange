@@ -220,6 +220,51 @@ func TestFailedCreateWithoutSubject(t *testing.T) {
 	}
 }
 
+// Key pairs are named by key pair id when the event carries one. Events
+// without an id (a failed call has no response; responses from before AWS
+// returned keyPairId have none) are named by key name, so the row is kept:
+// a burst of failed attempts must stay visible.
+func TestKeyPairs(t *testing.T) {
+	const (
+		byID   = "arn:aws:ec2:us-east-1:111111111111:key-pair/key-0123456789abcdef0"
+		byName = "arn:aws:ec2:us-east-1:111111111111:key-pair/example-key"
+	)
+	cases := []struct {
+		name, body      string
+		subject, action string
+		outcome         timeline.Outcome
+	}{
+		{"CreateKeyPair", `"requestParameters":{"keyName":"example-key"},"responseElements":{"keyName":"example-key","keyPairId":"key-0123456789abcdef0","keyFingerprint":"aa:bb"}`,
+			byID, "create", timeline.OutcomeSuccess},
+		{"DeleteKeyPair", `"requestParameters":{"keyPairId":"key-0123456789abcdef0"}`, byID, "delete", timeline.OutcomeSuccess},
+		// An old-style response without keyPairId.
+		{"CreateKeyPair", `"requestParameters":{"keyName":"example-key"},"responseElements":{"keyName":"example-key","keyFingerprint":"aa:bb"}`,
+			byName, "create", timeline.OutcomeSuccess},
+		// Failed calls have no response.
+		{"CreateKeyPair", `"errorCode":"Client.UnauthorizedOperation","requestParameters":{"keyName":"example-key"},"responseElements":null`,
+			byName, "create", timeline.OutcomeFailure},
+		{"ImportKeyPair", `"errorCode":"Client.InvalidKeyPair.Duplicate","requestParameters":{"keyName":"example-key","publicKeyMaterial":"ssh-ed25519 AAAA"},"responseElements":null`,
+			byName, "create", timeline.OutcomeFailure},
+		{"DeleteKeyPair", `"errorCode":"Client.UnauthorizedOperation","requestParameters":{"keyName":"example-key"},"responseElements":null`,
+			byName, "delete", timeline.OutcomeFailure},
+	}
+	tel := telemetry.NewIngest(observed)
+	n := newN(tel)
+	for i, c := range cases {
+		rows, res := n.Normalize(parse(t, `{`+head+`,"eventSource":"ec2.amazonaws.com","eventName":"`+c.name+`",`+c.body+`}`), "ref", observed)
+		if res != Change || len(rows) != 1 {
+			t.Errorf("case %d %s: result %v, rows %+v", i, c.name, res, rows)
+			continue
+		}
+		if r := rows[0]; r.Subject != c.subject || r.Action != c.action || r.Outcome != c.outcome || r.EntityType != "ec2_key_pair" {
+			t.Errorf("case %d %s: got %s %s %s %s; want %s %s %s", i, c.name, r.Subject, r.EntityType, r.Action, r.Outcome, c.subject, c.action, c.outcome)
+		}
+	}
+	if tel.EventsSubjectError.Load() != 0 || tel.EventsFailedNoSubject.Load() != 0 {
+		t.Errorf("subject errors %d, failed no subject %d", tel.EventsSubjectError.Load(), tel.EventsFailedNoSubject.Load())
+	}
+}
+
 // CloudFormation stacks: the subject is the stack id ARN, which CreateStack
 // and UpdateStack return and later calls may pass as stackName.
 func TestCloudFormationStacks(t *testing.T) {

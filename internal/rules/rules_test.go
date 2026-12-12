@@ -11,7 +11,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v5+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v6+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -292,6 +292,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v3": "123e409aef0e",
 	"aws.cloudtrail/v4": "1126b06c3f6f",
 	"aws.cloudtrail/v5": "60e29f897f76",
+	"aws.cloudtrail/v6": "9256bcedd95b",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -327,6 +328,11 @@ func TestShapes(t *testing.T) {
 			[]string{ec2 + "key-pair/key-1"}, nil},
 		{"ec2.amazonaws.com", "DeleteKeyPair", `"requestParameters":{"keyName":"example"},"responseElements":{"keyPairId":"key-1"}`,
 			[]string{ec2 + "key-pair/key-1"}, nil},
+		// Without a key pair id the key is named by key name.
+		{"ec2.amazonaws.com", "CreateKeyPair", `"requestParameters":{"keyName":"example"},"responseElements":{"keyName":"example"}`,
+			[]string{ec2 + "key-pair/example"}, nil},
+		{"ec2.amazonaws.com", "ImportKeyPair", `"requestParameters":{"keyName":"example"}`, []string{ec2 + "key-pair/example"}, nil},
+		{"ec2.amazonaws.com", "DeleteKeyPair", `"requestParameters":{"keyName":"example"}`, []string{ec2 + "key-pair/example"}, nil},
 		{"ec2.amazonaws.com", "CreateVpc", `"responseElements":{"vpc":{"vpcId":"vpc-1"}}`, []string{ec2 + "vpc/vpc-1"}, nil},
 		{"ec2.amazonaws.com", "AttachVolume", `"requestParameters":{"volumeId":"vol-1","instanceId":"i-1"}`,
 			[]string{ec2 + "volume/vol-1"}, []string{ec2 + "instance/i-1"}},
