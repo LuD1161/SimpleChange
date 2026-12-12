@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
+	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
 // Options configures one run.
@@ -53,6 +55,9 @@ type Run struct {
 	times map[string][]int64
 	// inputs are the inputs read so far, for Finish.
 	inputs []input
+	// seen holds every eventTime read, by account, for the trail-stop
+	// evidence Finish records (recordTrailEvidence).
+	seen map[string][]int64
 	// windowed collects every stream seen when the caller gave the window.
 	windowed map[timeline.Stream]bool
 }
@@ -65,7 +70,7 @@ func New(opt Options) *Run {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string][]int64{},
+	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string][]int64{}, seen: map[string][]int64{},
 		windowed: map[timeline.Stream]bool{}}
 }
 
@@ -125,6 +130,9 @@ func (r *Run) endInput(_ context.Context, readErr error) error {
 	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string][]int64{}
 	if readErr != nil {
 		return readErr
+	}
+	for tenant, ts := range times {
+		r.seen[tenant] = append(r.seen[tenant], ts...)
 	}
 	if r.windowGiven() {
 		for s := range spans {
@@ -323,6 +331,9 @@ func (r *Run) observe(rec *cloudtrail.Record) {
 // is claimed over that window; otherwise the inputs' own spans are claimed
 // (joinInputs).
 func (r *Run) Finish(ctx context.Context) error {
+	if err := r.recordTrailEvidence(ctx); err != nil {
+		return err
+	}
 	if !r.windowGiven() {
 		return r.joinInputs(ctx)
 	}
@@ -330,6 +341,59 @@ func (r *Run) Finish(ctx context.Context) error {
 		if err := r.claim(ctx, s, r.opt.WindowFrom, r.opt.WindowTo); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// recordTrailEvidence records, for each trail stop window in the store, what
+// the inputs of this run show of the account around it: the first and last
+// eventTime strictly inside the window, and the latest eventTime before the
+// stopped trail was created. The view reads them as evidence that another
+// trail kept recording the account (view.Coverage.AddTrails). They are
+// facts about the inputs, so a later run adds its own.
+func (r *Run) recordTrailEvidence(ctx context.Context) error {
+	if len(r.seen) == 0 {
+		return nil
+	}
+	windows, err := view.StopWindows(ctx, r.opt.Store, r.opt.Normalizer.Org)
+	if err != nil {
+		return fmt.Errorf("ingest: trail evidence: %w", err)
+	}
+	for tenant := range r.seen {
+		slices.Sort(r.seen[tenant])
+	}
+	n := 0
+	for _, w := range windows {
+		ts := r.seen[w.Tenant]
+		if len(ts) == 0 {
+			continue
+		}
+		var ivs [][2]int64
+		i := sort.Search(len(ts), func(i int) bool { return ts[i] > w.From.Unix() })
+		j := len(ts)
+		if !w.Open {
+			j = sort.Search(len(ts), func(i int) bool { return ts[i] >= w.To.Unix() })
+		}
+		if i < j {
+			ivs = append(ivs, [2]int64{ts[i], ts[j-1]})
+		}
+		if !w.Created.IsZero() {
+			if k := sort.Search(len(ts), func(i int) bool { return ts[i] >= w.Created.Unix() }); k > 0 {
+				ivs = append(ivs, [2]int64{ts[k-1], ts[k-1]})
+			}
+		}
+		for _, iv := range ivs {
+			s := timeline.Stream{Source: w.Source, Tenant: w.Tenant}
+			ev := timeline.Interval{Stream: s, From: time.Unix(iv[0], 0).UTC(), To: time.Unix(iv[1], 0).UTC(),
+				Status: timeline.CoverageEventsSeen, Reason: "events of the account around a trail stop"}
+			if err := r.opt.Store.AddCoverage(ctx, r.opt.Normalizer.Org, ev); err != nil {
+				return fmt.Errorf("ingest: trail evidence: %w", err)
+			}
+			n++
+		}
+	}
+	if r.tel != nil {
+		r.tel.TrailEvidence.Add(uint64(n))
 	}
 	return nil
 }

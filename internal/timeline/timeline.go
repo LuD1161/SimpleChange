@@ -166,6 +166,10 @@ const (
 	CoverageBackfilled    CoverageStatus = "backfilled"
 	CoverageNotBackfilled CoverageStatus = "not_backfilled"
 	CoverageFailed        CoverageStatus = "failed"
+	// CoverageEventsSeen marks a span in which the stream delivered events
+	// of the account while one of its trails was stopped: evidence that the
+	// trail the stream reads kept recording. It claims no coverage itself.
+	CoverageEventsSeen CoverageStatus = "events_seen"
 )
 
 // Stream is one readable stream: a source, tenant, region and event class.

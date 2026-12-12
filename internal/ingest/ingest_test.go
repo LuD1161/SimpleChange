@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -358,6 +359,75 @@ func TestCoverageJoinsConsecutiveFiles(t *testing.T) {
 			}
 		}
 	}
+}
+
+func trailRecord(id, ts, name string) string {
+	return `{"eventVersion":"1.10","eventID":"` + id + `","eventTime":"` + ts + `","eventSource":"cloudtrail.amazonaws.com","eventName":"` + name +
+		`","awsRegion":"us-east-1","recipientAccountId":"111111111111","userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/u"},"requestParameters":{"name":"t"}}`
+}
+
+// Finish records what the inputs show around each trail stop: the events
+// strictly inside the window and the latest event before the trail was
+// created. Those are the view's evidence that another trail kept recording.
+func TestTrailEvidence(t *testing.T) {
+	for _, window := range []bool{false, true} {
+		var opt Options
+		if window {
+			opt.WindowFrom, opt.WindowTo = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
+		}
+		tel := &telemetry.Ingest{}
+		r, m := newRun(t, tel, opt)
+		in := strings.Join([]string{
+			ctRecord("a", "2026-10-01T00:00:01Z", "us-east-1", "PutBucketTagging", `,"Tagging":{}`),
+			ctRecord("b", "2026-10-01T00:00:02Z", "us-east-1", "PutBucketTagging", `,"Tagging":{}`),
+			trailRecord("cr", "2026-10-01T00:00:03Z", "CreateTrail"),
+			trailRecord("go", "2026-10-01T00:00:04Z", "StartLogging"),
+			trailRecord("stop", "2026-10-01T00:00:05Z", "StopLogging"),
+			ctRecord("c", "2026-10-01T00:00:05Z", "us-east-1", "PutBucketTagging", `,"Tagging":{}`),
+			ctRecord("d", "2026-10-01T00:00:07Z", "us-east-1", "PutBucketTagging", `,"Tagging":{}`),
+			ctRecord("e", "2026-10-01T00:00:08Z", "us-east-1", "PutBucketTagging", `,"Tagging":{}`),
+			trailRecord("start", "2026-10-01T00:00:10Z", "StartLogging"),
+		}, "\n")
+		if err := r.JSONL(ctx, strings.NewReader(in), "f"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ivs, _ := m.Coverage(ctx, "o")
+		var got []string
+		for _, iv := range ivs {
+			if iv.Status == timeline.CoverageEventsSeen {
+				got = append(got, iv.From.Format("05")+"-"+iv.To.Format("05"))
+			}
+		}
+		if want := []string{"07-08", "02-02"}; !slices.Equal(got, want) || tel.TrailEvidence.Load() != 2 {
+			t.Errorf("window %v: evidence %v, want %v", window, got, want)
+		}
+	}
+	r, m := newRun(t, nil, Options{})
+	r.opt.Store = trailRowsFail{m}
+	if err := r.JSONL(ctx, strings.NewReader(trailRecord("stop", "2026-10-01T00:00:05Z", "StopLogging")), "f"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Finish(ctx); err == nil {
+		t.Error("a store error reading the trails was not returned")
+	}
+	r, m = newRun(t, nil, Options{})
+	if err := r.JSONL(ctx, strings.NewReader(trailRecord("stop", "2026-10-01T00:00:05Z", "StopLogging")+"\n"+
+		ctRecord("c", "2026-10-01T00:00:07Z", "us-east-1", "PutBucketTagging", `,"Tagging":{}`)), "f"); err != nil {
+		t.Fatal(err)
+	}
+	r.opt.Store = coverageFails{m}
+	if err := r.Finish(ctx); err == nil {
+		t.Error("a store error recording evidence was not returned")
+	}
+}
+
+type trailRowsFail struct{ *store.Memory }
+
+func (trailRowsFail) EntityRows(context.Context, string, string) ([]timeline.Row, error) {
+	return nil, errors.New("down")
 }
 
 func TestEarlierLater(t *testing.T) {

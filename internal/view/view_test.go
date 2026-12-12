@@ -735,13 +735,24 @@ func TestStarBefore(t *testing.T) {
 	}
 }
 
-// trailRow is a StopLogging ("disable") or StartLogging ("enable") row of a
-// trail in account acct.
+// trailRow is a StopLogging ("disable"), StartLogging ("enable") or
+// DeleteTrail ("delete") row of the trail org-trail in account acct.
 func trailRow(id string, min int, action, acct string) timeline.Row {
+	return trailRowOf("org-trail", id, min, action, acct)
+}
+
+func trailRowOf(trail, id string, min int, action, acct string) timeline.Row {
 	r := mk(id, min, action, path("logging", true))
-	r.Subject = "arn:aws:cloudtrail:us-east-1:" + acct + ":trail/org-trail"
+	r.Subject = "arn:aws:cloudtrail:us-east-1:" + acct + ":trail/" + trail
 	r.EntityKey, r.EntityType, r.SourceTenant = "aws:"+r.Subject, "cloudtrail_trail", acct
 	return r
+}
+
+// seenAt is the evidence ingest records: events of the account delivered at
+// minute min.
+func seenAt(min int) timeline.Interval {
+	return timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, EventClass: "management"},
+		From: at(min), To: at(min), Status: timeline.CoverageEventsSeen}
 }
 
 // While a trail of the account was stopped, a change may have been missed:
@@ -763,12 +774,14 @@ func TestTrailStopIsAGap(t *testing.T) {
 		mk("y", 6, "update", path("q", true)),
 		mk("z", 20, "update", path("q", true)),
 		trailRow("stop", 4, "disable", tenant), trailRow("start", 5, "enable", tenant),
-		// Another account's stopped trail, and a stop never followed by a start.
+		// Another account's stopped trail, and a stop never followed by a
+		// start while the account's events kept arriving.
 		trailRow("stop-other", 10, "disable", "222222222222"), trailRow("start-other", 30, "enable", "222222222222"),
 		trailRow("stop-open", 15, "disable", tenant),
 	)
 	_ = m.AddCoverage(ctx, "o", timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"},
 		From: at(-10), To: at(100), Status: timeline.CoverageBackfilled})
+	_ = m.AddCoverage(ctx, "o", seenAt(16))
 	tel := &telemetry.Read{}
 	rd := &Reader{Store: m, Rules: rs, Tel: tel}
 	e, err := rd.Entity(ctx, "o", subject)
@@ -784,7 +797,7 @@ func TestTrailStopIsAGap(t *testing.T) {
 		t.Errorf("y: %+v, want coverage_gap (the stop lies between create and y)", b)
 	}
 	if b := before(t, e, "z", "q"); !b.Known || b.From != "y" {
-		t.Errorf("z: %+v, want known from y (other account, and an unmatched stop, are not gaps)", b)
+		t.Errorf("z: %+v, want known from y (other account, and a stop with events after it, are not gaps)", b)
 	}
 	all, err := rd.All(ctx, "o")
 	if err != nil || len(all) != 3 {
@@ -806,8 +819,8 @@ func TestTrailStopEdges(t *testing.T) {
 	cov := covered([2]int{-1000, 100000})
 	failed := trailRow("stop-failed", 1, "disable", tenant)
 	failed.Outcome, failed.ErrorCode = timeline.OutcomeFailure, "AccessDenied"
-	if n := cov.AddTrailStops([]timeline.Row{trailRow("start", 3, "enable", tenant), trailRow("stop", 3, "disable", tenant), failed, trailRow("start0", 2, "enable", tenant)}); n != 1 {
-		t.Fatalf("%d windows, want 1", n)
+	if w, g := cov.AddTrails([][]timeline.Row{{trailRow("start", 3, "enable", tenant), trailRow("stop", 3, "disable", tenant), failed, trailRow("start0", 2, "enable", tenant)}}); w != 1 || g != 1 {
+		t.Fatalf("%d windows, %d gaps, want 1 and 1", w, g)
 	}
 	e := Build("o", subject, []timeline.Row{
 		mk("c0", 0, "create"),
@@ -820,6 +833,75 @@ func TestTrailStopEdges(t *testing.T) {
 	}
 	if b := before(t, e, "u3", "p"); !b.Known || b.From != "u2" {
 		t.Errorf("u3: %+v, want known from u2", b)
+	}
+}
+
+// A trail stop is a gap only when nothing shows the account was still
+// recorded: another trail of the account logging over the whole window, or
+// events of the account the stream delivered strictly inside it. A stop
+// never followed by a start (or a deleted trail) is open-ended.
+func TestTrailStopEvidence(t *testing.T) {
+	stop, start := trailRow("stop", 4, "disable", tenant), trailRow("start", 6, "enable", tenant)
+	other := func(rows ...timeline.Row) []timeline.Row { return rows }
+	for name, c := range map[string]struct {
+		trails [][]timeline.Row
+		seen   []timeline.Interval
+		gap    bool
+	}{
+		"no evidence":                     {[][]timeline.Row{{stop, start}}, nil, true},
+		"other trail logging":             {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "enable", tenant))}, nil, false},
+		"other trail started at the stop": {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 4, "enable", tenant))}, nil, false},
+		"other trail stopped inside":      {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "enable", tenant), trailRowOf("t2", "x2", 5, "disable", tenant))}, nil, true},
+		"other trail started late":        {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 5, "enable", tenant))}, nil, true},
+		"other account's trail":           {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "enable", "222222222222"))}, nil, true},
+		"events inside":                   {[][]timeline.Row{{stop, start}}, []timeline.Interval{seenAt(5)}, false},
+		"events in the stop's second":     {[][]timeline.Row{{stop, start}}, []timeline.Interval{seenAt(4)}, true},
+		"events spanning the window":      {[][]timeline.Row{{stop, start}}, []timeline.Interval{{Stream: seenAt(0).Stream, From: at(3), To: at(7), Status: timeline.CoverageEventsSeen}}, false},
+		"open stop, no evidence":          {[][]timeline.Row{{stop}}, nil, true},
+		"open stop, events after":         {[][]timeline.Row{{stop}}, []timeline.Interval{seenAt(9)}, false},
+		"deleted trail, no evidence":      {[][]timeline.Row{{trailRow("del", 4, "delete", tenant)}}, nil, true},
+		"deleted trail, other open trail": {[][]timeline.Row{{trailRow("del", 4, "delete", tenant)}, other(trailRowOf("t2", "s2", 1, "enable", tenant))}, nil, false},
+		"created, events before creation": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}}, []timeline.Interval{seenAt(2)}, false},
+		"created, no events before":       {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}}, []timeline.Interval{seenAt(3)}, true},
+		"not created in the log":          {[][]timeline.Row{{stop, start}}, []timeline.Interval{seenAt(2)}, true},
+		"created, other trail stops after": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}, other(trailRowOf("t2", "x2", 5, "disable", tenant))},
+			[]timeline.Interval{seenAt(2)}, true},
+		"created, other trail stopped before": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}, other(trailRowOf("t2", "x2", 1, "disable", tenant))},
+			[]timeline.Interval{seenAt(2)}, false},
+		"created and open, other stops later": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop}, other(trailRowOf("t2", "x2", 50, "disable", tenant))},
+			[]timeline.Interval{seenAt(2)}, true},
+		"deleted trail, other stops": {[][]timeline.Row{{trailRow("del", 4, "delete", tenant)}, other(trailRowOf("t2", "s2", 1, "enable", tenant), trailRowOf("t2", "x2", 8, "disable", tenant))}, nil, true},
+	} {
+		cov := NewCoverage(append(slices.Clone(c.seen), timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"},
+			From: at(-10), To: at(100), Status: timeline.CoverageBackfilled}))
+		cov.AddTrails(c.trails)
+		e := Build("o", subject, []timeline.Row{mk("c0", 0, "create"), mk("w", 10, "update", path("p", true))}, cov, rs, nil)
+		if b := before(t, e, "w", "p"); (b.Reason == BeforeCoverageGap) != c.gap {
+			t.Errorf("%s: %+v, want gap %v", name, b, c.gap)
+		}
+	}
+}
+
+// StopWindows lists each trail's stop windows from the store, for ingest.
+func TestStopWindows(t *testing.T) {
+	m := store.NewMemory()
+	for _, r := range []timeline.Row{trailRow("stop", 4, "disable", tenant), trailRow("start", 6, "enable", tenant), trailRowOf("t2", "del", 8, "delete", tenant), mk("c0", 0, "create")} {
+		if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := StopWindows(ctx, m, "o")
+	if err != nil || len(ws) != 2 || ws[0].Open || !ws[1].Open || !ws[0].From.Equal(at(4)) || !ws[0].To.Equal(at(6)) {
+		t.Fatalf("%+v %v", ws, err)
+	}
+	if !ws[0].Inside(at(5)) || ws[0].Inside(at(4)) || ws[0].Inside(at(6)) || !ws[1].Inside(at(99)) {
+		t.Error("Inside")
+	}
+	if _, err := StopWindows(ctx, badStore{subjErr: true}, "o"); err == nil {
+		t.Error("subjects error not returned")
+	}
+	if _, err := StopWindows(ctx, trailErrStore{}, "o"); err == nil {
+		t.Error("rows error not returned")
 	}
 }
 

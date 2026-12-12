@@ -13,6 +13,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.records_not_cloudtrail` | Valid JSON from another source; skipped in M1 (AWS only). |
 | `ingest.events_read` | CloudTrail records read. |
 | `ingest.events_read_only` | Calls with readOnly=true and no rule, and calls with no readOnly flag whose name starts with a read prefix of the rule set (Describe, Get, List, ...): reads are not changes. |
+| `ingest.trail_evidence` | Intervals recorded at the end of a run as evidence that an account was still recorded while one of its trails was stopped: events strictly inside a stop window, or the latest event before the stopped trail was created. |
 | `ingest.coverage_inputs_joined` | Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside. |
 | `ingest.events_read_only_inferred` | Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix. |
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
@@ -39,7 +40,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `read.before_known` | Of those, known. |
 | `read.before_unknown_log` | Unknown because the log never carried an earlier value. |
 | `read.before_unknown_gap` | Unknown because coverage has a gap between the two rows. |
-| `read.trail_stops` | Windows a trail was stopped and started again (StopLogging to StartLogging), counted each time coverage is read. A before across one is a coverage gap. |
+| `read.trail_stops` | Trail stop windows (StopLogging or DeleteTrail to the next StartLogging, or open) with no evidence that the account was still recorded, counted each time coverage is read. A before across one is a coverage gap. |
+| `read.trail_stops_recorded` | Trail stop windows that are not gaps: another trail of the account was logging over the whole window, or the stream delivered events of the account inside it. |
 | `read.before_ambiguous` | Unknown because writes of the path in one second cannot be ordered; the value is one of the rows listed. |
 | `read.order_ambiguous` | Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order. |
 | `read.actor_high` | Success rows whose actor resolves to a person at high confidence. |

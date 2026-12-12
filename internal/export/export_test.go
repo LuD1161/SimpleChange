@@ -193,8 +193,8 @@ func TestCoverageGapBefore(t *testing.T) {
 	}})
 	stop, start := mk("stop", 1, "disable"), mk("start", 1, "enable")
 	stop.EntityType, start.EntityType = "cloudtrail_trail", "cloudtrail_trail"
-	if n := cov.AddTrailStops([]timeline.Row{start, stop}); n != 1 {
-		t.Fatalf("%d stop windows", n)
+	if w, g := cov.AddTrails([][]timeline.Row{{start, stop}}); w != 1 || g != 1 {
+		t.Fatalf("%d stop windows, %d gaps", w, g)
 	}
 	pol := func() timeline.Changed { return timeline.Changed{Path: "bucketPolicy", AfterKnown: true} }
 	e := view.Build("o", "arn:aws:s3:::b", []timeline.Row{

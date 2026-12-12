@@ -78,7 +78,9 @@ type Ingest struct {
 	RowsAfterUnknown        atomic.Uint64 // success rows with at least one after_known=false path
 	// input boundaries joined into one coverage claim (ingest joinInputs)
 	CoverageInputsJoined atomic.Uint64
-	firstRowNanos        atomic.Int64 // time from run start to the first stored row
+	// events_seen intervals recorded as trail-stop evidence (Finish)
+	TrailEvidence atomic.Uint64
+	firstRowNanos atomic.Int64 // time from run start to the first stored row
 
 	evidence [numEvidence]atomic.Uint64
 	lag      [lagBuckets]atomic.Uint64
@@ -144,22 +146,24 @@ func (t *Ingest) RowStored(now time.Time) {
 
 // Read holds the counters of read-time derivations.
 type Read struct {
-	Entities          atomic.Uint64 // entities built
-	Rows              atomic.Uint64 // rows read
-	Incarnations      atomic.Uint64 // incarnations derived
-	UnknownStart      atomic.Uint64 // incarnations without a create in the stream
-	Befores           atomic.Uint64 // changed paths that got a before status
-	BeforeKnown       atomic.Uint64 // of those, known
-	BeforeUnknownLog  atomic.Uint64 // unknown because the log did not carry an earlier value
-	BeforeUnknownGap  atomic.Uint64 // unknown because coverage has a gap
-	BeforeAmbiguous   atomic.Uint64 // one of several values: same-second writes of the path
-	TrailStops        atomic.Uint64 // windows a trail was stopped (StopLogging to StartLogging), per read
-	OrderAmbiguous    atomic.Uint64 // rows flagged order_ambiguous
-	ActorHigh         atomic.Uint64 // success rows whose actor resolves to a person at high confidence
-	ActorLow          atomic.Uint64 // success rows with only a self-asserted (low) suggestion
-	ActorNone         atomic.Uint64 // success rows with no linkable actor
-	ExportedRows      atomic.Uint64 // rows written by export
-	ExportSkippedFail atomic.Uint64 // failed-outcome rows export leaves out
+	Entities         atomic.Uint64 // entities built
+	Rows             atomic.Uint64 // rows read
+	Incarnations     atomic.Uint64 // incarnations derived
+	UnknownStart     atomic.Uint64 // incarnations without a create in the stream
+	Befores          atomic.Uint64 // changed paths that got a before status
+	BeforeKnown      atomic.Uint64 // of those, known
+	BeforeUnknownLog atomic.Uint64 // unknown because the log did not carry an earlier value
+	BeforeUnknownGap atomic.Uint64 // unknown because coverage has a gap
+	BeforeAmbiguous  atomic.Uint64 // one of several values: same-second writes of the path
+	TrailStops       atomic.Uint64 // trail stop windows that are coverage gaps, per read
+	// trail stop windows with evidence another trail kept recording, per read
+	TrailStopsRecorded atomic.Uint64
+	OrderAmbiguous     atomic.Uint64 // rows flagged order_ambiguous
+	ActorHigh          atomic.Uint64 // success rows whose actor resolves to a person at high confidence
+	ActorLow           atomic.Uint64 // success rows with only a self-asserted (low) suggestion
+	ActorNone          atomic.Uint64 // success rows with no linkable actor
+	ExportedRows       atomic.Uint64 // rows written by export
+	ExportSkippedFail  atomic.Uint64 // failed-outcome rows export leaves out
 }
 
 // Run describes the run a summary belongs to, so its numbers can be
@@ -247,6 +251,7 @@ func Fields() [][2]string {
 		{"ingest.records_not_cloudtrail", "Valid JSON from another source; skipped in M1 (AWS only)."},
 		{"ingest.events_read", "CloudTrail records read."},
 		{"ingest.events_read_only", "Calls with readOnly=true and no rule, and calls with no readOnly flag whose name starts with a read prefix of the rule set (Describe, Get, List, ...): reads are not changes."},
+		{"ingest.trail_evidence", "Intervals recorded at the end of a run as evidence that an account was still recorded while one of its trails was stopped: events strictly inside a stop window, or the latest event before the stopped trail was created."},
 		{"ingest.coverage_inputs_joined", "Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside."},
 		{"ingest.events_read_only_inferred", "Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix."},
 		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
@@ -273,7 +278,8 @@ func Fields() [][2]string {
 		{"read.before_known", "Of those, known."},
 		{"read.before_unknown_log", "Unknown because the log never carried an earlier value."},
 		{"read.before_unknown_gap", "Unknown because coverage has a gap between the two rows."},
-		{"read.trail_stops", "Windows a trail was stopped and started again (StopLogging to StartLogging), counted each time coverage is read. A before across one is a coverage gap."},
+		{"read.trail_stops", "Trail stop windows (StopLogging or DeleteTrail to the next StartLogging, or open) with no evidence that the account was still recorded, counted each time coverage is read. A before across one is a coverage gap."},
+		{"read.trail_stops_recorded", "Trail stop windows that are not gaps: another trail of the account was logging over the whole window, or the stream delivered events of the account inside it."},
 		{"read.before_ambiguous", "Unknown because writes of the path in one second cannot be ordered; the value is one of the rows listed."},
 		{"read.order_ambiguous", "Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order."},
 		{"read.actor_high", "Success rows whose actor resolves to a person at high confidence."},
@@ -301,7 +307,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"records_read": ing.RecordsRead.Load(), "records_malformed": ing.RecordsMalformed.Load(),
 			"records_not_cloudtrail": ing.RecordsNotCloudTrail.Load(), "events_read": ing.EventsRead.Load(),
 			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
-			"coverage_inputs_joined":    ing.CoverageInputsJoined.Load(),
+			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "trail_evidence": ing.TrailEvidence.Load(),
 			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "rows_written": ing.RowsWritten.Load(),
@@ -339,7 +345,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"entities": rd.Entities.Load(), "rows": rd.Rows.Load(), "incarnations": rd.Incarnations.Load(),
 			"unknown_start": rd.UnknownStart.Load(), "befores": rd.Befores.Load(), "before_known": rd.BeforeKnown.Load(),
 			"before_unknown_log": rd.BeforeUnknownLog.Load(), "before_unknown_gap": rd.BeforeUnknownGap.Load(), "before_ambiguous": rd.BeforeAmbiguous.Load(),
-			"trail_stops":     rd.TrailStops.Load(),
+			"trail_stops": rd.TrailStops.Load(), "trail_stops_recorded": rd.TrailStopsRecorded.Load(),
 			"order_ambiguous": rd.OrderAmbiguous.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
 			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(),
 			"export_skipped_failed": rd.ExportSkippedFail.Load(),

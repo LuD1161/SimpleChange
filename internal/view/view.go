@@ -6,12 +6,10 @@
 package view
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/rules"
@@ -161,97 +159,23 @@ func (e *Entity) Current() *Incarnation {
 // Coverage answers whether a stream was read without a gap over a span.
 type Coverage struct {
 	byStream map[timeline.Stream][]timeline.Interval // backfilled only, sorted by From
-	// stops are the windows a trail of an account was stopped, by source and
-	// account (AddTrailStops).
+	// stops are the trail stop windows that are gaps, by source and account
+	// (AddTrails); seen are the CoverageEventsSeen intervals by source and
+	// account, the evidence that an account was still recorded.
 	stops map[[2]string][]stopWindow
-}
-
-// stopWindow is a trail's StopLogging to its next StartLogging.
-type stopWindow struct{ from, to time.Time }
-
-// Trail rows whose actions open and close a stop window (StopLogging and
-// StartLogging in the CloudTrail rule set).
-const (
-	trailEntityType = "cloudtrail_trail"
-	trailStop       = "disable"
-	trailStart      = "enable"
-)
-
-// isTrailSubject reports whether a subject names a CloudTrail trail, to find
-// the trails' rows without reading every entity.
-func isTrailSubject(s string) bool {
-	return strings.HasPrefix(s, "arn:") && strings.Contains(s, ":cloudtrail:") && strings.Contains(s, ":trail/")
-}
-
-// AddTrailStops records, from one trail's rows, each window from a
-// successful StopLogging to the trail's next successful StartLogging. While a
-// trail of an account is stopped, a change of any entity in that account may
-// be missing from the log, so a before across the window is a coverage gap.
-// The account's other trails may have kept logging, but the log does not say
-// which trail feeds this store, so every trail counts. A stop the log never
-// sees ended is not a window: such a trail is usually one that is no longer
-// used, and the rows that keep arriving from the account show that another
-// trail still logs. It returns the number of windows added.
-func (c *Coverage) AddTrailStops(rows []timeline.Row) int {
-	if c.stops == nil {
-		c.stops = map[[2]string][]stopWindow{}
-	}
-	rows = slices.Clone(rows)
-	// In one second the log cannot order a stop and a start; a stop first
-	// is the reading that does not hide a gap.
-	slices.SortStableFunc(rows, func(a, b timeline.Row) int {
-		if c := a.OccurredAt.Compare(b.OccurredAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(stopRank(a.Action), stopRank(b.Action))
-	})
-	n := 0
-	var open *timeline.Row
-	for i := range rows {
-		r := &rows[i]
-		if r.EntityType != trailEntityType || !r.Succeeded() {
-			continue
-		}
-		switch {
-		case r.Action == trailStop && open == nil:
-			open = r
-		case r.Action == trailStart && open != nil:
-			k := [2]string{open.Source, open.SourceTenant}
-			c.stops[k] = append(c.stops[k], stopWindow{open.OccurredAt, r.OccurredAt})
-			open = nil
-			n++
-		}
-	}
-	return n
-}
-
-// stopRank orders a stop before a start of the same second.
-func stopRank(action string) int {
-	if action == trailStop {
-		return 0
-	}
-	return 1
-}
-
-// stopped reports whether a stop window of the stream's account ended in
-// (from, to] or overlaps it: a change in the window may be missing. A window
-// that ended at from does not count, since its effect is already in the
-// value that row left.
-func (c *Coverage) stopped(s timeline.Stream, from, to time.Time) bool {
-	for _, w := range c.stops[[2]string{s.Source, s.Tenant}] {
-		if w.to.After(from) && !w.from.After(to) {
-			return true
-		}
-	}
-	return false
+	seen  map[[2]string][]timeline.Interval
 }
 
 // NewCoverage indexes coverage intervals.
 func NewCoverage(ivs []timeline.Interval) *Coverage {
-	c := &Coverage{byStream: map[timeline.Stream][]timeline.Interval{}}
+	c := &Coverage{byStream: map[timeline.Stream][]timeline.Interval{}, seen: map[[2]string][]timeline.Interval{}}
 	for _, iv := range ivs {
-		if iv.Status == timeline.CoverageBackfilled {
+		switch iv.Status {
+		case timeline.CoverageBackfilled:
 			c.byStream[iv.Stream] = append(c.byStream[iv.Stream], iv)
+		case timeline.CoverageEventsSeen:
+			k := [2]string{iv.Source, iv.Tenant}
+			c.seen[k] = append(c.seen[k], iv)
 		}
 	}
 	for s := range c.byStream {
@@ -793,17 +717,14 @@ func (rd *Reader) coverage(ctx context.Context, org string) (*Coverage, []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("view: subjects: %w", err)
 	}
-	for _, s := range subjects {
-		if !isTrailSubject(s) {
-			continue
-		}
-		rows, err := rd.Store.EntityRows(ctx, org, s)
-		if err != nil {
-			return nil, nil, fmt.Errorf("view: rows of %s: %w", s, err)
-		}
-		if n := cov.AddTrailStops(rows); n > 0 && rd.Tel != nil {
-			rd.Tel.TrailStops.Add(uint64(n))
-		}
+	trails, err := trailRows(ctx, rd.Store, org, subjects)
+	if err != nil {
+		return nil, nil, err
+	}
+	windows, gaps := cov.AddTrails(trails)
+	if rd.Tel != nil {
+		rd.Tel.TrailStops.Add(uint64(gaps))
+		rd.Tel.TrailStopsRecorded.Add(uint64(windows - gaps))
 	}
 	return cov, subjects, nil
 }
