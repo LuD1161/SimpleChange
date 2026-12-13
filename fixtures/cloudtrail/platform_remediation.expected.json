@@ -1,11 +1,11 @@
 {
-  "event_id": "04d23fc5-8d7c-4f0e-8066-8b1e3572fdfc",
+  "event_id": "75a25f97-a0d1-4b46-8aa8-dfd2d80291a1",
   "scenario": "platform_remediation",
-  "why": "The platform's own remediation role blocks public access: attribute to the platform, never alert",
+  "why": "The remediation tool under test blocks public access with its own role: attribute to the platform, never alert",
   "write": true,
   "actor": {
     "kind": "platform",
-    "value": "simplified-remediation"
+    "value": "remediation-bot"
   },
   "confidence": "high",
   "clickops": false,

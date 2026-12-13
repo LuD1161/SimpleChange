@@ -1,24 +1,24 @@
 {
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "dc898fbd-206d-4a5e-a086-71dba80c3b77",
+  "eventID": "cd575810-7142-4bdd-95c7-64f2dc9f3b06",
   "eventName": "PutRolePolicy",
   "eventSource": "iam.amazonaws.com",
-  "eventTime": "2026-10-26T02:39:32Z",
+  "eventTime": "2026-10-26T02:39:27Z",
   "eventType": "AwsApiCall",
-  "eventVersion": "1.10",
+  "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": false,
   "recipientAccountId": "111111111111",
-  "requestID": "5612203b-dda8-415a-90ac-247ade49034b",
+  "requestID": "46d2e655-9619-419b-9eda-e9700e7066e7",
   "requestParameters": {
     "policyDocument": "{...}",
     "policyName": "inline-app",
-    "roleName": "app-api-role"
+    "roleName": "data-pipeline-role"
   },
   "resources": [
     {
-      "ARN": "arn:aws:iam::111111111111:role/app-api-role",
+      "ARN": "arn:aws:iam::111111111111:role/data-pipeline-role",
       "accountId": "111111111111",
       "type": "AWS::IAM::Role"
     }
@@ -27,10 +27,10 @@
   "sourceIPAddress": "198.51.100.224",
   "tlsDetails": {
     "cipherSuite": "TLS_AES_128_GCM_SHA256",
-    "clientProvidedHostHeader": "iam.us-east-1.amazonaws.com",
+    "clientProvidedHostHeader": "iam.amazonaws.com",
     "tlsVersion": "TLSv1.3"
   },
-  "userAgent": "APN/1.0 HashiCorp/1.0 Terraform/1.9.8 (+https://www.terraform.io) terraform-provider-aws/5.72.1",
+  "userAgent": "APN/1.0 HashiCorp/1.0 Terraform/1.9.8 (+https://www.terraform.io) terraform-provider-aws/5.72.1 (+https://registry.terraform.io/providers/hashicorp/aws) aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/iam#1.37.2",
   "userIdentity": {
     "accessKeyId": "ASIAEXAMPLE4W454D6KI",
     "accountId": "111111111111",

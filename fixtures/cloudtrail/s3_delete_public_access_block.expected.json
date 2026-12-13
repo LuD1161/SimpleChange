@@ -1,11 +1,11 @@
 {
-  "event_id": "ac7e0804-202c-4b79-a726-e79d99bd5bb8",
+  "event_id": "bbb19828-9b07-4d4e-bc30-fe2566a7f05b",
   "scenario": "s3_bucket_made_public",
   "why": "Public access block removed from a bucket by an SSO administrator on the CLI",
   "write": true,
   "actor": {
     "kind": "person",
-    "value": "trent@example.com"
+    "value": "wei.chen@example.com"
   },
   "confidence": "high",
   "clickops": false,

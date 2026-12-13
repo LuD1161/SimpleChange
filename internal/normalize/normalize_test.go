@@ -60,8 +60,8 @@ func TestFixturesWriteMatchesRows(t *testing.T) {
 			}
 		}
 	}
-	if n != 23 {
-		t.Errorf("read %d fixtures, want 23", n)
+	if n != 24 {
+		t.Errorf("read %d fixtures, want 24", n)
 	}
 }
 

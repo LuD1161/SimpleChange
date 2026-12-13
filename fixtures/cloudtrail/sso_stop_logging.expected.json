@@ -1,11 +1,11 @@
 {
-  "event_id": "6a276ce6-23e3-4f66-8366-9064db33950b",
+  "event_id": "4bfb061f-e9fb-425d-93f9-856a63da7a42",
   "scenario": "cloudtrail_logging_disabled",
   "why": "An SSO administrator stops the organisation trail",
   "write": true,
   "actor": {
     "kind": "person",
-    "value": "heidi@example.com"
+    "value": "seun.adeyemi@example.com"
   },
   "confidence": "high",
   "clickops": false,

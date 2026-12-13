@@ -13,10 +13,11 @@
 #   scripts/harness-all.sh /path/to/simple-events-a /path/to/simple-events-b
 #
 # Expected to pass on:
-#   v0.2.0  current release (d80d8c2). Its truth has three known defects;
-#           the harness detects the format and checks those counts exactly.
-#   later   builds whose truth links AWS actors only from Identity Center
-#           user context (the format ADR-0002 v3 is written against).
+#   v0.2.0  (d80d8c2). Its truth has three known defects; the harness
+#           detects the format and checks those counts exactly.
+#   v0.3.1  current release (8ab9c5a) and later: truth_format
+#           timeline-truth/2, which links AWS actors only from Identity
+#           Center user context (ADR-0002 v3). Every metric must be 1.
 #
 # Each build's score line goes to out/harness-all/<name>.jsonl and its log to
 # out/harness-all/<name>.log. Exit status is non-zero if any build fails.
@@ -30,7 +31,7 @@ trap 'rm -rf "$work"' EXIT
 
 bins=()
 if [[ -n "${SIMPLE_EVENTS_SRC:-}" ]]; then
-  for ref in ${SIMPLE_EVENTS_REFS:-v0.2.0}; do
+  for ref in ${SIMPLE_EVENTS_REFS:-v0.2.0 v0.3.1}; do
     src="$work/src-$ref"
     mkdir -p "$src"
     git -C "$SIMPLE_EVENTS_SRC" archive "$ref" | tar -x -C "$src"

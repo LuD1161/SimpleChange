@@ -1,38 +1,39 @@
 {
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "2af7eee2-29e1-4789-a111-939cb50e9571",
+  "eventID": "9c07f0a1-478c-48c8-9173-12441c6bd25b",
   "eventName": "CreateAccessKey",
   "eventSource": "iam.amazonaws.com",
-  "eventTime": "2026-10-30T11:20:07Z",
+  "eventTime": "2026-10-27T10:10:39Z",
   "eventType": "AwsApiCall",
-  "eventVersion": "1.10",
+  "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": false,
   "recipientAccountId": "111111111111",
-  "requestID": "8007351b-62d4-4637-9b22-b770544f86f8",
+  "requestID": "2c83aad1-153b-4067-928b-0c8c92ef1d7b",
   "requestParameters": {
-    "userName": "temp-2a14a1"
+    "userName": "temp-61e793"
   },
   "responseElements": {
     "accessKey": {
-      "accessKeyId": "AKIAEXAMPLEHBOPAOXQ6",
+      "accessKeyId": "AKIAEXAMPLECIML4FMSQ",
+      "createDate": "2026-10-27T10:10:39Z",
       "status": "Active",
-      "userName": "temp-2a14a1"
+      "userName": "temp-61e793"
     }
   },
-  "sourceIPAddress": "192.0.2.198",
+  "sourceIPAddress": "192.0.2.187",
   "tlsDetails": {
     "cipherSuite": "TLS_AES_128_GCM_SHA256",
-    "clientProvidedHostHeader": "iam.us-east-1.amazonaws.com",
+    "clientProvidedHostHeader": "iam.amazonaws.com",
     "tlsVersion": "TLSv1.3"
   },
-  "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/s3#1.66.0",
+  "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/iam#1.37.2",
   "userIdentity": {
-    "accessKeyId": "AKIAEXAMPLE5U6Q24X7B",
+    "accessKeyId": "AKIAEXAMPLEO4HSLQUYC",
     "accountId": "111111111111",
     "arn": "arn:aws:iam::111111111111:user/deploy-legacy",
-    "principalId": "AIDAEXAMPLEZ4CD4YUSLY",
+    "principalId": "AIDAEXAMPLEW5AC4WBCIH",
     "type": "IAMUser",
     "userName": "deploy-legacy"
   }

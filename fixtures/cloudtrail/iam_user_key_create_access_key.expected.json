@@ -1,11 +1,11 @@
 {
-  "event_id": "2af7eee2-29e1-4789-a111-939cb50e9571",
+  "event_id": "9c07f0a1-478c-48c8-9173-12441c6bd25b",
   "scenario": "iam_privilege_escalation",
   "why": "A long-lived IAM user key mints another key",
   "write": true,
   "actor": {
     "kind": "person",
-    "value": "bob@example.com"
+    "value": "priya.sharma@example.com"
   },
   "confidence": "low",
   "clickops": false,

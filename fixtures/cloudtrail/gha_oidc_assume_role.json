@@ -1,20 +1,28 @@
 {
+  "additionalEventData": {
+    "ExtendedRequestId": "BPo1Wkted8xz8wP1gNMvAWldjDHELHAjOrM5gFZRbhOekkYiyZQ=",
+    "RequestDetails": {
+      "awsServingRegion": "us-east-1",
+      "endpointType": "regional"
+    }
+  },
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "691bee66-3337-4b65-a361-3cac30b20e29",
+  "eventID": "797bef4f-0e54-4395-9f48-774a24ba2289",
   "eventName": "AssumeRoleWithWebIdentity",
   "eventSource": "sts.amazonaws.com",
   "eventTime": "2026-10-26T02:39:14Z",
   "eventType": "AwsApiCall",
-  "eventVersion": "1.10",
+  "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": true,
   "recipientAccountId": "111111111111",
-  "requestID": "129d03b0-aba0-420a-9e1c-5c703969de98",
+  "requestID": "691bee66-3337-4b65-a361-3cac30b20e29",
   "requestParameters": {
     "durationSeconds": 3600,
     "roleArn": "arn:aws:iam::111111111111:role/github-actions-terraform",
-    "roleSessionName": "GitHubActions"
+    "roleSessionName": "GitHubActions",
+    "webIdentityTokenId": "129d03b0-aba0-420a-9e1c-5c703969de98"
   },
   "resources": [
     {
@@ -42,7 +50,7 @@
     "clientProvidedHostHeader": "sts.us-east-1.amazonaws.com",
     "tlsVersion": "TLSv1.3"
   },
-  "userAgent": "aws-sdk-js/3.665.0",
+  "userAgent": "aws-sdk-js/3.665.0 ua/2.1 os/linux#6.5.0-1025-azure lang/js md/nodejs#20.18.0 api/sts#3.665.0",
   "userIdentity": {
     "identityProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
     "principalId": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com:sts.amazonaws.com:repo:example-org/infra:ref:refs/heads/main",

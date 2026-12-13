@@ -1,11 +1,11 @@
 {
-  "event_id": "558f3a6d-9c8e-4ee6-83cf-632ea7829373",
+  "event_id": "1419a684-58cc-4273-9142-31f38afd648f",
   "scenario": "s3_bucket_made_public",
   "why": "Bucket policy with Principal \"*\" granting s3:GetObject",
   "write": true,
   "actor": {
     "kind": "person",
-    "value": "trent@example.com"
+    "value": "wei.chen@example.com"
   },
   "confidence": "high",
   "clickops": false,

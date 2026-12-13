@@ -1,44 +1,44 @@
 {
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "1c6860d4-3a2d-410d-abc6-ebda76601553",
+  "eventID": "493068af-f950-43d0-b7d8-d5d74c9fd971",
   "eventName": "PutParameter",
   "eventSource": "ssm.amazonaws.com",
-  "eventTime": "2026-10-25T14:48:57Z",
+  "eventTime": "2026-10-28T06:58:12Z",
   "eventType": "AwsApiCall",
-  "eventVersion": "1.10",
+  "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": false,
-  "recipientAccountId": "111111111111",
-  "requestID": "50cd871a-bcf1-473a-b33d-d8cf567d4248",
+  "recipientAccountId": "222222222222",
+  "requestID": "56ae9c0e-4a73-41aa-ab03-87faba5f3cd1",
   "requestParameters": {
-    "name": "/app/feature-flags",
+    "name": "/app/db/url",
     "overwrite": true,
     "type": "SecureString"
   },
   "resources": [
     {
-      "ARN": "arn:aws:ssm:us-east-1:111111111111:parameter/app/feature-flags",
-      "accountId": "111111111111",
+      "ARN": "arn:aws:ssm:us-east-1:222222222222:parameter/app/db/url",
+      "accountId": "222222222222",
       "type": "AWS::SSM::Parameter"
     }
   ],
   "responseElements": {
     "tier": "Standard",
-    "version": 36
+    "version": 75
   },
-  "sourceIPAddress": "192.0.2.187",
+  "sourceIPAddress": "192.0.2.254",
   "tlsDetails": {
     "cipherSuite": "TLS_AES_128_GCM_SHA256",
     "clientProvidedHostHeader": "ssm.us-east-1.amazonaws.com",
     "tlsVersion": "TLSv1.3"
   },
-  "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/s3#1.66.0",
+  "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/ssm#1.55.2",
   "userIdentity": {
-    "accessKeyId": "AKIAEXAMPLEM6SXLZHSY",
-    "accountId": "111111111111",
-    "arn": "arn:aws:iam::111111111111:user/svc-reporting",
-    "principalId": "AIDAEXAMPLEYD72DOUTPW",
+    "accessKeyId": "AKIAEXAMPLEL2LH2JAGU",
+    "accountId": "222222222222",
+    "arn": "arn:aws:iam::222222222222:user/svc-reporting",
+    "principalId": "AIDAEXAMPLEHTQAGIANBL",
     "type": "IAMUser",
     "userName": "svc-reporting"
   }

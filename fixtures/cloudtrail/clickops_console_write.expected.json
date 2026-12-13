@@ -1,11 +1,11 @@
 {
-  "event_id": "a329d8ce-7f23-4c23-8d93-f2575a9e1fe0",
+  "event_id": "f88b5136-a681-4041-ac69-3b889d5912d8",
   "scenario": "clickops_managed_resource",
   "why": "Console session (sessionCredentialFromConsole true) opens a security group that Terraform manages",
   "write": true,
   "actor": {
     "kind": "person",
-    "value": "niaj@example.com"
+    "value": "emily.carter@example.com"
   },
   "confidence": "high",
   "clickops": true,

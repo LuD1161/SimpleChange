@@ -1,11 +1,11 @@
 {
-  "event_id": "98695b8f-20bb-4c61-a29b-260d9a2a4d1a",
+  "event_id": "65f55511-4623-4f8f-90ea-0b0847c59e43",
   "scenario": "clickops_managed_resource",
   "why": "SSO console sign-in (tlsDetails present) that precedes the ClickOps change",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "niaj@example.com"
+    "value": "emily.carter@example.com"
   },
   "confidence": "high",
   "clickops": false,

@@ -1,0 +1,15 @@
+{
+  "event_id": "fac7e853-d7c8-4b0d-8154-d98b830b9e8d",
+  "scenario": "baseline",
+  "why": "Another account assumes a role here: userIdentity type AWSAccount names only that account and a principal id, so nobody can be attributed from this record",
+  "write": false,
+  "actor": {
+    "kind": "none",
+    "value": null
+  },
+  "confidence": "none",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

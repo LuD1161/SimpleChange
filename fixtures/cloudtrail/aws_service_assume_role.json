@@ -1,0 +1,50 @@
+{
+  "additionalEventData": {
+    "ExtendedRequestId": "n48fsApHm0PT4OD4J6BredaOFUxwA69haE6AOwzA6pie/GXhnCQ=",
+    "RequestDetails": {
+      "awsServingRegion": "us-east-1",
+      "endpointType": "regional"
+    }
+  },
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "56ad572b-699e-4a69-829d-8c342e38d57d",
+  "eventName": "AssumeRole",
+  "eventSource": "sts.amazonaws.com",
+  "eventTime": "2026-10-25T05:14:49Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.11",
+  "managementEvent": true,
+  "readOnly": true,
+  "recipientAccountId": "111111111111",
+  "requestID": "a459de48-45c4-491e-8443-1c0b818c1c72",
+  "requestParameters": {
+    "durationSeconds": 3600,
+    "roleArn": "arn:aws:iam::111111111111:role/data-pipeline-role",
+    "roleSessionName": "fbd0d1dba2419b3fba0c254aeb0ce318"
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:iam::111111111111:role/data-pipeline-role",
+      "accountId": "111111111111",
+      "type": "AWS::IAM::Role"
+    }
+  ],
+  "responseElements": {
+    "assumedRoleUser": {
+      "arn": "arn:aws:sts::111111111111:assumed-role/data-pipeline-role/fbd0d1dba2419b3fba0c254aeb0ce318",
+      "assumedRoleId": "AROAEXAMPLEN222DCY7D5:fbd0d1dba2419b3fba0c254aeb0ce318"
+    },
+    "credentials": {
+      "accessKeyId": "ASIAEXAMPLEFMDSILGT4",
+      "expiration": "2026-10-25T06:14:49Z",
+      "sessionToken": "EXAMPLEX5HOSBZHS5UZAKH63S5GYIOWRXF366D43XB75U42"
+    }
+  },
+  "sourceIPAddress": "ecs-tasks.amazonaws.com",
+  "userAgent": "ecs-tasks.amazonaws.com",
+  "userIdentity": {
+    "invokedBy": "ecs-tasks.amazonaws.com",
+    "type": "AWSService"
+  }
+}

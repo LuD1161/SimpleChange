@@ -1,37 +1,37 @@
 arn:aws:s3:::example-prod-scratch  (s3_bucket, aws:arn:aws:s3:::example-prod-scratch)
-coverage from 2026-10-25T03:35:15Z
+coverage from 2026-10-25T02:48:46Z
 
-lifetime 1 of 1: existed before 2026-10-25T03:35:15Z, no earlier history
-  incarnation id unknown-start:2026-10-25T03:35:15Z
-  2026-10-25T03:35:15Z  update   DeleteBucketPublicAccessBlock
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/trent@example.com  [suggestion trent@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
-      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b; session name (self-asserted) trent@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
-      resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
-      event ac7e0804-202c-4b79-a726-e79d99bd5bb8  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
-      raw ../../fixtures/cloudtrail/s3_delete_public_access_block.json#1
-      PublicAccessBlockConfiguration: unknown (before our first record of it) -> (none)
+lifetime 1 of 1: existed before 2026-10-25T03:50:20Z, no earlier history
+  incarnation id unknown-start:2026-10-25T03:50:20Z
+  2026-10-25T03:50:20Z  update   PutBucketPublicAccessBlock
+      by arn:aws:sts::111111111111:assumed-role/remediation-bot/remediation-bot  [suggestion remediation-bot, low, self-asserted: the caller chose this session name]
+      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/remediation-bot; session name (self-asserted) remediation-bot; evidence userIdentity.sessionContext.sessionIssuer.arn
+      resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
+      event 75a25f97-a0d1-4b46-8aa8-dfd2d80291a1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw ../../fixtures/cloudtrail/platform_remediation.json#1
+      PublicAccessBlockConfiguration: unknown (before our first record of it) -> {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
-  2026-10-25T03:36:14Z  update   PutBucketPolicy
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/trent@example.com  [suggestion trent@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
-      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b; session name (self-asserted) trent@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
+  2026-10-27T06:31:22Z  update   DeleteBucketPublicAccessBlock
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/wei.chen@example.com  [suggestion wei.chen@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
+      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b; session name (self-asserted) wei.chen@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
-      event 558f3a6d-9c8e-4ee6-83cf-632ea7829373  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      event bbb19828-9b07-4d4e-bc30-fe2566a7f05b  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw ../../fixtures/cloudtrail/s3_delete_public_access_block.json#1
+      PublicAccessBlockConfiguration: unknown (coverage gap) -> (none)
+          before source: unknown (coverage gap) (reason coverage_gap)
+  2026-10-27T06:31:32Z  update   PutBucketPolicy
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/wei.chen@example.com  [suggestion wei.chen@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
+      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b; session name (self-asserted) wei.chen@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
+      resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
+      event 1419a684-58cc-4273-9142-31f38afd648f  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/s3_put_bucket_policy_public.json#1
       bucketPolicy: unknown (before our first record of it) -> {"Statement":[{"Action":"s3:GetObject","Effect":"Allow","Principal":"*","Resource":"arn:aws:s3:::example-prod-scratch/*"}],"Version":"2012-10-17"}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
-  2026-10-26T17:53:05Z  update   PutBucketVersioning
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c/trent@example.com  [suggestion trent@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
-      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c; session name (self-asserted) trent@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
+  2026-10-30T14:04:25Z  update   PutBucketTagging
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c/emily.carter@example.com  [suggestion emily.carter@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
+      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c; session name (self-asserted) emily.carter@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
-      event fcaff10e-2829-405b-9c87-27d1366dffd8  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      event 77a4b563-a589-4ce6-919a-b6e7982b5f61  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/sso_cli_write_not_managed.json#1
-      VersioningConfiguration: unknown (before our first record of it) -> {"Status":"Enabled"}
+      Tagging: unknown (before our first record of it) -> {"TagSet":{"Tag":[{"Key":"managed-by","Value":"terraform"},{"Key":"git-commit","Value":"e707cba"}]}}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
-  2026-10-27T06:22:12Z  update   PutBucketPublicAccessBlock
-      by arn:aws:sts::111111111111:assumed-role/simplified-remediation/simplified-respond  [suggestion simplified-respond, low, self-asserted: the caller chose this session name]
-      identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/simplified-remediation; session name (self-asserted) simplified-respond; evidence userIdentity.sessionContext.sessionIssuer.arn
-      resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
-      event 04d23fc5-8d7c-4f0e-8066-8b1e3572fdfc  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
-      raw ../../fixtures/cloudtrail/platform_remediation.json#1
-      PublicAccessBlockConfiguration: unknown (coverage gap) -> {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
-          before source: unknown (coverage gap) (reason coverage_gap)

@@ -92,7 +92,7 @@ func TestGoldenFixtures(t *testing.T) {
 	golden(t, "fixtures.pred.jsonl", r.stdout)
 	for _, entity := range []string{
 		"arn:aws:s3:::example-prod-scratch",
-		"arn:aws:iam::222222222222:root",
+		"arn:aws:iam::111111111111:root",
 		"arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
 	} {
 		r = sc(t, "timeline", "show", "--state", state, "--telemetry", tel, "--entity", entity)
@@ -122,7 +122,7 @@ func TestGoldenFixtures(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
 		t.Fatal(err)
 	}
-	if first.Ingest["events_read"] != 23 || first.Ingest["events_unclassified"] != 0 {
+	if first.Ingest["events_read"] != 24 || first.Ingest["events_unclassified"] != 0 {
 		t.Errorf("ingest telemetry %v", first.Ingest)
 	}
 }

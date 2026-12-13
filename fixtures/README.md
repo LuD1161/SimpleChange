@@ -32,37 +32,38 @@ Synthetic test data for SimpleChange's normalizer and attribution tests. Everyth
 
 | Fixture | What the record shows | Expected attribution | Why |
 |---|---|---|---|
-| `sso_console_login` | SSO console sign-in as an `AWSReservedSSO_*` role session, with `tlsDetails` | person `bob@example.com`, high | Session name is the SSO user; `AWSReservedSSO_` roles are issued only to a signed-in person |
-| `sso_cli_describe` | `DescribeVpcs` from an SSO ReadOnlyAccess session (aws-cli user agent, no console flag) | person `olivia@example.com`, high; read | Same rule; a read, so `planned_in_code` is null |
-| `sso_cli_write_not_managed` | `PutBucketVersioning` from an SSO PowerUserAccess CLI session | person `trent@example.com`, high; clickops false, planned false | Person is known; no console flag and the bucket is not Terraform-managed, so neither flag applies |
-| `clickops_console_signin` | SSO console sign-in that precedes the ClickOps change | person `niaj@example.com`, high | SSO session name |
-| `clickops_console_write` | `AuthorizeSecurityGroupIngress` with top-level `sessionCredentialFromConsole: "true"` on a Terraform-managed security group | person `niaj@example.com`, high; **clickops true**, planned false | Console session writing to a managed resource (design-v1 section 5). Also triggers `unplanned_change_managed_resource` and `security_group_open_world` |
+| `sso_console_login` | SSO console sign-in as an `AWSReservedSSO_*` role session, with `tlsDetails` | person `seun.adeyemi@example.com`, high | Session name is the SSO user; `AWSReservedSSO_` roles are issued only to a signed-in person |
+| `sso_cli_describe` | `DescribeVpcs` from an SSO ReadOnlyAccess session (aws-cli user agent, no console flag) | person `mehmet.yilmaz@example.com`, high; read | Same rule; a read, so `planned_in_code` is null |
+| `sso_cli_write_not_managed` | `PutBucketVersioning` from an SSO PowerUserAccess CLI session | person `emily.carter@example.com`, high; clickops false, planned false | Person is known; no console flag and the bucket is not Terraform-managed, so neither flag applies |
+| `clickops_console_signin` | SSO console sign-in that precedes the ClickOps change | person `emily.carter@example.com`, high | SSO session name |
+| `clickops_console_write` | `AuthorizeSecurityGroupIngress` with top-level `sessionCredentialFromConsole: "true"` on a Terraform-managed security group | person `emily.carter@example.com`, high; **clickops true**, planned false | Console session writing to a managed resource (design-v1 section 5). Also triggers `unplanned_change_managed_resource` and `security_group_open_world` |
 | `gha_oidc_assume_role` | `AssumeRoleWithWebIdentity` by the GitHub OIDC provider; `subjectFromWebIdentityToken` is `repo:example-org/infra:ref:refs/heads/main` | repo `example-org/infra@refs/heads/main`, high | The OIDC subject names repo and ref (design-v1 attribution chain, step 1) |
 | `gha_oidc_followup_put_role_policy` | `PutRolePolicy` by the role session the record above created (same access key id) | repo `example-org/infra@refs/heads/main`, high; **planned_in_code true** | Resolved by walking back to the `AssumeRoleWithWebIdentity` that issued the session key; CI role writing to a managed role. The record alone only shows the CI role |
 | `gha_oidc_followup_update_function_configuration` | `UpdateFunctionConfiguration` from the same CI session | repo `example-org/infra@refs/heads/main`, high; planned_in_code true | As above |
 | `terraform_ci_role_write` | `PutParameter` by `github-actions-terraform` (Terraform user agent), outside an incident | repo `example-org/platform-api@refs/heads/main`, high; planned_in_code true | Same CI role. Its session's `AssumeRoleWithWebIdentity` is not in this set, so a consumer that has only this record knows just the CI role and should say so with lower confidence (design-v1 fallback) |
-| `iam_user_key_describe` | Read by IAM user `deploy-legacy` with a long-lived `AKIA...` key | person `bob@example.com`, low; read | The key is mapped to a person through the user's owner tag, which is not in the record; design-v1 section 5 rates an IAM-user key mapped to a person as low |
-| `iam_user_key_create_user` | `CreateUser` by a long-lived IAM user key | person `bob@example.com`, low; planned false | Same mapping. Triggers nothing by itself here; the full sequence is the `iam_privilege_escalation` scenario |
-| `iam_user_key_create_access_key` | `CreateAccessKey` by the same kind of key | person `bob@example.com`, low; planned false | Same mapping |
+| `iam_user_key_describe` | Read by IAM user `deploy-legacy` with a long-lived `AKIA...` key | person `priya.sharma@example.com`, low; read | The key is mapped to a person through the user's owner tag, which is not in the record; design-v1 section 5 rates an IAM-user key mapped to a person as low |
+| `iam_user_key_create_user` | `CreateUser` by a long-lived IAM user key | person `priya.sharma@example.com`, low; planned false | Same mapping. Triggers nothing by itself here; the full sequence is the `iam_privilege_escalation` scenario |
+| `iam_user_key_create_access_key` | `CreateAccessKey` by the same kind of key | person `priya.sharma@example.com`, low; planned false | Same mapping |
 | `iam_user_key_put_parameter_unattributed` | `PutParameter` by untagged IAM user `svc-reporting` | none, confidence none | Nobody to attribute to: shown as unattributed, never guessed |
-| `root_console_login` | Root `ConsoleLogin` in account `222222222222` | root `222222222222`, high; triggers `root_activity` | `userIdentity.type` is `Root` |
-| `root_create_access_key` | Root creates an access key from the console | root `222222222222`, high; triggers `root_activity` | `userIdentity.type` is `Root`; console flag is set but no managed-resource write, so clickops false |
-| `sso_stop_logging` | `StopLogging` on the organisation trail by an SSO administrator | person `heidi@example.com`, high; triggers `logging_disabled` | SSO session name |
-| `s3_put_bucket_policy_public` | `PutBucketPolicy` with `Principal: "*"` and `s3:GetObject` | person `trent@example.com`, high; triggers `s3_bucket_public` | SSO session name |
-| `s3_delete_public_access_block` | `DeleteBucketPublicAccessBlock` by an SSO administrator | person `trent@example.com`, high | SSO session name |
-| `aws_service_describe_noise` | Read-only `DescribeInstances` by an `AWSService` principal | aws_service `config.amazonaws.com`, high; read | `userIdentity.type` is `AWSService`; a read, not a change |
+| `root_console_login` | Root `ConsoleLogin` in account `111111111111` | root `111111111111`, high; triggers `root_activity` | `userIdentity.type` is `Root` |
+| `root_create_access_key` | Root creates an access key from the console | root `111111111111`, high; triggers `root_activity` | `userIdentity.type` is `Root`; console flag is set but no managed-resource write, so clickops false |
+| `sso_stop_logging` | `StopLogging` on the organisation trail by an SSO administrator | person `seun.adeyemi@example.com`, high; triggers `logging_disabled` | SSO session name |
+| `s3_put_bucket_policy_public` | `PutBucketPolicy` with `Principal: "*"` and `s3:GetObject` | person `wei.chen@example.com`, high; triggers `s3_bucket_public` | SSO session name |
+| `s3_delete_public_access_block` | `DeleteBucketPublicAccessBlock` by an SSO administrator | person `wei.chen@example.com`, high | SSO session name |
+| `aws_service_assume_role` | `AssumeRole` by an `AWSService` principal (ECS tasks) for its workload role, no `tlsDetails` | aws_service `ecs-tasks.amazonaws.com`, high; read | `userIdentity.type` is `AWSService`: a service, not a person. Replaces v0.2.0's `aws_service_describe_noise`: real logs show `AWSService` callers only on a few call types such as `AssumeRole` |
+| `aws_account_cross_account_assume` | `AssumeRole` called from another account: `userIdentity.type` is `AWSAccount` | none, confidence none; read | The record names only the other account and a principal id, so nobody can be attributed from it |
 | `asg_run_instances` | EC2 `RunInstances` by Auto Scaling through `AWSServiceRoleForAutoScaling` (`invokedBy`, service DNS `sourceIPAddress`, no `tlsDetails`) | aws_service `autoscaling.amazonaws.com`, high; planned false | A service-linked role launching capacity: not a person and not CI. The identity type is `AssumedRole`, so a rule keyed only on `AWSService` misses it |
-| `platform_remediation` | `PutBucketPublicAccessBlock` by the platform's `simplified-remediation` role | platform `simplified-remediation`, high; **actor_is_platform true** | Our own remediation; must never raise an alert |
-| `role_chaining_write` | `UpdateFunctionCode` by `ops-deploy-role`, assumed from `ops-entry-role`, assumed from an SSO session | person `bob@example.com`, **medium**; via `ops-entry-role`, `ops-deploy-role` | `sessionIssuer` shows only the last role; the person is found by walking the chain, which lowers confidence to medium |
-| `username_session_write` | `UpdateFunctionCode` by an `AssumedRole` whose session name is `heidi` but with no mapping | none, confidence none; `session_name` `heidi` | A session name that looks like a username is not evidence of one; do not guess |
+| `platform_remediation` | `PutBucketPublicAccessBlock` by the platform's `remediation-bot` role | platform `remediation-bot`, high; **actor_is_platform true** | Our own remediation; must never raise an alert |
+| `role_chaining_write` | `UpdateFunctionCode` by `ops-deploy-role`, assumed from `ops-entry-role`, assumed from an SSO session | person `seun.adeyemi@example.com`, **medium**; via `ops-entry-role`, `ops-deploy-role` | `sessionIssuer` shows only the last role; the person is found by walking the chain, which lowers confidence to medium |
+| `username_session_write` | `UpdateFunctionCode` by an `AssumedRole` whose session name is `lucas.oliveira` but with no mapping | none, confidence none; `session_name` `lucas.oliveira` | A session name that looks like a username is not evidence of one; do not guess |
 
 ## Reproducing the set
 
-The records are produced by the SimpleEvents generator, never edited. `cmd/export-fixtures` in SimpleEvents picks 23 events from a run with pinned inputs (seed 1, 3000 AWS events over 7 days ending `2026-11-01T00:00:00Z`, 3 incidents per scenario) and writes both files for each. Generator pin: SimpleEvents commit `bf2e094abaf4d57ac0c5ebc87b0f575b42ac10fb` (main, after LuD1161/SimpleEvents#50 merged).
+The records are produced by the SimpleEvents generator, never edited. `cmd/export-fixtures` in SimpleEvents picks 24 events from a run with pinned inputs (seed 1, 3000 AWS events over 7 days ending `2026-11-01T00:00:00Z`, 3 incidents per scenario) and writes both files for each. Generator pin: SimpleEvents release `v0.3.1` (commit `8ab9c5a`), from the public repo.
 
 ```bash
-git clone git@github.com:LuD1161/SimpleEvents.git && cd SimpleEvents
-git checkout bf2e094abaf4d57ac0c5ebc87b0f575b42ac10fb
+git clone https://github.com/LuD1161/SimpleEvents.git && cd SimpleEvents
+git checkout v0.3.1
 go run ./cmd/export-fixtures -out /path/to/SimpleChange/fixtures/cloudtrail     # regenerate
 go run ./cmd/export-fixtures -check /path/to/SimpleChange/fixtures/cloudtrail   # validate and diff against the generator
 ```

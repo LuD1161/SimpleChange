@@ -1,11 +1,11 @@
 {
-  "event_id": "68a785b4-0853-4778-849d-a63ca3489c55",
+  "event_id": "63c2a957-5ec4-4a97-a0dc-509c3533bd93",
   "scenario": "baseline",
   "why": "Read-only call signed by an IAM user access key",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "bob@example.com"
+    "value": "priya.sharma@example.com"
   },
   "confidence": "low",
   "clickops": false,
