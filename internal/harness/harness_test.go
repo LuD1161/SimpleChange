@@ -32,7 +32,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LuD1161/SimpleCore/ids"
+	"github.com/LuD1161/SimpleChange/internal/ids"
 
 	"github.com/LuD1161/SimpleChange/internal/cli"
 	"github.com/LuD1161/SimpleChange/internal/rules"

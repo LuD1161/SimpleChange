@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuD1161/SimpleCore/entitykey"
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/rules"

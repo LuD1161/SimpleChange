@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/LuD1161/SimpleCore/entitykey"
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )

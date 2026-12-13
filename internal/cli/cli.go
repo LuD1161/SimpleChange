@@ -16,9 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuD1161/SimpleCore/ids"
-
 	"github.com/LuD1161/SimpleChange/internal/export"
+	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/ingest"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/rules"
