@@ -1,3 +1,6 @@
+# Self-contained CI (ADR-0003: SimpleChange depends on no other repo, its CI
+# included). Same checks as the org's shared go-module-ci workflow. The Go
+# toolchain is pinned in one place: go.mod's `toolchain` line.
 name: ci
 on:
   push:
@@ -6,6 +9,52 @@ on:
 permissions:
   contents: read
 jobs:
-  ci:
-    # The shared workflow skips its Go job until go.mod exists.
-    uses: LuD1161/SimpleSecurity/.github/workflows/go-module-ci.yml@main
+  go:
+    runs-on: ubuntu-latest
+    env:
+      COVERAGE_MIN: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Write the golangci-lint config
+        run: |
+          cat > "$RUNNER_TEMP/golangci.yml" <<'CFG'
+          version: "2"
+          linters:
+            default: standard
+            enable:
+              - bodyclose
+              - errorlint
+              - gocritic
+              - misspell
+              - unconvert
+              - unparam
+          formatters:
+            enable:
+              - gofmt
+          CFG
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.15.0
+          args: --config ${{ runner.temp }}/golangci.yml
+      - name: Tests with race detector and coverage gate
+        run: |
+          go test -race -count=1 -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          total=$(go tool cover -func="$RUNNER_TEMP/coverage.out" | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "total coverage: ${total}% (gate: ${COVERAGE_MIN}%)"
+          awk -v t="$total" -v m="$COVERAGE_MIN" 'BEGIN { if (t + 0 < m + 0) { print "coverage " t "% is under the " m "% gate"; exit 1 } }'
+      - name: Generated files are up to date
+        run: |
+          go generate ./...
+          git add -A
+          git diff --cached --exit-code
