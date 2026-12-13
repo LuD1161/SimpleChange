@@ -436,3 +436,47 @@ func TestEarlierLater(t *testing.T) {
 		t.Error("earlier/later")
 	}
 }
+
+// Stream reads unnamed input: JSON lines, a document, and gzip of either,
+// detected by its magic bytes rather than a file name.
+func TestStreamShapes(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte(create + "\n" + policy + "\n"))
+	_ = zw.Close()
+	var gzDoc bytes.Buffer
+	zw = gzip.NewWriter(&gzDoc)
+	_, _ = zw.Write([]byte(`{"Records":[` + create + `,` + policy + `]}`))
+	_ = zw.Close()
+	for _, c := range []struct {
+		name     string
+		in       []byte
+		document bool
+	}{
+		{"jsonl", []byte(create + "\n" + policy + "\n"), false},
+		{"document", []byte(`{"Records":[` + create + `,` + policy + `]}`), true},
+		{"gzip jsonl", gz.Bytes(), false},
+		{"gzip document", gzDoc.Bytes(), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, m := newRun(t, nil, Options{})
+			if err := r.Stream(ctx, bytes.NewReader(c.in), "stdin", c.document); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Finish(ctx); err != nil {
+				t.Fatal(err)
+			}
+			rows, _ := m.EntityRows(ctx, "o", "arn:aws:s3:::b")
+			if len(rows) != 2 || !strings.HasPrefix(rows[0].RawRef, "stdin#") {
+				t.Errorf("rows %+v", rows)
+			}
+		})
+	}
+	r, _ := newRun(t, nil, Options{})
+	if err := r.Stream(ctx, bytes.NewReader([]byte{0x1f, 0x8b, 0}), "stdin", false); err == nil {
+		t.Error("a broken gzip header was accepted")
+	}
+	if err := r.Stream(ctx, bytes.NewReader(nil), "stdin", false); err != nil {
+		t.Errorf("empty input: %v", err)
+	}
+}

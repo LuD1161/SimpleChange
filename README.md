@@ -145,7 +145,8 @@ Runs standalone with the `change-lite` install profile (Postgres + backend + one
 | | Topic / interface | What |
 |---|---|---|
 | ⬅️ In | CloudTrail `LookupEvents` / S3 org trail | M1 backfill through a read-only role |
-| ⬅️ In | `sec.events.v1` | M2 onwards: live feed from SimpleCore |
+| ⬅️ In | Files or stdin | CloudTrail JSONL, JSON documents or gzip of either (`--in path`, `--in -`) |
+| ⬅️ In | `sec.events.v1` | Later, only if several modules read the same live feed ([ADR-0003](#)) |
 | ⬅️ In | Terraform state (read-only) | Which resources are managed in code |
 | ➡️ Out | `sec.change.v1` | Attributed changes with confidence and ClickOps flag |
 | ➡️ Out | Unexplained changes page | Grouped by resource: what, who, how sure, when, what it touches |
@@ -209,6 +210,8 @@ The first code implements the timeline of [ADR-0002](#) for AWS CloudTrail: rows
 
 ```bash
 go run ./cmd/simple-change timeline ingest --in events.jsonl     # CloudTrail JSONL, as SimpleEvents writes it
+simple-events generate --sources aws=1 --out - | simple-change timeline ingest --in -   # or a pipe: JSONL on stdin, gzip detected
+simple-change timeline ingest --in - --stdin-format json < CloudTrail_log.json         # one CloudTrail document on stdin
 go run ./cmd/simple-change timeline show --entity arn:aws:s3:::example-bucket --all
 go run ./cmd/simple-change timeline export --out pred.jsonl      # SimpleEvents timeline predictions format
 go run ./cmd/simple-change timeline find --fp fp:3f9c            # every change that set the secret with this fingerprint

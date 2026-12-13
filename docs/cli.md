@@ -20,20 +20,22 @@ Run `simple-change <command> -h` for a command's flags.
 Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline. Calls the rule set does not list are counted as unclassified, never written.
 
 ```bash
-simple-change timeline ingest --in events.jsonl
+simple-events generate --out - | simple-change timeline ingest --in -
 ```
 
 ```text
   -cpuprofile string
     	write a pprof CPU profile to this file
   -in value
-    	input file; repeat for several (.json is one document, anything else JSONL)
+    	input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
   -mode string
     	ingest mode recorded on rows: backfill or live (default "backfill")
   -org string
     	org id the rows belong to (default "local")
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -stdin-format string
+    	shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file) (default "jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -window-from string

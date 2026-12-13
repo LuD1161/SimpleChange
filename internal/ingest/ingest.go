@@ -5,6 +5,7 @@
 package ingest
 
 import (
+	"bufio"
 	"cmp"
 	"compress/gzip"
 	"context"
@@ -109,6 +110,28 @@ func (r *Run) File(ctx context.Context, path string) error {
 		return r.Document(ctx, rd, path)
 	}
 	return r.JSONL(ctx, rd, path)
+}
+
+// Stream ingests a reader with no file name, such as stdin, as one input:
+// JSON lines, or one JSON document when document is set. Gzip is detected
+// from its magic bytes, so a compressed pipe needs no flag. ref names the
+// input in raw_ref.
+func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document bool) error {
+	br := bufio.NewReader(rd)
+	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(br)
+		if err != nil {
+			return fmt.Errorf("ingest: %s: %w", ref, err)
+		}
+		defer func() { _ = gz.Close() }()
+		rd = gz
+	} else {
+		rd = br
+	}
+	if document {
+		return r.Document(ctx, rd, ref)
+	}
+	return r.JSONL(ctx, rd, ref)
 }
 
 // JSONL ingests JSON lines as one input. ref names the input in raw_ref.

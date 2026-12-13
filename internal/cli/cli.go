@@ -64,6 +64,7 @@ func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
 type ingestOpts struct {
 	common
 	in             multi
+	stdinFormat    string
 	mode           string
 	from, to       string
 	windowFromTime time.Time
@@ -96,11 +97,12 @@ func Commands() []*Command {
 		{
 			Name:    "timeline ingest",
 			Summary: "Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline. Calls the rule set does not list are counted as unclassified, never written.",
-			Example: "simple-change timeline ingest --in events.jsonl",
+			Example: "simple-events generate --out - | simple-change timeline ingest --in -",
 			flags: func(fs *flag.FlagSet) any {
 				o := &ingestOpts{}
 				o.register(fs)
-				fs.Var(&o.in, "in", "input file; repeat for several (.json is one document, anything else JSONL)")
+				fs.Var(&o.in, "in", "input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)")
+				fs.StringVar(&o.stdinFormat, "stdin-format", "jsonl", "shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file)")
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
@@ -163,6 +165,7 @@ func (c *Command) FlagSet(out io.Writer) (*flag.FlagSet, any) {
 
 type env struct {
 	ctx            context.Context
+	stdin          io.Reader
 	stdout, stderr io.Writer
 	log            *slog.Logger
 	now            func() time.Time
@@ -195,6 +198,9 @@ func firstSentence(s string) string {
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return run(ctx, args, stdout, stderr, time.Now)
 }
+
+// stdin is what --in - reads; tests swap it.
+var stdin io.Reader = os.Stdin
 
 // loadRules returns the rule set; tests swap it for one with secret fields.
 var loadRules = rules.Default
@@ -241,7 +247,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func(
 		_, _ = fmt.Fprintf(stderr, "simple-change %s: unexpected argument %q\n", cmd.Name, fs.Arg(0))
 		return 2
 	}
-	e := &env{ctx: ctx, stdout: stdout, stderr: stderr, now: now, args: args, command: cmd.Name, started: now(), rules: rs,
+	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, now: now, args: args, command: cmd.Name, started: now(), rules: rs,
 		log: slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	c := commonOf(opts)
 	if c.cpuprofile != "" {
@@ -369,6 +375,18 @@ func runIngest(e *env, o any) (err error) {
 	if len(opts.in) == 0 {
 		return usageError{"--in is required"}
 	}
+	stdins := 0
+	for _, p := range opts.in {
+		if p == "-" {
+			stdins++
+		}
+	}
+	if stdins > 1 {
+		return usageError{"--in - (stdin) can be given only once"}
+	}
+	if opts.stdinFormat != "jsonl" && opts.stdinFormat != "json" {
+		return usageError{fmt.Sprintf("--stdin-format must be jsonl or json, not %q", opts.stdinFormat)}
+	}
 	mode := timeline.Mode(opts.mode)
 	if mode != timeline.ModeBackfill && mode != timeline.ModeLive {
 		return usageError{fmt.Sprintf("--mode must be backfill or live, not %q", opts.mode)}
@@ -405,7 +423,7 @@ func runIngest(e *env, o any) (err error) {
 	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
 	r := ingest.New(ingest.Options{Normalizer: n, Store: st, Now: e.now, Log: e.log,
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
-	err = ingestAll(e, r, opts.in)
+	err = ingestAll(e, r, opts.in, opts.stdinFormat == "json")
 	if err == nil {
 		if err = saveState(opts.state, st, e.log); err != nil {
 			err = fmt.Errorf("saving state: %w", err)
@@ -424,9 +442,16 @@ func runIngest(e *env, o any) (err error) {
 
 // ingestAll reads every input, then finishes the run. Nothing is saved
 // when an input fails: the state on disk stays as it was.
-func ingestAll(e *env, r *ingest.Run, paths []string) error {
+// "-" reads stdin, which counts as one input like a file.
+func ingestAll(e *env, r *ingest.Run, paths []string, stdinDocument bool) error {
 	for _, path := range paths {
-		if err := r.File(e.ctx, path); err != nil {
+		var err error
+		if path == "-" {
+			err = r.Stream(e.ctx, e.stdin, "stdin", stdinDocument)
+		} else {
+			err = r.File(e.ctx, path)
+		}
+		if err != nil {
 			return err
 		}
 	}
