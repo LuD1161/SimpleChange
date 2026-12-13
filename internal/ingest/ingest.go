@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -61,6 +62,38 @@ type Run struct {
 	seen map[string][]int64
 	// windowed collects every stream seen when the caller gave the window.
 	windowed map[timeline.Stream]bool
+	// cp is set while Stream reads with checkpoints.
+	cp *checkpointer
+}
+
+// ErrInterrupted is returned by Stream when Checkpoints.Stop fires. What was
+// read up to then is in the store and claimed with the grace held back.
+var ErrInterrupted = errors.New("ingest: interrupted")
+
+// Checkpoints makes Stream save progress while it reads a stream that may
+// never end, such as a live pipe.
+type Checkpoints struct {
+	// Every and Records trigger a checkpoint after that much time or that
+	// many records since the last one; zero turns each off.
+	Every   time.Duration
+	Records int
+	// Grace is held back from the coverage a checkpoint claims: nothing is
+	// claimed after the newest eventTime read minus Grace, because records
+	// for that span may still be in delivery (CloudTrail delivers minutes
+	// late, and out of order).
+	Grace time.Duration
+	// Save persists the store; it runs after each checkpoint's claims.
+	Save func() error
+	// Stop, when closed, ends the read at the next record or read: Stream
+	// takes a last checkpoint and returns ErrInterrupted.
+	Stop <-chan struct{}
+}
+
+type checkpointer struct {
+	Checkpoints
+	since int
+	last  time.Time
+	now   func() time.Time
 }
 
 // New starts a run.
@@ -116,7 +149,17 @@ func (r *Run) File(ctx context.Context, path string) error {
 // JSON lines, or one JSON document when document is set. Gzip is detected
 // from its magic bytes, so a compressed pipe needs no flag. ref names the
 // input in raw_ref.
-func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document bool) error {
+//
+// With cp, progress is saved as it reads (see Checkpoints); a nil cp reads
+// to the end before anything is claimed, as for a file.
+func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document bool, cp *Checkpoints) error {
+	if cp != nil {
+		r.cp = &checkpointer{Checkpoints: *cp, last: time.Now(), now: time.Now}
+		defer func() { r.cp = nil }()
+		if cp.Stop != nil {
+			rd = &stopReader{r: rd, stop: cp.Stop}
+		}
+	}
 	br := bufio.NewReader(rd)
 	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
 		gz, err := gzip.NewReader(br)
@@ -128,27 +171,128 @@ func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document boo
 	} else {
 		rd = br
 	}
+	var err error
 	if document {
-		return r.Document(ctx, rd, ref)
+		err = r.Document(ctx, rd, ref)
+	} else {
+		err = r.JSONL(ctx, rd, ref)
 	}
-	return r.JSONL(ctx, rd, ref)
+	return err
+}
+
+// stopReader ends a read once stop is closed.
+type stopReader struct {
+	r    io.Reader
+	stop <-chan struct{}
+}
+
+func (s *stopReader) Read(p []byte) (int, error) {
+	select {
+	case <-s.stop:
+		return 0, ErrInterrupted
+	default:
+	}
+	return s.r.Read(p)
+}
+
+// maybeCheckpoint runs after each record while Stream reads with checkpoints.
+func (r *Run) maybeCheckpoint(ctx context.Context) error {
+	c := r.cp
+	c.since++
+	if (c.Records > 0 && c.since >= c.Records) || (c.Every > 0 && c.now().Sub(c.last) >= c.Every) {
+		return r.checkpoint(ctx)
+	}
+	return nil
+}
+
+func (r *Run) checkpoint(ctx context.Context) error {
+	c := r.cp
+	c.since, c.last = 0, c.now()
+	if err := r.Checkpoint(ctx, c.Grace); err != nil {
+		return err
+	}
+	if r.tel != nil {
+		r.tel.Checkpoints.Add(1)
+	}
+	if c.Save != nil {
+		return c.Save()
+	}
+	return nil
+}
+
+// Checkpoint claims coverage for everything read so far, the input still
+// being read included, except the newest grace of it: records for that span
+// may still be in delivery, and claiming it would make a before value look
+// known when a late record would change it. Rows are in the store already.
+// Claims only ever grow, so a later checkpoint or the final claim supersedes
+// this one. With a window given, nothing is claimed until Finish: the window
+// is a statement about complete inputs.
+func (r *Run) Checkpoint(ctx context.Context, grace time.Duration) error {
+	if r.windowGiven() {
+		return nil
+	}
+	var newest time.Time
+	for _, sp := range r.spans {
+		newest = later(newest, sp[1])
+	}
+	cut := newest.Add(-grace)
+	cur := input{streams: map[timeline.Stream][2]time.Time{}}
+	for s, sp := range r.spans {
+		if sp[0].After(cut) {
+			continue
+		}
+		cur.streams[s] = [2]time.Time{sp[0], earlier(sp[1], cut)}
+	}
+	clipped := make(map[string][]int64, len(r.times))
+	for tenant, ts := range r.times {
+		for _, t := range ts {
+			if t <= cut.Unix() {
+				clipped[tenant] = append(clipped[tenant], t)
+			}
+		}
+	}
+	cur.tenants = tenantSpans(clipped)
+	saved := r.inputs
+	r.inputs = append(slices.Clone(saved), cur)
+	defer func() { r.inputs = saved }()
+	return r.joinInputs(ctx)
 }
 
 // JSONL ingests JSON lines as one input. ref names the input in raw_ref.
 func (r *Run) JSONL(ctx context.Context, rd io.Reader, ref string) error {
-	err := cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error { return r.item(ctx, it, ref+"#L") })
+	err := cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error { return r.stepItem(ctx, it, ref+"#L") })
 	return r.endInput(ctx, err)
 }
 
 // Document ingests one JSON document as one input.
 func (r *Run) Document(ctx context.Context, rd io.Reader, ref string) error {
-	err := cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error { return r.item(ctx, it, ref+"#") })
+	err := cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error { return r.stepItem(ctx, it, ref+"#") })
 	return r.endInput(ctx, err)
+}
+
+// stepItem ingests one item, then checkpoints when one is due.
+func (r *Run) stepItem(ctx context.Context, it cloudtrail.Item, refPrefix string) error {
+	if err := r.item(ctx, it, refPrefix); err != nil {
+		return err
+	}
+	if r.cp != nil {
+		return r.maybeCheckpoint(ctx)
+	}
+	return nil
 }
 
 // endInput claims coverage for the input just read. An input that failed
 // part-way claims nothing: what it would have held is unknown.
-func (r *Run) endInput(_ context.Context, readErr error) error {
+func (r *Run) endInput(ctx context.Context, readErr error) error {
+	if r.cp != nil && errors.Is(readErr, ErrInterrupted) {
+		// What was read is kept, claimed with the grace held back.
+		if err := r.checkpoint(ctx); err != nil {
+			return err
+		}
+		for tenant, ts := range r.times {
+			r.seen[tenant] = append(r.seen[tenant], ts...)
+		}
+	}
 	spans, times := r.spans, r.times
 	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string][]int64{}
 	if readErr != nil {
@@ -163,17 +307,26 @@ func (r *Run) endInput(_ context.Context, readErr error) error {
 		}
 		return nil
 	}
-	in := input{streams: spans, tenants: make(map[string]tenantSpan, len(times))}
+	r.inputs = append(r.inputs, input{streams: spans, tenants: tenantSpans(times)})
+	return nil
+}
+
+// tenantSpans gives each account's earliest and latest eventTime and the
+// widest gap between two consecutive ones. It sorts times in place.
+func tenantSpans(times map[string][]int64) map[string]tenantSpan {
+	out := make(map[string]tenantSpan, len(times))
 	for tenant, ts := range times {
+		if len(ts) == 0 {
+			continue
+		}
 		slices.Sort(ts)
 		var widest int64
 		for i := 1; i < len(ts); i++ {
 			widest = max(widest, ts[i]-ts[i-1])
 		}
-		in.tenants[tenant] = tenantSpan{from: time.Unix(ts[0], 0).UTC(), to: time.Unix(ts[len(ts)-1], 0).UTC(), widest: time.Duration(widest) * time.Second}
+		out[tenant] = tenantSpan{from: time.Unix(ts[0], 0).UTC(), to: time.Unix(ts[len(ts)-1], 0).UTC(), widest: time.Duration(widest) * time.Second}
 	}
-	r.inputs = append(r.inputs, in)
-	return nil
+	return out
 }
 
 // joinInputs claims coverage from the inputs of a run read without a

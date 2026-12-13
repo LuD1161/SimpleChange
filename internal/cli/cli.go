@@ -65,6 +65,9 @@ type ingestOpts struct {
 	common
 	in             multi
 	stdinFormat    string
+	checkpoint     time.Duration
+	checkpointRecs int
+	lateGrace      time.Duration
 	mode           string
 	from, to       string
 	windowFromTime time.Time
@@ -103,6 +106,9 @@ func Commands() []*Command {
 				o.register(fs)
 				fs.Var(&o.in, "in", "input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)")
 				fs.StringVar(&o.stdinFormat, "stdin-format", "jsonl", "shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file)")
+				fs.DurationVar(&o.checkpoint, "checkpoint", 0, "with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130")
+				fs.IntVar(&o.checkpointRecs, "checkpoint-records", 0, "with --in -: also save after this many records; 0 turns it off")
+				fs.DurationVar(&o.lateGrace, "late-grace", 15*time.Minute, "at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends")
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
@@ -269,6 +275,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func(
 		if errors.As(err, &ue) {
 			return 2
 		}
+		if errors.Is(err, ingest.ErrInterrupted) {
+			return 130
+		}
 		return 1
 	}
 	return 0
@@ -384,6 +393,9 @@ func runIngest(e *env, o any) (err error) {
 	if stdins > 1 {
 		return usageError{"--in - (stdin) can be given only once"}
 	}
+	if opts.checkpoint < 0 || opts.checkpointRecs < 0 || opts.lateGrace < 0 {
+		return usageError{"--checkpoint, --checkpoint-records and --late-grace must not be negative"}
+	}
 	if opts.stdinFormat != "jsonl" && opts.stdinFormat != "json" {
 		return usageError{fmt.Sprintf("--stdin-format must be jsonl or json, not %q", opts.stdinFormat)}
 	}
@@ -423,7 +435,16 @@ func runIngest(e *env, o any) (err error) {
 	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
 	r := ingest.New(ingest.Options{Normalizer: n, Store: st, Now: e.now, Log: e.log,
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
-	err = ingestAll(e, r, opts.in, opts.stdinFormat == "json")
+	var cp *ingest.Checkpoints
+	if opts.checkpoint > 0 || opts.checkpointRecs > 0 {
+		cp = &ingest.Checkpoints{Every: opts.checkpoint, Records: opts.checkpointRecs, Grace: opts.lateGrace,
+			Save: func() error { return saveState(opts.state, st, e.log) }, Stop: e.ctx.Done()}
+	}
+	err = ingestAll(e, r, opts.in, opts.stdinFormat == "json", cp)
+	if errors.Is(err, ingest.ErrInterrupted) {
+		// The last checkpoint is saved already; nothing after it is claimed.
+		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, opts.state)
+	}
 	if err == nil {
 		if err = saveState(opts.state, st, e.log); err != nil {
 			err = fmt.Errorf("saving state: %w", err)
@@ -443,11 +464,17 @@ func runIngest(e *env, o any) (err error) {
 // ingestAll reads every input, then finishes the run. Nothing is saved
 // when an input fails: the state on disk stays as it was.
 // "-" reads stdin, which counts as one input like a file.
-func ingestAll(e *env, r *ingest.Run, paths []string, stdinDocument bool) error {
+// With cp, stdin is read with checkpoints, and Ctrl-C (the cancelled
+// context) ends it with a last checkpoint instead of discarding it.
+func ingestAll(e *env, r *ingest.Run, paths []string, stdinDocument bool, cp *ingest.Checkpoints) error {
 	for _, path := range paths {
 		var err error
 		if path == "-" {
-			err = r.Stream(e.ctx, e.stdin, "stdin", stdinDocument)
+			ctx := e.ctx
+			if cp != nil {
+				ctx = context.WithoutCancel(e.ctx)
+			}
+			err = r.Stream(ctx, e.stdin, "stdin", stdinDocument, cp)
 		} else {
 			err = r.File(e.ctx, path)
 		}

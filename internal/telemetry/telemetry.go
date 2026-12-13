@@ -80,6 +80,8 @@ type Ingest struct {
 	SecretsNotInLog         atomic.Uint64 // secret paths on success rows whose value the record withheld or lacks
 	// input boundaries joined into one coverage claim (ingest joinInputs)
 	CoverageInputsJoined atomic.Uint64
+	// Checkpoints counts saves taken while reading a stream (ingest --checkpoint).
+	Checkpoints atomic.Uint64
 	// events_seen intervals recorded as trail-stop evidence (Finish)
 	TrailEvidence atomic.Uint64
 	firstRowNanos atomic.Int64 // time from run start to the first stored row
@@ -311,7 +313,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"records_read": ing.RecordsRead.Load(), "records_malformed": ing.RecordsMalformed.Load(),
 			"records_not_cloudtrail": ing.RecordsNotCloudTrail.Load(), "events_read": ing.EventsRead.Load(),
 			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
-			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "trail_evidence": ing.TrailEvidence.Load(),
+			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "checkpoints": ing.Checkpoints.Load(), "trail_evidence": ing.TrailEvidence.Load(),
 			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "rows_written": ing.RowsWritten.Load(),

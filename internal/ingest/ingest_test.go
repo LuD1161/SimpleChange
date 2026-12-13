@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -460,7 +461,7 @@ func TestStreamShapes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, m := newRun(t, nil, Options{})
-			if err := r.Stream(ctx, bytes.NewReader(c.in), "stdin", c.document); err != nil {
+			if err := r.Stream(ctx, bytes.NewReader(c.in), "stdin", c.document, nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := r.Finish(ctx); err != nil {
@@ -473,10 +474,68 @@ func TestStreamShapes(t *testing.T) {
 		})
 	}
 	r, _ := newRun(t, nil, Options{})
-	if err := r.Stream(ctx, bytes.NewReader([]byte{0x1f, 0x8b, 0}), "stdin", false); err == nil {
+	if err := r.Stream(ctx, bytes.NewReader([]byte{0x1f, 0x8b, 0}), "stdin", false, nil); err == nil {
 		t.Error("a broken gzip header was accepted")
 	}
-	if err := r.Stream(ctx, bytes.NewReader(nil), "stdin", false); err != nil {
+	if err := r.Stream(ctx, bytes.NewReader(nil), "stdin", false, nil); err != nil {
 		t.Errorf("empty input: %v", err)
+	}
+}
+
+// trigger closes stop the first time it is read: the input after it is cut.
+type trigger struct{ stop chan struct{} }
+
+func (t trigger) Read([]byte) (int, error) {
+	select {
+	case <-t.stop:
+	default:
+		close(t.stop)
+	}
+	return 0, nil
+}
+
+// A checkpoint claims only up to the newest eventTime minus the grace, and an
+// interrupted stream keeps its rows and that claim.
+func TestStreamCheckpointsAndInterrupt(t *testing.T) {
+	stop := make(chan struct{})
+	saves := 0
+	tel := telemetry.NewIngest(now)
+	r, m := newRun(t, tel, Options{})
+	in := io.MultiReader(strings.NewReader(create+"\n"+policy+"\n"), trigger{stop}, strings.NewReader(`{"never":"read"}`+"\n"))
+	cp := &Checkpoints{Records: 1, Grace: 2 * time.Minute, Save: func() error { saves++; return nil }, Stop: stop}
+	err := r.Stream(ctx, in, "stdin", false, cp)
+	if !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("err %v, want ErrInterrupted", err)
+	}
+	// One checkpoint per record, and one more on the interruption.
+	if saves != 3 || tel.Checkpoints.Load() != 3 {
+		t.Errorf("saves %d, checkpoints %d", saves, tel.Checkpoints.Load())
+	}
+	if rows, _ := m.EntityRows(ctx, "o", "arn:aws:s3:::b"); len(rows) != 2 {
+		t.Errorf("rows kept %d, want 2", len(rows))
+	}
+	// The newest record is 00:05; with 2 minutes held back only the 00:00
+	// stream (us-east-1) is claimed. eu-west-1 at 00:05 is in the grace.
+	cov, _ := m.Coverage(ctx, "o")
+	if len(cov) != 1 || cov[0].Region != "us-east-1" {
+		t.Errorf("coverage %+v", cov)
+	}
+}
+
+func TestCheckpointSaveErrorAndWindow(t *testing.T) {
+	r, _ := newRun(t, nil, Options{})
+	boom := errors.New("disk full")
+	err := r.Stream(ctx, strings.NewReader(create+"\n"), "stdin", false, &Checkpoints{Records: 1, Save: func() error { return boom }})
+	if !errors.Is(err, boom) {
+		t.Errorf("save error lost: %v", err)
+	}
+	// With a window the checkpoint claims nothing: the window is a statement
+	// about complete inputs, made at Finish.
+	r2, m2 := newRun(t, nil, Options{WindowFrom: now.Add(-time.Hour), WindowTo: now})
+	if err := r2.Stream(ctx, strings.NewReader(create+"\n"), "stdin", false, &Checkpoints{Every: time.Nanosecond}); err != nil {
+		t.Fatal(err)
+	}
+	if cov, _ := m2.Coverage(ctx, "o"); len(cov) != 0 {
+		t.Errorf("windowed checkpoint claimed %+v", cov)
 	}
 }

@@ -24,10 +24,16 @@ simple-events generate --out - | simple-change timeline ingest --in -
 ```
 
 ```text
+  -checkpoint duration
+    	with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130
+  -checkpoint-records int
+    	with --in -: also save after this many records; 0 turns it off
   -cpuprofile string
     	write a pprof CPU profile to this file
   -in value
     	input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
+  -late-grace duration
+    	at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends (default 15m0s)
   -mode string
     	ingest mode recorded on rows: backfill or live (default "backfill")
   -org string
