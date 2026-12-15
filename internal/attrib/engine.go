@@ -1,0 +1,443 @@
+package attrib
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+// Input is one event to attribute.
+type Input struct {
+	Tenant     string
+	OccurredAt time.Time
+	Actor      timeline.Actor
+	// Write is true for a successful change; ClickOps and PlannedInCode
+	// apply only to writes.
+	Write bool
+	// Subjects are the resources the event changed.
+	Subjects []string
+}
+
+// InputOf builds the input of one event from its rows (all rows of one
+// event share the actor).
+func InputOf(rows []timeline.Row) Input {
+	if len(rows) == 0 {
+		return Input{}
+	}
+	in := Input{Tenant: rows[0].SourceTenant, OccurredAt: rows[0].OccurredAt, Actor: rows[0].Actor}
+	for i := range rows {
+		in.Subjects = append(in.Subjects, rows[i].Subject)
+		in.Write = in.Write || rows[i].Succeeded()
+	}
+	return in
+}
+
+// Managed is what a Terraform state index knows about one resource.
+type Managed struct {
+	Known   bool   // the index covers the resource's account
+	InCode  bool   // the resource is in state
+	Address string // its Terraform address, such as module.x.aws_s3_bucket.y
+}
+
+// ManagedIndex answers whether a resource is managed in code. The Terraform
+// state index (board task T028) implements it; until then NoState stands in.
+type ManagedIndex interface {
+	Lookup(arn string) Managed
+}
+
+// NoState is the index used when no Terraform state was read: every answer
+// is unknown.
+type NoState struct{}
+
+// Lookup implements ManagedIndex.
+func (NoState) Lookup(string) Managed { return Managed{} }
+
+// Owners maps IAM users to the person their tags name.
+type Owners interface {
+	// Owner returns the person an IAM user's tags name, and the tag key.
+	Owner(userARN string) (person, tag string, ok bool)
+}
+
+// OwnerMap is an Owners from a map of IAM user ARN to person; the tag is
+// recorded as "owner".
+type OwnerMap map[string]string
+
+// Owner implements Owners.
+func (m OwnerMap) Owner(arn string) (string, string, bool) {
+	p, ok := m[arn]
+	return p, "owner", ok && p != ""
+}
+
+// Engine attributes events. Build one per read with the sessions stored for
+// the org; it is safe for concurrent use once built.
+type Engine struct {
+	managed  ManagedIndex
+	owners   Owners
+	platform map[string]bool
+	sessions map[string][]timeline.Session
+	ciRoles  map[string]bool
+	tel      *Telemetry
+}
+
+// Options configures an Engine.
+type Options struct {
+	Sessions []timeline.Session
+	Managed  ManagedIndex // nil means NoState
+	Owners   Owners       // nil means no IAM user has an owner
+	// PlatformRoles are role names of the platform's own automation.
+	PlatformRoles []string
+	Tel           *Telemetry // nil switches telemetry off
+}
+
+// New builds an engine.
+func New(o Options) *Engine {
+	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, sessions: map[string][]timeline.Session{},
+		ciRoles: map[string]bool{}, tel: o.Tel}
+	if e.managed == nil {
+		e.managed = NoState{}
+	}
+	if e.owners == nil {
+		e.owners = OwnerMap(nil)
+	}
+	for _, r := range o.PlatformRoles {
+		e.platform[r] = true
+	}
+	for _, s := range o.Sessions {
+		e.sessions[s.AccessKeyID] = append(e.sessions[s.AccessKeyID], s)
+		if s.Kind == timeline.SessionWebIdentity && isGitHub(s.Provider) && s.RoleARN != "" {
+			e.ciRoles[s.RoleARN] = true
+		}
+	}
+	return e
+}
+
+// maxHops bounds the session chain the engine walks.
+const maxHops = 5
+
+// sessionSkew is how far a call may sit outside its session's lifetime
+// and still be joined to it: CloudTrail times are whole seconds from
+// different services.
+const sessionSkew = 5 * time.Minute
+
+// Attribute attributes one event.
+func (e *Engine) Attribute(in Input) Result {
+	r := e.actor(&in.Actor, in.OccurredAt, 0)
+	if r.Evidence == nil {
+		r.Evidence = []string{}
+	}
+	e.flags(&r, &in)
+	e.tel.count(&r)
+	return r
+}
+
+func (e *Engine) flags(r *Result, in *Input) {
+	switch {
+	case in.Actor.ConsoleSignal != "":
+		r.Path = PathConsole
+	case r.Rule == RuleAWSService:
+		r.Path = PathAWSService
+	case r.ActorKind == KindRepo || r.Rule == RuleCIRole:
+		r.Path = PathCI
+	default:
+		r.Path = PathAPI
+	}
+	switch in.Actor.ConsoleSignal {
+	case timeline.ConsoleSessionCredential:
+		r.Evidence = append(r.Evidence, "the record says the credentials came from a console session (sessionCredentialFromConsole)")
+	case timeline.ConsoleUserAgent:
+		r.Evidence = append(r.Evidence, "console user agent on a record older than eventVersion 1.08, which has no sessionCredentialFromConsole field")
+	}
+	r.ClickOps = in.Write && in.Actor.ConsoleSignal != ""
+	r.ManagedInCode = No
+	if len(in.Subjects) == 0 {
+		r.ManagedInCode = Unknown
+	}
+	for _, s := range in.Subjects {
+		m := e.managed.Lookup(s)
+		switch {
+		case m.Known && m.InCode:
+			r.ManagedInCode, r.CodeAddress = Yes, m.Address
+		case !m.Known && r.ManagedInCode == No:
+			r.ManagedInCode = Unknown
+		}
+		if r.ManagedInCode == Yes {
+			break
+		}
+	}
+	ci := r.ActorKind == KindRepo || r.Rule == RuleCIRole
+	switch {
+	case !in.Write || !ci || r.ManagedInCode == No:
+		r.PlannedInCode = No
+	case r.ManagedInCode == Yes:
+		r.PlannedInCode = Yes
+		r.Evidence = append(r.Evidence, "CI changed a resource Terraform state manages ("+r.CodeAddress+"): planned in code")
+	default:
+		r.PlannedInCode = Unknown
+	}
+	if r.ClickOps && r.ManagedInCode == Yes {
+		r.Evidence = append(r.Evidence, "a console change to a resource Terraform state manages ("+r.CodeAddress+"): ClickOps on code")
+	}
+}
+
+// actor runs the ordered rules on one identity at time at; depth counts
+// the session hops walked so far.
+func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
+	switch {
+	case a.Type == "AWSService" || strings.Contains(a.IssuerARN, ":role/aws-service-role/"):
+		return e.awsService(a)
+	case a.Type == "Root":
+		acct := accountOf(a.SourceIdentity)
+		return Result{ActorKind: KindRoot, ActorID: acct, Confidence: High, Rule: RuleRoot,
+			Evidence: []string{"the account root user of " + acct + " made the call; root is a shared credential, so the person is not known"}}
+	case a.IssuerARN != "" && e.platform[roleName(a.IssuerARN)]:
+		return Result{ActorKind: KindAutomation, ActorID: roleName(a.IssuerARN), Confidence: High, Rule: RulePlatformRole,
+			Evidence: []string{"a session of " + a.IssuerARN + ", configured as the platform's own automation role"}}
+	}
+	if r, ok := ssoSession(a); ok {
+		return r
+	}
+	switch a.Type {
+	case "WebIdentityUser":
+		return webIdentity(a.IdentityProvider, a.UserName, "the call was made with a web identity token from "+a.IdentityProvider)
+	case "SAMLUser":
+		return saml(a.IdentityProvider, a.UserName, "the call was made with a SAML assertion from "+a.IdentityProvider)
+	case "IAMUser":
+		return e.iamUser(firstNonEmpty(a.SourceIdentity, a.IssuerARN), "")
+	}
+	if s, ok := e.session(a.AccessKeyID, at); ok {
+		return e.fromSession(a, s, depth)
+	}
+	if isGitHub(a.IdentityProvider) || e.ciRoles[a.IssuerARN] {
+		return ciRole(a)
+	}
+	switch a.Type {
+	case "FederatedUser":
+		return e.iamUser(a.IssuerARN, "federated user "+a.SourceIdentity+" was issued by "+a.IssuerARN)
+	case "AWSAccount":
+		return unattributed(ReasonCrossAccount, "another account ("+firstNonEmpty(a.SourceIdentity, "unnamed")+") made the call; the record names only that account")
+	case "AssumedRole":
+		if a.AssertedIdentity != "" {
+			ev := []string{fmt.Sprintf("role session name %q was chosen by whoever assumed %s; it is not evidence of who that was", a.AssertedIdentity, a.IssuerARN)}
+			if a.AccessKeyID != "" {
+				ev = append(ev, "no AssumeRole record for access key "+a.AccessKeyID+" was read, so the caller cannot be walked back")
+			}
+			return unattributed(ReasonSelfAssertedSession, ev...)
+		}
+	case "":
+		return unattributed(ReasonNoIdentity, "the record carries no identity type")
+	}
+	return unattributed(ReasonNoRule, "no rule covers identity type "+a.Type+" ("+a.SourceIdentity+")")
+}
+
+func (e *Engine) awsService(a *timeline.Actor) Result {
+	svc := a.SourceIdentity
+	ev := "identity type AWSService: " + svc + " called on its own behalf"
+	if i := strings.Index(a.IssuerARN, ":role/aws-service-role/"); i >= 0 {
+		rest := a.IssuerARN[i+len(":role/aws-service-role/"):]
+		svc, _, _ = strings.Cut(rest, "/")
+		ev = "a session of the service-linked role " + a.IssuerARN + ", which only " + svc + " can assume"
+	}
+	return Result{ActorKind: KindAutomation, ActorID: svc, Confidence: High, Rule: RuleAWSService, Evidence: []string{ev}}
+}
+
+// ssoReserved is the IAM path IAM Identity Center creates its roles under.
+// IAM reserves /aws-reserved/ for AWS, so a customer cannot create a role
+// there; that, not the AWSReservedSSO_ name, is what makes the session name
+// trustworthy (to be confirmed on a real trail, board task T035).
+const ssoReserved = ":role/aws-reserved/sso.amazonaws.com/"
+
+func ssoSession(a *timeline.Actor) (Result, bool) {
+	i := strings.Index(a.IssuerARN, ssoReserved)
+	if i < 0 || a.AssertedIdentity == "" || !strings.HasPrefix(roleName(a.IssuerARN), "AWSReservedSSO_") {
+		return Result{}, false
+	}
+	r := Result{ActorKind: KindPerson, ActorID: a.AssertedIdentity, Confidence: High, Rule: RuleSSOSession, Evidence: []string{
+		"IAM Identity Center session: the issuer " + a.IssuerARN + " is under /aws-reserved/sso.amazonaws.com/, where only Identity Center creates roles",
+		fmt.Sprintf("Identity Center sets the role session name to the signed-in user: %q", a.AssertedIdentity),
+	}}
+	if a.OnBehalfOfUserID != "" && a.IdentityStoreARN != "" {
+		if key, err := personKey(a.IdentityStoreARN, a.OnBehalfOfUserID); err == nil {
+			r.PersonKey = key
+			r.Evidence = append(r.Evidence, "the record names the Identity Center user (onBehalfOf.userId "+a.OnBehalfOfUserID+" in "+a.IdentityStoreARN+")")
+		}
+	}
+	return r, true
+}
+
+func (e *Engine) iamUser(arn, via string) Result {
+	var ev []string
+	if via != "" {
+		ev = append(ev, via)
+	}
+	if p, tag, ok := e.owners.Owner(arn); ok {
+		return Result{ActorKind: KindPerson, ActorID: p, Confidence: Low, Rule: RuleIAMUserOwnerTag,
+			Evidence: append(ev, fmt.Sprintf("IAM user %s has the tag %s=%s; tags are set by whoever administers the user, so the link is low confidence", arn, tag, p))}
+	}
+	return unattributed(ReasonIAMUserNoOwner, append(ev, "IAM user "+arn+" has no owner or email tag that names a person")...)
+}
+
+// session returns the session that issued key and was live at at.
+func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
+	if key == "" {
+		return timeline.Session{}, false
+	}
+	var best timeline.Session
+	found := false
+	for _, s := range e.sessions[key] {
+		if at.Before(s.IssuedAt.Add(-sessionSkew)) || (!s.Expires.IsZero() && at.After(s.Expires.Add(sessionSkew))) {
+			continue
+		}
+		if !found || s.IssuedAt.After(best.IssuedAt) {
+			best, found = s, true
+		}
+	}
+	if e.tel != nil {
+		if found {
+			e.tel.SessionJoins.Add(1)
+		} else {
+			e.tel.SessionMisses.Add(1)
+		}
+	}
+	return best, found
+}
+
+func (e *Engine) fromSession(a *timeline.Actor, s timeline.Session, depth int) Result {
+	issued := fmt.Sprintf("access key %s was issued by %s (event %s, %s)", s.AccessKeyID, stsCall[s.Kind], s.EventID, s.IssuedAt.UTC().Format(time.RFC3339))
+	switch s.Kind {
+	case timeline.SessionWebIdentity:
+		return webIdentity(s.Provider, s.Subject, issued)
+	case timeline.SessionSAML:
+		return saml(s.Provider, s.Subject, issued)
+	}
+	if depth >= maxHops {
+		return unattributed(ReasonChainTooDeep, issued, fmt.Sprintf("the chain is longer than %d sessions", maxHops))
+	}
+	if e.tel != nil {
+		e.tel.ChainHops.Add(1)
+	}
+	inner := e.actor(&s.Caller, s.IssuedAt, depth+1)
+	hop := firstNonEmpty(s.RoleARN, s.SessionARN, a.IssuerARN)
+	if !inner.Attributed() {
+		if inner.Unattributed != ReasonChainTooDeep {
+			inner.Unattributed = ReasonChainUnattributed
+		}
+		inner.Evidence = append([]string{issued}, inner.Evidence...)
+		return inner
+	}
+	inner.Via = append(inner.Via, hop)
+	inner.Evidence = append(inner.Evidence, issued+", called by "+firstNonEmpty(s.Caller.SourceIdentity, s.Caller.Type))
+	if inner.Rule != RuleIAMUserOwnerTag || s.Kind == timeline.SessionAssumeRole {
+		inner.Rule = RuleRoleChain
+		inner.Confidence = capAt(inner.Confidence, Medium)
+		inner.Evidence = append(inner.Evidence, "found by walking the session chain; sessionIssuer shows only the last role, so at most medium")
+	}
+	return inner
+}
+
+var stsCall = map[string]string{
+	timeline.SessionAssumeRole: "AssumeRole", timeline.SessionWebIdentity: "AssumeRoleWithWebIdentity",
+	timeline.SessionSAML: "AssumeRoleWithSAML", timeline.SessionFederationToken: "GetFederationToken",
+	timeline.SessionToken: "GetSessionToken",
+}
+
+func isGitHub(provider string) bool {
+	return strings.Contains(provider, "token.actions.githubusercontent.com")
+}
+
+// githubSubject parses a GitHub Actions token subject:
+// repo:<owner>/<repo>:ref:<ref>, :environment:<name>, :pull_request, ...
+func githubSubject(sub string) (repo, ref string, ok bool) {
+	rest, ok := strings.CutPrefix(sub, "repo:")
+	if !ok {
+		return "", "", false
+	}
+	repo, ctx, _ := strings.Cut(rest, ":")
+	if !strings.Contains(repo, "/") {
+		return "", "", false
+	}
+	if r, ok := strings.CutPrefix(ctx, "ref:"); ok {
+		ref = r
+	}
+	return repo, ref, true
+}
+
+func webIdentity(provider, subject, how string) Result {
+	if isGitHub(provider) {
+		if repo, ref, ok := githubSubject(subject); ok {
+			r := Result{ActorKind: KindRepo, ActorID: repo, Ref: ref, Confidence: High, Rule: RuleGitHubOIDC,
+				Evidence: []string{how, fmt.Sprintf("GitHub signed the token subject %q, which names the repo", subject)}}
+			if ref == "" {
+				r.Evidence = append(r.Evidence, "the subject names no git ref (an environment or pull request subject)")
+			}
+			r.Evidence = append(r.Evidence, "the commit is not in the token subject; set role-session-name gha@<owner>@<repo>@<sha> in the workflow to record it")
+			return r
+		}
+	}
+	if subject == "" {
+		return unattributed(ReasonNoRule, how, "the web identity token subject is not in the record")
+	}
+	return Result{ActorKind: KindAutomation, ActorID: providerHost(provider) + ":" + subject, Confidence: Medium, Rule: RuleWebIdentity,
+		Evidence: []string{how, fmt.Sprintf("token subject %q from %s; no rule says what that provider's subjects mean", subject, provider)}}
+}
+
+func saml(provider, subject, how string) Result {
+	if subject == "" {
+		return unattributed(ReasonNoRule, how, "the SAML subject is not in the record")
+	}
+	return Result{ActorKind: KindPerson, ActorID: subject, Confidence: High, Rule: RuleSAMLSession,
+		Evidence: []string{how, fmt.Sprintf("the identity provider %s asserted the subject %q", provider, subject)}}
+}
+
+// sessionNameRE is the documented convention for a workflow's role session
+// name: gha@<owner>@<repo>@<commit>. GitHub owner and repo names cannot
+// contain @, so the parts split cleanly.
+var sessionNameRE = regexp.MustCompile(`^gha@([A-Za-z0-9-]+)@([A-Za-z0-9._-]+)@([0-9a-f]{7,40})$`)
+
+func ciRole(a *timeline.Actor) Result {
+	via := "the session came from GitHub Actions OIDC (" + firstNonEmpty(a.IdentityProvider, "a role seen assumed through GitHub OIDC") + ")"
+	miss := "the AssumeRoleWithWebIdentity record that issued access key " + a.AccessKeyID + " was not read, so the token subject (repo and ref) is not known"
+	if m := sessionNameRE.FindStringSubmatch(a.AssertedIdentity); m != nil {
+		return Result{ActorKind: KindRepo, ActorID: m[1] + "/" + m[2], Commit: m[3], Confidence: Medium, Rule: RuleGitHubSessionName,
+			Evidence: []string{via, miss, fmt.Sprintf("role session name %q follows the gha@<owner>@<repo>@<commit> convention; the workflow chose it, so medium", a.AssertedIdentity)}}
+	}
+	return Result{ActorKind: KindAutomation, ActorID: a.IssuerARN, Confidence: Medium, Rule: RuleCIRole,
+		Evidence: []string{via, miss, "only the CI role " + a.IssuerARN + " is known"}}
+}
+
+func unattributed(reason string, evidence ...string) Result {
+	return Result{ActorKind: KindUnknown, Confidence: None, Rule: RuleUnattributed, Unattributed: reason, Evidence: slices.Clone(evidence)}
+}
+
+func roleName(arn string) string {
+	if i := strings.LastIndexByte(arn, '/'); i >= 0 {
+		return arn[i+1:]
+	}
+	return ""
+}
+
+func accountOf(arn string) string {
+	if p := strings.Split(arn, ":"); len(p) >= 5 {
+		return p[4]
+	}
+	return arn
+}
+
+func providerHost(provider string) string {
+	if i := strings.Index(provider, "oidc-provider/"); i >= 0 {
+		return provider[i+len("oidc-provider/"):]
+	}
+	return provider
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

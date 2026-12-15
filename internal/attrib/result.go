@@ -1,0 +1,171 @@
+// Package attrib answers who made a change, through which path, and whether
+// it was planned in code. It works on stored facts (timeline rows and STS
+// sessions) when the timeline is read, so a record that arrives late, or
+// before the call that issued its credentials, changes the answer on the
+// next read without rewriting anything.
+//
+// The rules run in a fixed order and the first that matches decides
+// (docs/attribution.md). Every result carries an explicit confidence and
+// human-readable evidence. When no rule can name an actor the result is
+// unattributed, with a reason: a first-class answer, never a guess.
+package attrib
+
+// ActorKind is what the actor is.
+type ActorKind string
+
+// Actor kinds.
+const (
+	KindPerson     ActorKind = "person"     // a human; ActorID is the user name or email the identity source gives
+	KindRepo       ActorKind = "repo"       // a CI pipeline; ActorID is owner/name, Ref the git ref
+	KindAutomation ActorKind = "automation" // an AWS service, the platform's own role, or a CI role whose run is not known
+	KindRoot       ActorKind = "root"       // the account root user; ActorID is the account id
+	KindUnknown    ActorKind = "unknown"    // unattributed: see Result.Unattributed
+)
+
+// Confidence is how sure the attribution is.
+type Confidence string
+
+// Confidences, most certain first.
+const (
+	High   Confidence = "high"
+	Medium Confidence = "medium"
+	Low    Confidence = "low"
+	None   Confidence = "none"
+)
+
+var confRank = map[Confidence]int{High: 3, Medium: 2, Low: 1, None: 0}
+
+// capAt returns the lower of two confidences.
+func capAt(c, limit Confidence) Confidence {
+	if confRank[c] > confRank[limit] {
+		return limit
+	}
+	return c
+}
+
+// Paths: how the change reached AWS.
+const (
+	PathConsole    = "console"
+	PathAPI        = "api"
+	PathCI         = "ci"
+	PathAWSService = "aws_service"
+)
+
+// Tri is a yes, no or unknown answer.
+type Tri string
+
+// Tri values.
+const (
+	Yes     Tri = "yes"
+	No      Tri = "no"
+	Unknown Tri = "unknown"
+)
+
+// Result is the attribution of one event. Its JSON form is the contract
+// other components read (the unexplained-changes page among them): fields
+// are only ever added.
+type Result struct {
+	ActorKind ActorKind `json:"actor_kind"`
+	ActorID   string    `json:"actor_id,omitempty"`
+	// Ref and Commit name the git ref and commit of a repo actor, when
+	// known.
+	Ref    string `json:"ref,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	// PersonKey is set only when the record proves the person in the sense
+	// of ADR-0002 (an IAM Identity Center session carrying
+	// onBehalfOf.userId and identityStoreArn): the key person timelines
+	// may merge on. Attribution names people without it; merging needs it.
+	PersonKey  string     `json:"person_key,omitempty"`
+	Confidence Confidence `json:"confidence"`
+	// Rule is the rule that decided (Rules), or "unattributed".
+	Rule string `json:"rule"`
+	// Path is how the change reached AWS: console, api, ci or aws_service.
+	Path string `json:"path"`
+	// Via lists the roles walked from the actor to the change, first hop
+	// first, when the actor was found through a chain of sessions.
+	Via []string `json:"via,omitempty"`
+	// Evidence says, in plain sentences, what the result rests on.
+	Evidence []string `json:"evidence"`
+	// Unattributed is why no actor could be named; set only when ActorKind
+	// is unknown.
+	Unattributed string `json:"unattributed_reason,omitempty"`
+	// ClickOps: a successful change made from a console session
+	// (sessionCredentialFromConsole, or a console user agent on records
+	// older than eventVersion 1.08).
+	ClickOps bool `json:"clickops"`
+	// ManagedInCode says whether a resource the event changed is in
+	// Terraform state; unknown without a state index.
+	ManagedInCode Tri    `json:"managed_in_code"`
+	CodeAddress   string `json:"code_address,omitempty"`
+	// PlannedInCode: a change to a resource in Terraform state, made by CI.
+	PlannedInCode Tri `json:"planned_in_code"`
+}
+
+// Attributed reports whether an actor was named.
+func (r *Result) Attributed() bool { return r.ActorKind != KindUnknown }
+
+// ClickOpsManaged is the headline finding: a console change to a resource
+// managed in code.
+func (r *Result) ClickOpsManaged() bool { return r.ClickOps && r.ManagedInCode == Yes }
+
+// Actor is the actor as one string: repo@ref for a repo with a ref,
+// otherwise ActorID.
+func (r *Result) Actor() string {
+	if r.ActorKind == KindRepo && r.Ref != "" {
+		return r.ActorID + "@" + r.Ref
+	}
+	return r.ActorID
+}
+
+// Rule names, in the order the engine tries them. RuleUnattributed is the
+// result when none matches.
+const (
+	RuleAWSService        = "aws_service"
+	RuleRoot              = "root"
+	RulePlatformRole      = "platform_role"
+	RuleSSOSession        = "sso_session"
+	RuleGitHubOIDC        = "github_oidc"
+	RuleSAMLSession       = "saml_session"
+	RuleWebIdentity       = "web_identity"
+	RuleRoleChain         = "role_chain"
+	RuleGitHubSessionName = "github_session_name"
+	RuleCIRole            = "ci_role"
+	RuleIAMUserOwnerTag   = "iam_user_owner_tag"
+	RuleUnattributed      = "unattributed"
+)
+
+// Rules lists every rule name, in order, then RuleUnattributed.
+var Rules = []string{RuleAWSService, RuleRoot, RulePlatformRole, RuleSSOSession, RuleGitHubOIDC, RuleSAMLSession,
+	RuleWebIdentity, RuleRoleChain, RuleGitHubSessionName, RuleCIRole, RuleIAMUserOwnerTag, RuleUnattributed}
+
+// Reasons an event is unattributed.
+const (
+	ReasonSelfAssertedSession = "self_asserted_session_name" // a role session whose only identity is a name the caller chose
+	ReasonIAMUserNoOwner      = "iam_user_no_owner"          // an IAM user (or a session it issued) with no owner tag
+	ReasonCrossAccount        = "cross_account_caller"       // another account called; its records are not here
+	ReasonChainUnattributed   = "chain_origin_unattributed"  // the session chain leads to an unattributed caller
+	ReasonChainTooDeep        = "chain_too_deep"             // more session hops than the engine walks
+	ReasonNoIdentity          = "no_identity"                // the record carries no usable identity
+	ReasonNoRule              = "no_rule"                    // an identity no rule covers
+)
+
+// Reasons lists every unattributed reason.
+var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCrossAccount, ReasonChainUnattributed,
+	ReasonChainTooDeep, ReasonNoIdentity, ReasonNoRule}
+
+// RuleDocs says what each rule matches and the confidence it gives, for
+// docs/attribution.md.
+var RuleDocs = map[string][2]string{
+	RuleAWSService:        {"high", "An AWS service: identity type AWSService, or a session of a service-linked role (issuer under /aws-service-role/). Actor: the service principal."},
+	RuleRoot:              {"high", "The account root user. Actor: the account id. The person behind root is not known."},
+	RulePlatformRole:      {"high", "A session of a role named with --platform-role: the platform's own remediation automation."},
+	RuleSSOSession:        {"high", "An IAM Identity Center session: the issuer is an AWSReservedSSO_ role under the reserved path /aws-reserved/sso.amazonaws.com/, which only Identity Center can create, and the session name is the user name Identity Center set. Console and CLI alike. A role merely named AWSReservedSSO_ elsewhere does not match."},
+	RuleGitHubOIDC:        {"high", "A GitHub Actions OIDC session: the call's access key was issued by AssumeRoleWithWebIdentity from token.actions.githubusercontent.com, whose token subject repo:<owner>/<repo>:ref:<ref> names the repo and ref. The assume call itself matches too."},
+	RuleSAMLSession:       {"high", "A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted."},
+	RuleWebIdentity:       {"medium", "A web identity session from a provider other than GitHub Actions. Actor: the provider and token subject."},
+	RuleRoleChain:         {"capped at medium", "The access key was issued by AssumeRole (or GetFederationToken) called by another identity; the engine attributes that caller and walks on. Each hop is listed in via. Capped at medium: sessionIssuer shows only the last role."},
+	RuleGitHubSessionName: {"medium", "A GitHub OIDC session (webIdFederationData names GitHub) with no issuing record read, whose role session name follows the documented convention gha@<owner>@<repo>@<commit>. The workflow chose the name, so medium."},
+	RuleCIRole:            {"medium", "A GitHub OIDC session with no issuing record read and no session-name convention: only the CI role is known. Actor: the role ARN."},
+	RuleIAMUserOwnerTag:   {"low", "An IAM user, or a federated or MFA session it issued, whose owner or email tag names a person. Tags are set by whoever administers the user, so low."},
+	RuleUnattributed:      {"none", "Nothing above matched. The result names the reason (Reasons) and the evidence that was there."},
+}
