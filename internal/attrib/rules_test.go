@@ -35,11 +35,18 @@ func TestOutOfOrder(t *testing.T) {
 	if after.Rule != RuleGitHubOIDC || after.Confidence != High || after.Actor() != "example-org/infra@refs/heads/main" {
 		t.Fatalf("after: %+v", after)
 	}
-	// A key reused outside the session's lifetime is not joined.
+	// A call dated before the session was issued is not joined; one dated
+	// after it expired is, with a note (key ids are unique).
+	early := in
+	early.OccurredAt = t0.Add(-time.Hour)
+	if r := New(Options{Sessions: []timeline.Session{ghSession("ASIAEXAMPLE1", "repo:o/r:ref:x")}}).Attribute(early); r.Rule != RuleCIRole {
+		t.Errorf("a call before the issue joined: %+v", r)
+	}
 	late := in
 	late.OccurredAt = t0.Add(3 * time.Hour)
-	if r := New(Options{Sessions: []timeline.Session{ghSession("ASIAEXAMPLE1", "repo:o/r:ref:x")}}).Attribute(late); r.Rule != RuleCIRole {
-		t.Errorf("expired session joined: %+v", r)
+	r := New(Options{Sessions: []timeline.Session{ghSession("ASIAEXAMPLE1", "repo:o/r:ref:x")}}).Attribute(late)
+	if r.Rule != RuleGitHubOIDC || !strings.Contains(strings.Join(r.Evidence, " "), "after the session expired") {
+		t.Errorf("late call: %+v", r)
 	}
 }
 

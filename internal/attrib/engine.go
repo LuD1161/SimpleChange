@@ -199,7 +199,11 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		return e.iamUser(firstNonEmpty(a.SourceIdentity, a.IssuerARN), "")
 	}
 	if s, ok := e.session(a.AccessKeyID, at); ok {
-		return e.fromSession(a, s, depth)
+		r := e.fromSession(a, s, depth)
+		if n := lateNote(&s, at); n != "" {
+			r.Evidence = append(r.Evidence, n)
+		}
+		return r
 	}
 	if isGitHub(a.IdentityProvider) || e.ciRoles[a.IssuerARN] {
 		return ciRole(a)
@@ -275,7 +279,13 @@ func (e *Engine) iamUser(arn, via string) Result {
 	return unattributed(ReasonIAMUserNoOwner, append(ev, "IAM user "+arn+" has no owner or email tag that names a person")...)
 }
 
-// session returns the session that issued key and was live at at.
+// session returns the session that issued key. STS access key ids are
+// unique, so a key names one session: the call must not precede the issue
+// (beyond clock skew), and when several records claim the key the latest
+// issued before the call wins. A call after the session's expiration is
+// still joined, with a note in the evidence (lateNote): AWS refuses expired
+// credentials, so such a record points at a clock or data problem, not at
+// another caller.
 func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 	if key == "" {
 		return timeline.Session{}, false
@@ -283,7 +293,7 @@ func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 	var best timeline.Session
 	found := false
 	for _, s := range e.sessions[key] {
-		if at.Before(s.IssuedAt.Add(-sessionSkew)) || (!s.Expires.IsZero() && at.After(s.Expires.Add(sessionSkew))) {
+		if at.Before(s.IssuedAt.Add(-sessionSkew)) {
 			continue
 		}
 		if !found || s.IssuedAt.After(best.IssuedAt) {
@@ -298,6 +308,14 @@ func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 		}
 	}
 	return best, found
+}
+
+// lateNote is the evidence for a call made after its session expired.
+func lateNote(s *timeline.Session, at time.Time) string {
+	if s.Expires.IsZero() || !at.After(s.Expires.Add(sessionSkew)) {
+		return ""
+	}
+	return "the call is dated " + at.UTC().Format(time.RFC3339) + ", after the session expired at " + s.Expires.UTC().Format(time.RFC3339) + "; AWS refuses expired keys, so a clock or record problem is likely"
 }
 
 func (e *Engine) fromSession(a *timeline.Actor, s timeline.Session, depth int) Result {
