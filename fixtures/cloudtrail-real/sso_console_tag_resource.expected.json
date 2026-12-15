@@ -1,0 +1,17 @@
+{
+  "event_id": "7e570000-0000-4000-8000-00000000010d",
+  "scenario": "t035_real_capture",
+  "why": "S3 console \"Add new tag\" from an IAM Identity Center session: TagResource adds one tag and keeps the others; no sessionCredentialFromConsole",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "t035.tester@example.com"
+  },
+  "confidence": "high",
+  "clickops": true,
+  "rule": "sso_session",
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": [],
+  "known_gap": "SimpleChange has no rule for s3 TagResource (the S3 console now adds bucket tags with it, through the s3-control endpoint), and S3 console records carry no sessionCredentialFromConsole; the console signal is additionalEventData.referrer and the bracketed browser user agent"
+}

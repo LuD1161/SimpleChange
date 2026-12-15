@@ -1,0 +1,16 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000105",
+  "scenario": "t035_real_capture",
+  "why": "PutBucketTagging from an IAM Identity Center CLI session: issuer under /aws-reserved/sso.amazonaws.com/ (no region in the path), session name is the user name, onBehalfOf carries the identity store user id; no sessionCredentialFromConsole and no additionalEventData.referrer",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "t035.tester@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "rule": "sso_session",
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

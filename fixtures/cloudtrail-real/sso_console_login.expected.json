@@ -1,0 +1,16 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000107",
+  "scenario": "t035_real_capture",
+  "why": "ConsoleLogin in the member account for the federated console session: its userIdentity.arn and sessionContext.attributes.creationDate equal those of the console write below, which marks that session as a console session",
+  "write": false,
+  "actor": {
+    "kind": "person",
+    "value": "t035.tester@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "rule": "sso_session",
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}
