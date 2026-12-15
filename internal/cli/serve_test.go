@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -86,6 +87,15 @@ func TestServe(t *testing.T) {
 	} else {
 		_ = resp.Body.Close()
 	}
+	// An open connection that never sends a request must not hold up or fail
+	// the stop (Shutdown treats it as busy for five seconds).
+	idle, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = idle.Close() }()
+	shutdownGrace = 100 * time.Millisecond
+	defer func() { shutdownGrace = 2 * time.Second }()
 	cancel()
 	select {
 	case c := <-code:

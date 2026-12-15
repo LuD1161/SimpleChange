@@ -23,6 +23,9 @@ const OnboardingFile = "onboarding.jsonl"
 
 func onboardingPath(state string) string { return filepath.Join(filepath.Dir(state), OnboardingFile) }
 
+// shutdownGrace is how long serve waits for requests in flight when it stops.
+var shutdownGrace = 2 * time.Second
+
 // getenv reads the environment; tests swap it.
 var getenv = os.Getenv
 
@@ -133,10 +136,14 @@ func runServe(e *env, o any) (err error) {
 		return err
 	case <-ctx.Done():
 	}
-	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
 	defer scancel()
 	if err := hs.Shutdown(sctx); err != nil {
-		return fmt.Errorf("shutting down: %w", err)
+		// Shutdown counts a connection that was opened but has not sent a
+		// request yet (a browser's preconnect) as busy for its first five
+		// seconds. Stopping must not wait on those or fail because of them.
+		e.log.Warn("closing connections still open after the grace period", "grace", shutdownGrace, "err", err)
+		_ = hs.Close()
 	}
 	if err := <-done; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

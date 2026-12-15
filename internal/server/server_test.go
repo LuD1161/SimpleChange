@@ -204,6 +204,17 @@ func TestE2EUnexplainedOnFixtures(t *testing.T) {
 		t.Errorf("sentence %q", click.Groups[0].Changes[0].Text.Sentence)
 	}
 
+	newest, oldest := page.Groups[0].Newest, page.Groups[0].Newest
+	for _, g := range page.Groups {
+		for _, c := range g.Changes {
+			if c.OccurredAt.Before(oldest) {
+				oldest = c.OccurredAt
+			}
+		}
+	}
+	newestDay := newest.Format(time.DateOnly)
+	afterNewest := newest.Add(time.Second).Format(time.RFC3339)
+	beforeOldest := oldest.AddDate(0, 0, -1).Format(time.DateOnly)
 	for _, c := range []struct {
 		q    string
 		want func(int) bool
@@ -213,8 +224,11 @@ func TestE2EUnexplainedOnFixtures(t *testing.T) {
 		{"managed_in_code=unknown", func(n int) bool { return n == page.Matched }},
 		{"managed_in_code=no", func(n int) bool { return n == 0 }},
 		{"account=999999999999", func(n int) bool { return n == 0 }},
-		{"from=2026-10-29&to=2026-10-29", func(n int) bool { return n > 0 && n < page.Matched }},
-		{"from=2026-10-29T00:00:00Z", func(n int) bool { return n > 0 && n < page.Matched }},
+		// Dates come from the data, so regenerated fixtures keep the test valid.
+		{"from=" + newestDay + "&to=" + newestDay, func(n int) bool { return n > 0 }},
+		{"from=" + afterNewest, func(n int) bool { return n == 0 }},
+		{"to=" + beforeOldest, func(n int) bool { return n == 0 }},
+		{"from=" + oldest.Format(time.RFC3339) + "&to=" + afterNewest, func(n int) bool { return n == page.Matched }},
 		{"resource=" + click.Groups[0].Subject, func(n int) bool { return n == 1 }},
 		{"org=org-a", func(n int) bool { return n == page.Matched }},
 	} {
