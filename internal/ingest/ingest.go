@@ -461,6 +461,16 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 	r.observe(rec)
 	now := r.opt.Now()
 	rows, res := r.opt.Normalizer.Normalize(rec, fmt.Sprintf("%s%d", refPrefix, it.Index), now)
+	if s, ok := normalize.SessionOf(rec); ok {
+		// Kept for attribution: later calls signed with the session's key
+		// are joined to it when the timeline is read.
+		if err := r.opt.Store.PutSession(ctx, r.opt.Normalizer.Org, s); err != nil {
+			return fmt.Errorf("ingest: session %s: %w", rec.EventID, err)
+		}
+		if tel != nil {
+			tel.SessionsRecorded.Add(1)
+		}
+	}
 	if res != normalize.Change {
 		return nil
 	}

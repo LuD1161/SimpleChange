@@ -104,6 +104,63 @@ type Actor struct {
 	IdentityStoreARN string `json:"identity_store_arn,omitempty"`
 	// Evidence lists the record fields present that support a link.
 	Evidence []string `json:"evidence,omitempty"`
+	// AccessKeyID is the key that signed the call. Attribution joins it to
+	// the STS call that issued it (Session).
+	AccessKeyID string `json:"access_key_id,omitempty"`
+	// UserName is userIdentity.userName where the record gives one: an IAM
+	// user's name, or the token subject or SAML name of an STS assume call.
+	UserName string `json:"user_name,omitempty"`
+	// IdentityProvider is the web identity or SAML provider behind the
+	// caller: userIdentity.identityProvider on an assume call, or
+	// sessionContext.webIdFederationData.federatedProvider on the calls the
+	// session makes.
+	IdentityProvider string `json:"identity_provider,omitempty"`
+	// ConsoleSignal says how the record shows a console session:
+	// ConsoleSessionCredential (the top-level sessionCredentialFromConsole,
+	// eventVersion 1.08 and later) or ConsoleUserAgent (a console or
+	// sign-in user agent on an older record). Empty when neither.
+	ConsoleSignal string `json:"console_signal,omitempty"`
+}
+
+// Console signals (Actor.ConsoleSignal).
+const (
+	ConsoleSessionCredential = "sessionCredentialFromConsole"
+	ConsoleUserAgent         = "userAgent"
+)
+
+// Session kinds: the STS call that issued a set of temporary credentials.
+const (
+	SessionAssumeRole      = "assume_role"
+	SessionWebIdentity     = "web_identity"
+	SessionSAML            = "saml"
+	SessionFederationToken = "federation_token"
+	SessionToken           = "session_token"
+)
+
+// Session is one successful STS call that issued temporary credentials: a
+// stored fact, like a Row. Later calls signed with AccessKeyID belong to it,
+// so attribution can walk from a change to whoever started the session, in
+// whatever order the two records arrive. The session token itself is never
+// stored.
+type Session struct {
+	Tenant      string    `json:"source_tenant"`
+	EventID     string    `json:"source_event_id"`
+	Kind        string    `json:"kind"`
+	AccessKeyID string    `json:"access_key_id"`
+	IssuedAt    time.Time `json:"issued_at"`
+	Expires     time.Time `json:"expires,omitzero"`
+	// RoleARN is the role assumed (requestParameters.roleArn).
+	RoleARN string `json:"role_arn,omitempty"`
+	// SessionName is the role session name or federated user name.
+	SessionName string `json:"session_name,omitempty"`
+	// SessionARN is the assumed-role or federated-user ARN the response gives.
+	SessionARN string `json:"session_arn,omitempty"`
+	// Caller is who made the STS call.
+	Caller Actor `json:"caller"`
+	// Provider is the web identity provider ARN or the SAML issuer.
+	Provider string `json:"provider,omitempty"`
+	// Subject is the web identity token's subject or the SAML NameID.
+	Subject string `json:"subject,omitempty"`
 }
 
 // Row is one entity changed by one source event: the stored fact.

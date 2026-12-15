@@ -55,6 +55,12 @@ type Store interface {
 	AddCoverage(ctx context.Context, org string, iv timeline.Interval) error
 	// Coverage returns an org's coverage intervals.
 	Coverage(ctx context.Context, org string) ([]timeline.Interval, error)
+	// PutSession records an STS session. It is idempotent on (tenant,
+	// source_event_id): a re-delivery replaces the same session.
+	PutSession(ctx context.Context, org string, s timeline.Session) error
+	// Sessions returns an org's sessions, sorted by issue time then event
+	// id.
+	Sessions(ctx context.Context, org string) ([]timeline.Session, error)
 }
 
 // ErrBadRows is returned when ReplaceEvent's rows do not match its key.
@@ -69,6 +75,7 @@ type Memory struct {
 	byEvent   map[timeline.EventKey][]timeline.Key
 	bySubject map[subjectKey]map[timeline.Key]struct{}
 	coverage  map[string][]timeline.Interval
+	sessions  map[string]map[[2]string]timeline.Session
 }
 
 // NewMemory returns an empty Memory store.
@@ -78,6 +85,7 @@ func NewMemory() *Memory {
 		byEvent:   map[timeline.EventKey][]timeline.Key{},
 		bySubject: map[subjectKey]map[timeline.Key]struct{}{},
 		coverage:  map[string][]timeline.Interval{},
+		sessions:  map[string]map[[2]string]timeline.Session{},
 	}
 }
 
@@ -244,12 +252,49 @@ func (m *Memory) Coverage(_ context.Context, org string) ([]timeline.Interval, e
 	return slices.Clone(m.coverage[org]), nil
 }
 
+// PutSession implements Store.
+func (m *Memory) PutSession(_ context.Context, org string, s timeline.Session) error {
+	if s.EventID == "" || s.AccessKeyID == "" {
+		return errors.New("store: a session needs an event id and an access key id")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[org] == nil {
+		m.sessions[org] = map[[2]string]timeline.Session{}
+	}
+	m.sessions[org][[2]string{s.Tenant, s.EventID}] = s
+	return nil
+}
+
+// Sessions implements Store.
+func (m *Memory) Sessions(_ context.Context, org string) ([]timeline.Session, error) {
+	m.mu.RLock()
+	out := make([]timeline.Session, 0, len(m.sessions[org]))
+	for _, s := range m.sessions[org] {
+		out = append(out, s)
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(out, compareSessions)
+	return out, nil
+}
+
+func compareSessions(a, b timeline.Session) int {
+	if c := a.IssuedAt.Compare(b.IssuedAt); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.EventID, b.EventID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Tenant, b.Tenant)
+}
+
 // snapshotLine is one line of a snapshot file.
 type snapshotLine struct {
-	Kind     string             `json:"kind"` // "row" or "coverage"
+	Kind     string             `json:"kind"` // "row", "coverage" or "session"
 	Org      string             `json:"org,omitempty"`
 	Row      *timeline.Row      `json:"row,omitempty"`
 	Interval *timeline.Interval `json:"interval,omitempty"`
+	Session  *timeline.Session  `json:"session,omitempty"`
 }
 
 // SnapshotSchema is the first line of a snapshot file.
@@ -283,6 +328,23 @@ func (m *Memory) Save(w io.Writer) error {
 	for _, o := range orgs {
 		for i := range m.coverage[o] {
 			if err := enc.Encode(snapshotLine{Kind: "coverage", Org: o, Interval: &m.coverage[o][i]}); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+	}
+	orgs = orgs[:0]
+	for o := range m.sessions {
+		orgs = append(orgs, o)
+	}
+	slices.Sort(orgs)
+	for _, o := range orgs {
+		ss := make([]timeline.Session, 0, len(m.sessions[o]))
+		for _, s := range m.sessions[o] {
+			ss = append(ss, s)
+		}
+		slices.SortFunc(ss, compareSessions)
+		for i := range ss {
+			if err := enc.Encode(snapshotLine{Kind: "session", Org: o, Session: &ss[i]}); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
@@ -323,6 +385,10 @@ func (m *Memory) Load(r io.Reader) error {
 				order = append(order, k)
 			}
 			byEvent[k] = append(byEvent[k], *l.Row)
+		case l.Kind == "session" && l.Session != nil:
+			if err := m.PutSession(context.Background(), l.Org, *l.Session); err != nil {
+				return err
+			}
 		case l.Kind == "coverage" && l.Interval != nil:
 			if err := m.AddCoverage(context.Background(), l.Org, *l.Interval); err != nil {
 				return err

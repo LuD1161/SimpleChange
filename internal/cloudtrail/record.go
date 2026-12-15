@@ -37,6 +37,9 @@ type Record struct {
 	// SessionCredentialFromConsole is top-level since eventVersion 1.08 and
 	// present only when true (as the string "true").
 	SessionCredentialFromConsole string `json:"sessionCredentialFromConsole"`
+	// UserAgent is the caller's user agent. Attribution reads it only as a
+	// secondary console signal, for records older than eventVersion 1.08.
+	UserAgent string `json:"userAgent"`
 }
 
 // UserIdentity is the caller.
@@ -52,11 +55,22 @@ type UserIdentity struct {
 	// OnBehalfOf is present for IAM Identity Center sessions that carry the
 	// identity-store user. With IdentityStoreArn it proves the person.
 	OnBehalfOf *OnBehalfOf `json:"onBehalfOf"`
+	// IdentityProvider is the web identity or SAML provider on the
+	// WebIdentityUser and SAMLUser records of an STS assume call.
+	IdentityProvider string `json:"identityProvider"`
 }
 
 // SessionContext describes a temporary-credential session.
 type SessionContext struct {
 	SessionIssuer *SessionIssuer `json:"sessionIssuer"`
+	// WebIDFederationData is present on calls made with credentials from
+	// AssumeRoleWithWebIdentity; it names the identity provider.
+	WebIDFederationData *WebIDFederationData `json:"webIdFederationData"`
+}
+
+// WebIDFederationData names the web identity provider behind a session.
+type WebIDFederationData struct {
+	FederatedProvider string `json:"federatedProvider"`
 }
 
 // SessionIssuer is the role or user that issued a session.

@@ -32,6 +32,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.rows_after_unknown` | Success rows with at least one path whose new value is not in the log. |
 | `ingest.secrets_hinted` | Secret values on success rows stored as a hint (length, edge characters, keyed fingerprint), never the value. |
 | `ingest.secrets_not_in_log` | Secret paths on success rows whose value the record lacks or the source withheld (a placeholder such as HIDDEN_DUE_TO_SECURITY_REASONS). |
+| `ingest.sessions_recorded` | Successful STS calls that issued temporary credentials (AssumeRole, AssumeRoleWithWebIdentity, AssumeRoleWithSAML, GetFederationToken, GetSessionToken), kept so attribution can join a later call's access key to whoever started the session. The session token is never kept. |
 | `actor_evidence.<kind>` | Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other. |
 | `lag_seconds_histogram.<le>` | Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline. |
 | `read.entities` | Entities built at read time. |

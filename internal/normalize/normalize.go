@@ -5,6 +5,7 @@
 package normalize
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,7 +147,11 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 // ActorOf returns the actor facts of a record and its evidence kind.
 func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 	ui := &rec.UserIdentity
-	a := timeline.Actor{SourceIdentity: ui.ARN, Type: ui.Type, IssuerARN: rec.IssuerARN()}
+	a := timeline.Actor{SourceIdentity: ui.ARN, Type: ui.Type, IssuerARN: rec.IssuerARN(),
+		AccessKeyID: ui.AccessKeyID, UserName: ui.UserName, IdentityProvider: ui.IdentityProvider, ConsoleSignal: ConsoleSignal(rec)}
+	if sc := ui.SessionContext; sc != nil && sc.WebIDFederationData != nil && a.IdentityProvider == "" {
+		a.IdentityProvider = sc.WebIDFederationData.FederatedProvider
+	}
 	if a.SourceIdentity == "" {
 		a.SourceIdentity = firstNonEmpty(ui.InvokedBy, ui.PrincipalID, ui.Type)
 	}
@@ -183,6 +188,49 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 		return a, telemetry.EvidenceSessionName
 	}
 	return a, telemetry.EvidenceOther
+}
+
+// ConsoleSignal says how a record shows that the call came from a console
+// session. The top-level sessionCredentialFromConsole decides from
+// eventVersion 1.08 on, where its absence means false. Older records lack
+// the field, so a console or sign-in user agent is read instead: a secondary
+// signal, used only there.
+func ConsoleSignal(rec *cloudtrail.Record) string {
+	switch {
+	case rec.SessionCredentialFromConsole == "true":
+		return timeline.ConsoleSessionCredential
+	case !hasConsoleField(rec.EventVersion) && ConsoleUserAgent(rec.UserAgent):
+		return timeline.ConsoleUserAgent
+	}
+	return ""
+}
+
+// hasConsoleField reports whether records of this eventVersion carry
+// sessionCredentialFromConsole when it is true (1.08 and later).
+func hasConsoleField(v string) bool {
+	major, minor, ok := strings.Cut(v, ".")
+	if !ok {
+		return false
+	}
+	ma, err1 := strconv.Atoi(major)
+	mi, err2 := strconv.Atoi(minor)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return ma > 1 || (ma == 1 && mi >= 8)
+}
+
+// ConsoleUserAgent reports whether a user agent is the AWS console's: the
+// console and sign-in service names CloudTrail writes for console calls, or
+// a browser.
+func ConsoleUserAgent(ua string) bool {
+	switch {
+	case ua == "signin.amazonaws.com", ua == "console.amazonaws.com", ua == "AWS Internal":
+		return true
+	case strings.HasPrefix(ua, "console.") && strings.HasSuffix(ua, ".amazonaws.com"):
+		return true
+	}
+	return strings.HasPrefix(ua, "Mozilla/")
 }
 
 func firstNonEmpty(s ...string) string {
