@@ -185,8 +185,13 @@ type Row struct {
 	Changed      []Changed `json:"changed,omitempty"`
 	Actor        Actor     `json:"actor"`
 	Related      []string  `json:"related,omitempty"`
-	CausationID  string    `json:"causation_id,omitempty"`
-	RawRef       string    `json:"raw_ref,omitempty"`
+	// SubjectPath is the IAM path of an IAM role or user as its create
+	// response gives it ("/service/"). The subject itself stays name-only
+	// (role/<name>), because later calls name only the role; the reader
+	// gives each lifetime its full ARN from this.
+	SubjectPath string `json:"subject_path,omitempty"`
+	CausationID string `json:"causation_id,omitempty"`
+	RawRef      string `json:"raw_ref,omitempty"`
 	// NormalizerVersion is the rule-set version that wrote the row.
 	NormalizerVersion string `json:"normalizer_version"`
 	IngestMode        Mode   `json:"ingest_mode"`

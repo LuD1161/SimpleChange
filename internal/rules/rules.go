@@ -130,8 +130,14 @@ type Subject struct {
 	Template string `json:"template"`
 	ArnField string `json:"arn_field,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// IAMPath names a record field holding the IAM path of the subject
+	// (a create response's role.path or user.path). The subject stays
+	// name-only, as every later call names it; the path is kept on the row
+	// so the reader can give the lifetime its full ARN.
+	IAMPath string `json:"iam_path,omitempty"`
 
 	tmpl, fallback *Template
+	iamPath        *Path
 }
 
 // Change is one changed path. Exactly one of After (a record field holding
@@ -360,6 +366,11 @@ func (sb *Subject) compile() error {
 	}
 	if sb.ArnField != "" {
 		if _, err := ParsePath(sb.ArnField); err != nil {
+			return err
+		}
+	}
+	if sb.IAMPath != "" {
+		if sb.iamPath, err = ParsePath(sb.IAMPath); err != nil {
 			return err
 		}
 	}

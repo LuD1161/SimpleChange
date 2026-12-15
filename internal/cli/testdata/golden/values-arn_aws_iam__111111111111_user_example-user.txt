@@ -2,6 +2,7 @@ arn:aws:iam::111111111111:user/example-user  (iam_user, aws:arn:aws:iam::1111111
 coverage from 2026-10-24T00:00:00Z
 
 lifetime 1 of 1: created 2026-10-25T00:02:00Z
+  IAM path not known: no create of this lifetime was read, so its ARN is shown without a path
   2026-10-25T00:02:00Z  2 changes in the same second (order unknown):
     create   CreateUser
         by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]

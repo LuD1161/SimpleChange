@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -87,6 +88,12 @@ type Incarnation struct {
 	StartKnown bool       `json:"start_known"`
 	Start      time.Time  `json:"start"`
 	Ended      *time.Time `json:"ended,omitempty"`
+	// ARN is the lifetime's full ARN. For an IAM role or user it carries the
+	// path its create response gave (role/<path>/<name>), so it matches the
+	// sessionIssuer.arn of the role's sessions; PathUnknown is set when no
+	// create of this lifetime was read, and ARN is then name-only.
+	ARN         string `json:"arn"`
+	PathUnknown bool   `json:"path_unknown,omitempty"`
 	// Rows are indexes into Entity.Rows.
 	Rows []int `json:"rows"`
 }
@@ -146,6 +153,23 @@ func (e *Entity) IncarnationAt(occurredAt time.Time, eventID string) (*Incarnati
 		}
 	}
 	return nil, ErrNoRowAt // unreachable: every assigned id has an incarnation
+}
+
+// IncarnationOfARN returns the latest lifetime whose full ARN is arn, or,
+// when none is, the latest whose path is not known (it may be that one).
+// exact says which. It returns nil when no lifetime can be the ARN.
+func (e *Entity) IncarnationOfARN(arn string) (inc *Incarnation, exact bool) {
+	for i := len(e.Incarnations) - 1; i >= 0; i-- {
+		if e.Incarnations[i].ARN == arn && !e.Incarnations[i].PathUnknown {
+			return &e.Incarnations[i], true
+		}
+	}
+	for i := len(e.Incarnations) - 1; i >= 0; i-- {
+		if e.Incarnations[i].PathUnknown {
+			return &e.Incarnations[i], false
+		}
+	}
+	return nil, false
 }
 
 // Current returns the latest incarnation, or nil.
@@ -437,7 +461,17 @@ func (b *builder) newIncarnation(id string, r *timeline.Row, startKnown bool) {
 			break
 		}
 	}
-	b.e.Incarnations = append(b.e.Incarnations, Incarnation{ID: id, StartKnown: startKnown, Start: r.OccurredAt})
+	inc := Incarnation{ID: id, StartKnown: startKnown, Start: r.OccurredAt, ARN: r.Subject}
+	if _, _, iam := entitykey.SplitIAMPath(r.Subject); iam {
+		// The path is known only from the create response (CreateRole,
+		// CreateUser); every later call names the role or user alone.
+		if r.Action == "create" && r.SubjectPath != "" {
+			inc.ARN = entitykey.WithIAMPath(r.Subject, r.SubjectPath)
+		} else {
+			inc.PathUnknown = true
+		}
+	}
+	b.e.Incarnations = append(b.e.Incarnations, inc)
 	b.states = map[string]pathState{}
 	b.open = true
 }

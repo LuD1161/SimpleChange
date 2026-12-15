@@ -100,7 +100,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			OccurredAt: occurred, ObservedAt: observedAt.UTC(),
 			Outcome: outcome, ErrorCode: rec.ErrorCode,
 			Action: b.Action, SourceAction: rec.EventName,
-			Changed: changed, Actor: actor, Related: b.Related,
+			Changed: changed, Actor: actor, Related: b.Related, SubjectPath: b.IAMPath,
 			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
 		})
 	}

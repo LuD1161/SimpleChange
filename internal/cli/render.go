@@ -97,6 +97,12 @@ func render(w io.Writer, e *view.Entity, only *view.Incarnation, o renderOpts) e
 			fmt.Fprintf(b, ", deleted %s", view.FormatTime(*inc.Ended))
 		}
 		b.WriteString("\n")
+		switch {
+		case inc.PathUnknown:
+			b.WriteString("  IAM path not known: no create of this lifetime was read, so its ARN is shown without a path\n")
+		case inc.ARN != e.Subject:
+			fmt.Fprintf(b, "  arn %s\n", safe(inc.ARN))
+		}
 		if o.verbose {
 			fmt.Fprintf(b, "  incarnation id %s\n", inc.ID)
 		}

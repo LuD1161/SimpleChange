@@ -12,7 +12,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v7+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v8+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -67,6 +67,7 @@ func TestLoadRejects(t *testing.T) {
 		"undeclared type": base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"zz","subject":{"template":"x"}}]}`),
 		"bad subject":     base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{nope}"}}]}`),
 		"bad fallback":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","fallback":"{"}}]}`),
+		"bad iam path":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","iam_path":"nope"}}]}`),
 		"bad arn field":   base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","arn_field":"nope"}}]}`),
 		"bad related":     base(row(`,"related":[{"template":"{x"}]`)),
 		"bad op":          base(row(`,"changes":[{"path":"p","op":"toggle"}]`)),
@@ -294,6 +295,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v5": "60e29f897f76",
 	"aws.cloudtrail/v6": "9256bcedd95b",
 	"aws.cloudtrail/v7": "4dd8ab8c1535",
+	"aws.cloudtrail/v8": "3ae79527de2e",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -417,5 +419,26 @@ func TestSecretHint(t *testing.T) {
 	// The built-in rule set carries the documented thresholds.
 	if p := MustDefault().SecretHint; p.EdgesMinLen != 20 || p.LastMinLen != 12 || p.Chars != 4 || !p.Withheld("HIDDEN_DUE_TO_SECURITY_REASONS") {
 		t.Errorf("default secret_hint %+v", p)
+	}
+}
+
+func TestIAMPath(t *testing.T) {
+	rs := MustDefault()
+	ev := rs.Lookup("iam.amazonaws.com", "CreateRole")
+	for resp, want := range map[string]string{
+		`{"role":{"path":"/service/"}}`: "/service/",
+		`{"role":{"path":"/"}}`:         "/",
+		`{"role":{"path":"service"}}`:   "",
+		`{"role":{"path":7}}`:           "",
+		`null`:                          "",
+	} {
+		r := rec(t, `{"eventVersion":"1.11","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"CreateRole","recipientAccountId":"111111111111","requestParameters":{"roleName":"app","assumeRolePolicyDocument":"{}"},"responseElements":`+resp+`}`)
+		built, errs := ev.Build(r, nil)
+		if len(errs) > 0 || len(built) != 1 || built[0].IAMPath != want || built[0].Subject != "arn:aws:iam::111111111111:role/app" {
+			t.Errorf("%s: %+v %v", resp, built, errs)
+		}
+	}
+	if b, _ := rs.Lookup("iam.amazonaws.com", "DeleteRole").Build(rec(t, `{"eventVersion":"1.11","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"DeleteRole","recipientAccountId":"111111111111","requestParameters":{"roleName":"app"}}`), nil); len(b) != 1 || b[0].IAMPath != "" {
+		t.Errorf("delete %+v", b)
 	}
 }

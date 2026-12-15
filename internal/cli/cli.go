@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/attrib"
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/export"
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/ingest"
@@ -557,7 +558,13 @@ func runShow(e *env, o any) (err error) {
 		return err
 	}
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
-	ent, err := rd.Entity(e.ctx, opts.org, opts.entity)
+	// An IAM role or user is stored under its name-only ARN; a full ARN
+	// with a path (as sessionIssuer.arn gives it) picks its lifetime.
+	subject, path, iam := entitykey.SplitIAMPath(opts.entity)
+	if !iam {
+		subject = opts.entity
+	}
+	ent, err := rd.Entity(e.ctx, opts.org, subject)
 	if err != nil {
 		return err
 	}
@@ -566,6 +573,15 @@ func runShow(e *env, o any) (err error) {
 	}
 	var only *view.Incarnation
 	switch {
+	case iam && path != "/" && opts.at == "" && !opts.all:
+		inc, exact := ent.IncarnationOfARN(opts.entity)
+		if inc == nil {
+			return fmt.Errorf("no lifetime of %s has the path %s", subject, path)
+		}
+		if !exact {
+			_, _ = fmt.Fprintf(e.stderr, "simple-change: no lifetime of %s is known to have the path %s; showing the latest one whose path is not known\n", subject, path)
+		}
+		only = inc
 	case opts.at != "":
 		at, err := time.Parse(time.RFC3339Nano, opts.at)
 		if err != nil {

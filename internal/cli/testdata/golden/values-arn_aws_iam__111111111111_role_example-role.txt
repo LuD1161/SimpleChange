@@ -2,6 +2,7 @@ arn:aws:iam::111111111111:role/example-role  (iam_role, aws:arn:aws:iam::1111111
 coverage from 2026-10-24T00:00:00Z
 
 lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
+  IAM path not known: no create of this lifetime was read, so its ARN is shown without a path
   2026-10-25T00:00:00Z  create   CreateRole
       by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
       assumeRolePolicyDocument = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeR…(127 bytes)

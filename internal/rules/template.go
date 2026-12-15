@@ -301,8 +301,10 @@ type Built struct {
 	EntityType string
 	Action     string // the event's action, or the row's override
 	Subject    string
-	Changes    []timeline.Changed
-	Related    []string
+	// IAMPath is the subject's IAM path when the record gives it.
+	IAMPath string
+	Changes []timeline.Changed
+	Related []string
 }
 
 // Build applies a change rule to a record. It returns one Built per subject,
@@ -342,10 +344,27 @@ func (e *Event) Build(rec *cloudtrail.Record, h *secret.Hinter) ([]Built, []erro
 			if r.RefineEntityType {
 				et = e.set.refine(s, et)
 			}
-			out = append(out, Built{EntityType: et, Action: action, Subject: s, Changes: changes, Related: related})
+			out = append(out, Built{EntityType: et, Action: action, Subject: s, Changes: changes, Related: related, IAMPath: r.Subject.path(rec)})
 		}
 	}
 	return out, errs
+}
+
+// path reads the subject's IAM path from the record: a string that starts
+// and ends with "/", or "".
+func (sb *Subject) path(rec *cloudtrail.Record) string {
+	if sb.iamPath == nil {
+		return ""
+	}
+	vals := sb.iamPath.Values(rec)
+	if len(vals) != 1 {
+		return ""
+	}
+	p, ok := vals[0].(string)
+	if !ok || !strings.HasPrefix(p, "/") || !strings.HasSuffix(p, "/") {
+		return ""
+	}
+	return p
 }
 
 func (sb *Subject) render(rec *cloudtrail.Record) ([]string, error) {
