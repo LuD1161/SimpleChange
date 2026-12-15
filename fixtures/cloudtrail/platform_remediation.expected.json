@@ -1,5 +1,5 @@
 {
-  "event_id": "75a25f97-a0d1-4b46-8aa8-dfd2d80291a1",
+  "event_id": "1d84fba4-3c0e-4584-8523-449e835909e9",
   "scenario": "platform_remediation",
   "why": "The remediation tool under test blocks public access with its own role: attribute to the platform, never alert",
   "write": true,

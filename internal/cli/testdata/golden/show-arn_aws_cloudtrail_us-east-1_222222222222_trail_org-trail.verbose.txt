@@ -1,13 +1,11 @@
 arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail  (cloudtrail_trail, aws:arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail)
-coverage from 2026-10-25T02:34:18Z
+coverage from 2026-10-25T00:11:00Z
 
-lifetime 1 of 1: existed before 2026-10-27T15:51:48Z, no earlier history
-  incarnation id unknown-start:2026-10-27T15:51:48Z
-  2026-10-27T15:51:48Z  disable  StopLogging
-      by arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/seun.adeyemi@example.com  [suggestion seun.adeyemi@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
-      identity: type AssumedRole; issuer arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b; session name (self-asserted) seun.adeyemi@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
+lifetime 1 of 1: existed before 2026-10-25T11:51:50Z, no earlier history, deleted 2026-10-25T11:51:50Z
+  incarnation id unknown-start:2026-10-25T11:51:50Z
+  2026-10-25T11:51:50Z  delete   DeleteTrail
+      by arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/kwame.mensah@example.com  [suggestion kwame.mensah@example.com, low, self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof]
+      identity: type AssumedRole; issuer arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b; session name (self-asserted) kwame.mensah@example.com; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
-      event 4bfb061f-e9fb-425d-93f9-856a63da7a42  account 222222222222  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
-      raw ../../fixtures/cloudtrail/sso_stop_logging.json#1
-      logging: unknown (before our first record of it) -> false
-          before source: unknown (lifetime began before our first row) (reason lifetime_start)
+      event 2107490e-d960-4dc2-9eb0-7996afa7cb1c  account 222222222222  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw ../../fixtures/cloudtrail/sso_delete_trail.json#1

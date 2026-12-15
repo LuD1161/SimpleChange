@@ -1,5 +1,5 @@
 {
-  "event_id": "63c2a957-5ec4-4a97-a0dc-509c3533bd93",
+  "event_id": "81fc6bae-f1c8-4392-a911-8204815100a7",
   "scenario": "baseline",
   "why": "Read-only call signed by an IAM user access key",
   "write": false,

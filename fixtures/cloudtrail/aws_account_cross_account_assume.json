@@ -1,6 +1,6 @@
 {
   "additionalEventData": {
-    "ExtendedRequestId": "pO0Hq1YsUX5GUSIEdoAPCeGljxCmo/iGk67MwYtjaz9F0spFTLA=",
+    "ExtendedRequestId": "mPgnOKrsI9NaboNexRKY9jwenkqnG4Y5/WYLOLXPhxN30BmTzew=",
     "RequestDetails": {
       "awsServingRegion": "us-east-1",
       "endpointType": "regional"
@@ -8,16 +8,16 @@
   },
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "fac7e853-d7c8-4b0d-8154-d98b830b9e8d",
+  "eventID": "b783ebd2-adbe-422b-932e-a8fd86e80939",
   "eventName": "AssumeRole",
   "eventSource": "sts.amazonaws.com",
-  "eventTime": "2026-10-25T09:01:45Z",
+  "eventTime": "2026-10-25T02:36:10Z",
   "eventType": "AwsApiCall",
   "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": true,
   "recipientAccountId": "111111111111",
-  "requestID": "384cf57f-3406-44dd-b4fe-048ab8374f4d",
+  "requestID": "8dd3d0af-9445-4bfe-a1ec-e8fecfb0707b",
   "requestParameters": {
     "durationSeconds": 3600,
     "roleArn": "arn:aws:iam::111111111111:role/data-pipeline-role",
@@ -36,9 +36,9 @@
       "assumedRoleId": "AROAEXAMPLEN222DCY7D5:audit-GMZYJFIG"
     },
     "credentials": {
-      "accessKeyId": "ASIAEXAMPLEY3VQPWY7L",
-      "expiration": "2026-10-25T10:01:45Z",
-      "sessionToken": "EXAMPLER5YUJIL2LQHOIYEYWO7F2HQN4MRBGEGHTFJQ2VFA"
+      "accessKeyId": "ASIAEXAMPLEGGDCZVDJS",
+      "expiration": "2026-10-25T03:36:10Z",
+      "sessionToken": "EXAMPLEWNW4EHFEIM3X2F52MXOPPUS6WMHBRRBTTXC3HGTE"
     }
   },
   "sourceIPAddress": "192.0.2.45",

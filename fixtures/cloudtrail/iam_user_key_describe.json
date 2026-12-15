@@ -1,16 +1,18 @@
 {
-  "awsRegion": "eu-west-1",
+  "awsRegion": "us-east-1",
+  "errorCode": "Client.UnauthorizedOperation",
+  "errorMessage": "You are not authorized to perform this operation. User: arn:aws:iam::111111111111:user/deploy-legacy is not authorized to perform: ec2:DescribeInstances because no identity-based policy allows the ec2:DescribeInstances action",
   "eventCategory": "Management",
-  "eventID": "63c2a957-5ec4-4a97-a0dc-509c3533bd93",
+  "eventID": "81fc6bae-f1c8-4392-a911-8204815100a7",
   "eventName": "DescribeInstances",
   "eventSource": "ec2.amazonaws.com",
-  "eventTime": "2026-10-25T13:19:43Z",
+  "eventTime": "2026-10-26T01:09:33Z",
   "eventType": "AwsApiCall",
   "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": true,
   "recipientAccountId": "111111111111",
-  "requestID": "3faad287-e2d6-44cb-9016-1e7b8c00f766",
+  "requestID": "c2479bd9-f4bb-4fae-8a05-8285f5377183",
   "requestParameters": {
     "filterSet": {},
     "instancesSet": {}
@@ -19,12 +21,12 @@
   "sourceIPAddress": "192.0.2.200",
   "tlsDetails": {
     "cipherSuite": "TLS_AES_128_GCM_SHA256",
-    "clientProvidedHostHeader": "ec2.eu-west-1.amazonaws.com",
+    "clientProvidedHostHeader": "ec2.us-east-1.amazonaws.com",
     "tlsVersion": "TLSv1.3"
   },
   "userAgent": "aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/ec2#1.182.0",
   "userIdentity": {
-    "accessKeyId": "AKIAEXAMPLEWIBCCEM5G",
+    "accessKeyId": "AKIAEXAMPLETTJYVT5CN",
     "accountId": "111111111111",
     "arn": "arn:aws:iam::111111111111:user/deploy-legacy",
     "principalId": "AIDAEXAMPLEXHNZ3NWPQL",

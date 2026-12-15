@@ -1,7 +1,7 @@
 arn:aws:iam::111111111111:root  (iam_user, aws:arn:aws:iam::111111111111:root)
-coverage from 2026-10-25T02:48:46Z
+coverage from 2026-10-25T02:36:10Z
 
-lifetime 1 of 1: existed before 2026-10-25T02:51:31Z, no earlier history
-  2026-10-25T02:51:31Z  grant    CreateAccessKey
+lifetime 1 of 1: existed before 2026-10-29T14:04:35Z, no earlier history
+  2026-10-29T14:04:35Z  grant    CreateAccessKey
       by arn:aws:iam::111111111111:root  [root: the account root user, not a person]
-      accessKeys + AKIAEXAMPLEXPTWYD3BR
+      accessKeys + AKIAEXAMPLEJDAFGT2L4

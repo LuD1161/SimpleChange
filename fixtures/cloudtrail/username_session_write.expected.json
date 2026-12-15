@@ -1,5 +1,5 @@
 {
-  "event_id": "36d2fcb3-1487-43a9-b86b-db66a89ba48d",
+  "event_id": "6c6ccb1a-85da-423b-90a7-b164dade9784",
   "scenario": "username_session",
   "why": "AssumedRole session named like a username with no mapping to a person: do not guess",
   "write": true,
@@ -11,6 +11,6 @@
   "clickops": false,
   "planned_in_code": false,
   "actor_is_platform": false,
-  "session_name": "lucas.oliveira",
+  "session_name": "priya.sharma",
   "detections": []
 }
