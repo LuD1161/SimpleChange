@@ -58,3 +58,15 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `time_to_first_row_ms` | Milliseconds from the start of the run to the first stored row (the ingest analogue of time from connect to first timeline row). |
 | `error` | Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success. |
 | `not_applicable` | Counters the ADR lists that this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, T022). |
+| `attribution.totals.events` | Events attributed (each event once per run). |
+| `attribution.totals.writes` | Of those, successful changes. |
+| `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole, or a console user agent before eventVersion 1.08). |
+| `attribution.totals.clickops_on_code` | Of those, writes to a resource in Terraform state: the headline finding. |
+| `attribution.totals.managed_unknown` | Writes whose resources no Terraform state index covers (all of them until the state index, board task T028, exists). |
+| `attribution.totals.planned_in_code` | Writes by CI to resources in Terraform state. |
+| `attribution.totals.session_joins` | Access keys joined to the STS call that issued them. |
+| `attribution.totals.session_misses` | Access keys looked up whose issuing STS call was not read (outside the window, or not yet delivered). |
+| `attribution.totals.chain_hops` | Session hops walked back to an earlier caller (AssumeRole, GetFederationToken). |
+| `attribution.rule.<rule>` | Events each rule decided, unattributed included (docs/attribution.md lists the rules). |
+| `attribution.confidence.<level>` | Events per confidence: high, medium, low, none. |
+| `attribution.unattributed_reason.<reason>` | Unattributed events per reason. |

@@ -1,0 +1,90 @@
+package attrib
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+// EventSchema names the JSON form of Event.
+const EventSchema = "simple-change.attribution.v1"
+
+// Event is one stored source event with its attribution.
+type Event struct {
+	Schema        string    `json:"schema"`
+	OrgID         string    `json:"org_id"`
+	Source        string    `json:"source"`
+	SourceTenant  string    `json:"source_tenant"`
+	SourceEventID string    `json:"source_event_id"`
+	OccurredAt    time.Time `json:"occurred_at"`
+	SourceAction  string    `json:"source_action"`
+	// Write is true when the event changed something (a success row).
+	Write       bool     `json:"write"`
+	Subjects    []string `json:"subjects"`
+	SourceIdent string   `json:"source_identity"`
+	Attribution Result   `json:"attribution"`
+}
+
+// NewForStore builds an engine over the sessions and IAM user owner tags
+// stored for org. o.Sessions is replaced; owners from o.Owners, when it is
+// an OwnerMap, are added under the ones the timeline shows.
+func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*Engine, error) {
+	ss, err := st.Sessions(ctx, org)
+	if err != nil {
+		return nil, fmt.Errorf("attrib: sessions: %w", err)
+	}
+	owners, err := OwnersFromTimeline(ctx, st, org)
+	if err != nil {
+		return nil, err
+	}
+	if extra, ok := o.Owners.(OwnerMap); ok {
+		for k, v := range extra {
+			if _, seen := owners[k]; !seen {
+				owners[k] = v
+			}
+		}
+	}
+	o.Sessions, o.Owners = ss, owners
+	return New(o), nil
+}
+
+// AttributeStore attributes every stored event of org, oldest first (then
+// by event id). Each event is counted once in the engine's telemetry.
+func AttributeStore(ctx context.Context, st store.Store, org string, eng *Engine) ([]Event, error) {
+	subjects, err := st.Subjects(ctx, org)
+	if err != nil {
+		return nil, fmt.Errorf("attrib: %w", err)
+	}
+	byEvent := map[timeline.EventKey][]timeline.Row{}
+	for _, s := range subjects {
+		rows, err := st.EntityRows(ctx, org, s)
+		if err != nil {
+			return nil, fmt.Errorf("attrib: %w", err)
+		}
+		for i := range rows {
+			k := rows[i].EventKey()
+			byEvent[k] = append(byEvent[k], rows[i])
+		}
+	}
+	out := make([]Event, 0, len(byEvent))
+	for k, rows := range byEvent {
+		slices.SortFunc(rows, func(a, b timeline.Row) int { return cmp.Compare(a.Subject, b.Subject) })
+		in := InputOf(rows)
+		r := eng.Attribute(in)
+		if in.Write {
+			eng.tel.CountWrite(&r)
+		}
+		out = append(out, Event{Schema: EventSchema, OrgID: k.Org, Source: k.Source, SourceTenant: k.Tenant, SourceEventID: k.EventID,
+			OccurredAt: rows[0].OccurredAt, SourceAction: rows[0].SourceAction, Write: in.Write, Subjects: in.Subjects,
+			SourceIdent: rows[0].Actor.SourceIdentity, Attribution: r})
+	}
+	slices.SortFunc(out, func(a, b Event) int {
+		return cmp.Or(a.OccurredAt.Compare(b.OccurredAt), cmp.Compare(a.SourceEventID, b.SourceEventID), cmp.Compare(a.SourceTenant, b.SourceTenant))
+	})
+	return out, nil
+}

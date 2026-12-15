@@ -243,6 +243,9 @@ type Summary struct {
 	Shares            map[string]any    `json:"shares"`
 	FirstRowMS        *float64          `json:"time_to_first_row_ms,omitempty"`
 	NotApplicable     []string          `json:"not_applicable,omitempty"`
+	// Attribution holds the attribution counters of a command that
+	// attributes (documented with the attrib package's fields).
+	Attribution map[string]map[string]uint64 `json:"attribution,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
 	Error string `json:"error,omitempty"`

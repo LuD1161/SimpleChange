@@ -4,13 +4,17 @@ coverage from 2026-10-24T00:00:00Z
 lifetime 1 of 1: created 2026-10-25T00:01:00Z
   incarnation id 2026-10-25T00:01:00Z
   2026-10-25T00:01:00Z  create   CreateBucket
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event b1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L7
   2026-10-25T00:01:01Z  update   PutBucketPolicy
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event b2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
@@ -18,7 +22,10 @@ lifetime 1 of 1: created 2026-10-25T00:01:00Z
       bucketPolicy: none (not set at create) -> {"Statement":[{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"arn:aws:s3:::example-logs/*","Sid":"Write"}],"Version":"2012-10-17"}
           before source: from b1 at 2026-10-25T00:01:00Z (reason known)
   2026-10-25T00:01:02Z  update   PutBucketPolicy
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_1/alice@example.com  [person person:29ee4588-0038-828c-9016-ad2c02705f13, high: IAM Identity Center session: onBehalfOf.userId with identityStoreArn]
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_1/alice@example.com  [person alice@example.com, high]
+      attribution: rule sso_session, path api, managed in code unknown, planned in code no
+        - Identity Center sets the role session name to the signed-in user: "alice@example.com"
+        - the record names the Identity Center user (onBehalfOf.userId u-1 in arn:aws:identitystore::111111111111:identitystore/d-1)
       identity: type AssumedRole; session name (self-asserted) alice@example.com; on behalf of user u-1; identity store arn:aws:identitystore::111111111111:identitystore/d-1; evidence userIdentity.onBehalfOf.userId, userIdentity.onBehalfOf.identityStoreArn
       resolution: kind person, confidence high: IAM Identity Center session: onBehalfOf.userId with identityStoreArn
       event b3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
@@ -26,7 +33,10 @@ lifetime 1 of 1: created 2026-10-25T00:01:00Z
       bucketPolicy: {"Statement":[{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"arn:aws:s3:::example-logs/*","Sid":"Write"}],"Version":"2012-10-17"} -> {"Statement":[{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"arn:aws:s3:::example-logs/*","Sid":"Write"},{"Action":"s3:PutObject","Effect":"Allow","Principal":{"Service":"cloudtrail.amazonaws.com"},"Resource":"arn:aws:s3:::example-logs/*","Sid":"WriteAgain"}],"Version":"2012-10-17"}  (+1 statement)
           before source: from b2 at 2026-10-25T00:01:01Z (reason known)
   2026-10-25T00:01:03Z  update   PutBucketLifecycle
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_1/alice@example.com  [person person:29ee4588-0038-828c-9016-ad2c02705f13, high: IAM Identity Center session: onBehalfOf.userId with identityStoreArn]
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_1/alice@example.com  [person alice@example.com, high]
+      attribution: rule sso_session, path api, managed in code unknown, planned in code no
+        - Identity Center sets the role session name to the signed-in user: "alice@example.com"
+        - the record names the Identity Center user (onBehalfOf.userId u-1 in arn:aws:identitystore::111111111111:identitystore/d-1)
       identity: type AssumedRole; session name (self-asserted) alice@example.com; on behalf of user u-1; identity store arn:aws:identitystore::111111111111:identitystore/d-1; evidence userIdentity.onBehalfOf.userId, userIdentity.onBehalfOf.identityStoreArn
       resolution: kind person, confidence high: IAM Identity Center session: onBehalfOf.userId with identityStoreArn
       event b4  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>

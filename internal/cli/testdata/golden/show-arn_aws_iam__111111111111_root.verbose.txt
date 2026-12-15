@@ -4,7 +4,10 @@ coverage from 2026-10-25T02:48:46Z
 lifetime 1 of 1: existed before 2026-10-25T02:51:31Z, no earlier history
   incarnation id unknown-start:2026-10-25T02:51:31Z
   2026-10-25T02:51:31Z  grant    CreateAccessKey
-      by arn:aws:iam::111111111111:root  [root: the account root user, not a person]
+      by arn:aws:iam::111111111111:root  [root 111111111111, high, ClickOps]
+      attribution: rule root, path console, managed in code unknown, planned in code no
+        - the account root user of 111111111111 made the call; root is a shared credential, so the person is not known
+        - the record says the credentials came from a console session (sessionCredentialFromConsole)
       identity: type Root; evidence sessionCredentialFromConsole
       resolution: kind root, confidence none: the account root user, not a person
       event 4886e210-eee6-4f15-b856-9fd16a508c77  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>

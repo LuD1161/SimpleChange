@@ -4,14 +4,18 @@ coverage from 2026-10-24T00:00:00Z
 lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
   incarnation id 2026-10-25T00:00:00Z
   2026-10-25T00:00:00Z  create   CreateRole
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event r1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L1
       assumeRolePolicyDocument = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}
   2026-10-25T00:00:03Z  update   AttachRolePolicy
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event r2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
@@ -23,7 +27,9 @@ lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
       flags: order_ambiguous
       order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)
   2026-10-25T00:00:03Z  update   AttachRolePolicy
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event r3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
@@ -35,7 +41,9 @@ lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
       flags: order_ambiguous
       order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)
   2026-10-25T00:00:03Z  update   DetachRolePolicy
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event r4  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
@@ -47,7 +55,9 @@ lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
       flags: order_ambiguous
       order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)
   2026-10-25T00:00:03Z  update   UpdateAssumeRolePolicy
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event r5  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
@@ -57,7 +67,9 @@ lifetime 1 of 1: created 2026-10-25T00:00:00Z, deleted 2026-10-25T00:00:04Z
       flags: order_ambiguous
       order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)
   2026-10-25T00:00:04Z  delete   DeleteRole
-      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [suggestion pipeline-run, low, self-asserted: the caller chose this session name]
+      by arn:aws:sts::111111111111:assumed-role/ci-deploy/pipeline-run  [unattributed: self_asserted_session_name]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - role session name "pipeline-run" was chosen by whoever assumed arn:aws:iam::111111111111:role/ci-deploy; it is not evidence of who that was
       identity: type AssumedRole; issuer arn:aws:iam::111111111111:role/ci-deploy; session name (self-asserted) pipeline-run; evidence userIdentity.sessionContext.sessionIssuer.arn
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event r6  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>

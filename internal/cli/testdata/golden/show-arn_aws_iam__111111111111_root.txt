@@ -3,5 +3,5 @@ coverage from 2026-10-25T02:48:46Z
 
 lifetime 1 of 1: existed before 2026-10-25T02:51:31Z, no earlier history
   2026-10-25T02:51:31Z  grant    CreateAccessKey
-      by arn:aws:iam::111111111111:root  [root: the account root user, not a person]
+      by arn:aws:iam::111111111111:root  [root 111111111111, high, ClickOps]
       accessKeys + AKIAEXAMPLEXPTWYD3BR

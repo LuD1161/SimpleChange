@@ -148,7 +148,7 @@ func TestShowModes(t *testing.T) {
 	}
 	base := []string{"timeline", "show", "--state", state, "--telemetry", "-", "--entity", "arn:aws:s3:::b"}
 	all := sc(t, append(base, "--all")...)
-	for _, want := range []string{"2 lifetimes", "created 2026-10-25T00:00:00Z", "deleted 2026-10-25T00:02:00Z", "first seen", "high", "self-asserted", "order unknown", "FAILED NoSuchBucket", "outside any lifetime", "aws_service", "root", "iam_user", "coverage from 2026-10-24"} {
+	for _, want := range []string{"2 lifetimes", "created 2026-10-25T00:00:00Z", "deleted 2026-10-25T00:02:00Z", "first seen", "person kwame@example.com, high", "unattributed: self_asserted_session_name", "order unknown", "FAILED NoSuchBucket", "outside any lifetime", "automation config.amazonaws.com, high", "root 111111111111, high", "unattributed: iam_user_no_owner", "coverage from 2026-10-24"} {
 		if !strings.Contains(all.stdout, want) {
 			t.Errorf("show --all lacks %q:\n%s", want, all.stdout)
 		}

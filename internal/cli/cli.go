@@ -4,7 +4,9 @@ package cli
 //go:generate go run ../gendocs -out ../../docs
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/export"
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/ingest"
@@ -76,6 +79,7 @@ type ingestOpts struct {
 
 type showOpts struct {
 	common
+	attribFlags
 	entity  string
 	all     bool
 	at      string
@@ -86,6 +90,34 @@ type showOpts struct {
 
 type exportOpts struct {
 	common
+	out string
+}
+
+// attribFlags configure attribution, for every command that attributes.
+type attribFlags struct {
+	platformRoles multi
+	owners        string
+}
+
+func (a *attribFlags) registerAttrib(fs *flag.FlagSet) {
+	fs.Var(&a.platformRoles, "platform-role", "name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several")
+	fs.StringVar(&a.owners, "owners", "", "JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it")
+}
+
+// engine builds the attribution engine over a store.
+func (a *attribFlags) engine(e *env, st store.Store, org string) (*attrib.Engine, error) {
+	owners := attrib.OwnerMap{}
+	if a.owners != "" {
+		if err := owners.LoadOwners(a.owners); err != nil {
+			return nil, err
+		}
+	}
+	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Owners: owners, PlatformRoles: a.platformRoles, Tel: e.attribTel})
+}
+
+type attributeOpts struct {
+	common
+	attribFlags
 	out string
 }
 
@@ -118,11 +150,12 @@ func Commands() []*Command {
 		},
 		{
 			Name:    "timeline show",
-			Summary: "Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution. --verbose adds event ids, identity reasoning and whole values.",
+			Summary: "Print one entity's timeline: incarnations, each change with its value and derived before value, flags, and who made it (attribution with confidence). --verbose adds event ids, attribution evidence, identity reasoning and whole values.",
 			Example: "simple-change timeline show --entity arn:aws:s3:::example-bucket",
 			flags: func(fs *flag.FlagSet) any {
 				o := &showOpts{}
 				o.register(fs)
+				o.registerAttrib(fs)
 				fs.StringVar(&o.entity, "entity", "", "subject as the source names it, for example an ARN (required)")
 				fs.BoolVar(&o.all, "all", false, "show every incarnation, not only the current one")
 				fs.StringVar(&o.at, "at", "", "show the incarnation holding the row at this RFC 3339 time (a stable link)")
@@ -145,6 +178,20 @@ func Commands() []*Command {
 				return o
 			},
 			run: runExport,
+		},
+		{
+			Name: "timeline attribute",
+			Summary: "Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags. " +
+				"An event no rule can attribute says so, with the reason. Rules and confidence: docs/attribution.md.",
+			Example: "simple-change timeline attribute --platform-role remediation-bot --out attribution.jsonl",
+			flags: func(fs *flag.FlagSet) any {
+				o := &attributeOpts{}
+				o.register(fs)
+				o.registerAttrib(fs)
+				fs.StringVar(&o.out, "out", "-", "output file, - for stdout")
+				return o
+			},
+			run: runAttribute,
 		},
 		{
 			Name:    "timeline find",
@@ -179,6 +226,9 @@ type env struct {
 	command        string
 	started        time.Time
 	rules          *rules.Set
+	// attribTel holds the attribution counters of a command that
+	// attributes; nil otherwise.
+	attribTel *attrib.Telemetry
 }
 
 // Usage is the top-level help text.
@@ -297,6 +347,8 @@ func commonOf(o any) *common {
 		return &v.common
 	case *findOpts:
 		return &v.common
+	case *attributeOpts:
+		return &v.common
 	}
 	panic("cli: unknown options type")
 }
@@ -365,6 +417,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	}
 	run := telemetry.NewRun(ids.New(), e.command, e.args, e.started)
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
+	s.Attribution = e.attribTel.Snapshot()
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}
@@ -524,10 +577,15 @@ func runShow(e *env, o any) (err error) {
 	case !opts.all:
 		only = ent.Current()
 	}
+	eng, err := opts.engine(e, st, opts.org)
+	if err != nil {
+		return err
+	}
+	who := attributeEntity(eng, ent)
 	if opts.json {
-		err = writeJSON(e.stdout, ent, only)
+		err = writeJSON(e.stdout, ent, only, who)
 	} else {
-		err = render(e.stdout, ent, only, renderOpts{verbose: opts.verbose, secret: e.rules.NamesSecret})
+		err = render(e.stdout, ent, only, renderOpts{verbose: opts.verbose, secret: e.rules.NamesSecret, who: who})
 	}
 	return err
 }
@@ -568,6 +626,78 @@ func runExport(e *env, o any) (err error) {
 	}
 	_, _ = fmt.Fprintf(e.stderr, "simple-change: exported %d rows on %d entities\n", len(rows), len(ents))
 	return nil
+}
+
+func runAttribute(e *env, o any) (err error) {
+	opts := o.(*attributeOpts)
+	tel := newReadTel(&opts.common)
+	if tel != nil {
+		e.attribTel = &attrib.Telemetry{}
+	}
+	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
+	st, err := loadState(opts.state)
+	if err != nil {
+		return err
+	}
+	eng, err := opts.engine(e, st, opts.org)
+	if err != nil {
+		return err
+	}
+	evs, err := attrib.AttributeStore(e.ctx, st, opts.org, eng)
+	if err != nil {
+		return err
+	}
+	w := e.stdout
+	var f *os.File
+	if opts.out != "-" {
+		if err := os.MkdirAll(filepath.Dir(opts.out), 0o755); err != nil {
+			return err
+		}
+		if f, err = os.Create(opts.out); err != nil {
+			return err
+		}
+		w = f
+	}
+	bw := bufio.NewWriter(w)
+	enc := json.NewEncoder(bw)
+	unattributed, clickops := 0, 0
+	for i := range evs {
+		if err = enc.Encode(&evs[i]); err != nil {
+			break
+		}
+		if !evs[i].Attribution.Attributed() {
+			unattributed++
+		}
+		if evs[i].Attribution.ClickOps {
+			clickops++
+		}
+	}
+	if ferr := bw.Flush(); err == nil {
+		err = ferr
+	}
+	if f != nil {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(e.stderr, "simple-change: attributed %d events: %d unattributed, %d ClickOps\n", len(evs), unattributed, clickops)
+	return nil
+}
+
+// attributeEntity attributes the event behind each of an entity's rows,
+// keyed by source_event_id. Managed-in-code is judged on this entity.
+func attributeEntity(eng *attrib.Engine, ent *view.Entity) map[string]attrib.Result {
+	out := map[string]attrib.Result{}
+	for i := range ent.Rows {
+		row := &ent.Rows[i].Row
+		if _, ok := out[row.SourceEventID]; !ok {
+			out[row.SourceEventID] = eng.Attribute(attrib.InputOf([]timeline.Row{*row}))
+		}
+	}
+	return out
 }
 
 func runFind(e *env, o any) (err error) {

@@ -73,6 +73,8 @@ func TestRules(t *testing.T) {
 		{"platform", timeline.Actor{Type: "AssumedRole", IssuerARN: "arn:aws:iam::111111111111:role/remediation-bot", AssertedIdentity: "remediation-bot"}, KindAutomation, "remediation-bot", High, RulePlatformRole, ""},
 		{"sso with onBehalfOf", timeline.Actor{Type: "AssumedRole", IssuerARN: "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/eu-west-1/AWSReservedSSO_Admin_0123", AssertedIdentity: "ana@example.com",
 			OnBehalfOfUserID: "u1", IdentityStoreARN: "arn:aws:identitystore::111111111111:identitystore/d-0000000000"}, KindPerson, "ana@example.com", High, RuleSSOSession, ""},
+		{"onBehalfOf proves without the reserved path", timeline.Actor{Type: "AssumedRole", OnBehalfOfUserID: "u2", IdentityStoreARN: "arn:aws:identitystore::111111111111:identitystore/d-0000000000"},
+			KindPerson, "u2", High, RuleSSOSession, ""},
 		{"lookalike sso role", timeline.Actor{Type: "AssumedRole", IssuerARN: "arn:aws:iam::111111111111:role/AWSReservedSSO_Admin_0123", AssertedIdentity: "ana@example.com"},
 			KindUnknown, "", None, RuleUnattributed, ReasonSelfAssertedSession},
 		{"oidc assume record", timeline.Actor{Type: "WebIdentityUser", IdentityProvider: gh, UserName: "repo:example-org/infra:ref:refs/heads/main"}, KindRepo, "example-org/infra", High, RuleGitHubOIDC, ""},

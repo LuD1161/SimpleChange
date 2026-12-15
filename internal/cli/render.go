@@ -11,13 +11,18 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
-func writeJSON(w io.Writer, e *view.Entity, only *view.Incarnation) error {
-	out := *e
+func writeJSON(w io.Writer, e *view.Entity, only *view.Incarnation, who map[string]attrib.Result) error {
+	out := struct {
+		view.Entity
+		// Attribution is each row's event attribution, by source_event_id.
+		Attribution map[string]attrib.Result `json:"attribution,omitempty"`
+	}{*e, who}
 	if only != nil {
 		out.Incarnations = []view.Incarnation{*only}
 	}
@@ -39,6 +44,9 @@ type renderOpts struct {
 	// secrets (the rule set stores a hint in place of one); this is a second
 	// guard, so a value under such a path is printed only as a hint.
 	secret func(path string) bool
+	// who is the attribution of each row's event, by source_event_id; a
+	// row without one prints its actor resolution instead.
+	who map[string]attrib.Result
 }
 
 // renderer prints one entity's timeline.
@@ -149,11 +157,24 @@ func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 	}
 	fmt.Fprintf(b, "%s%-8s %s%s\n", head, row.Action, row.SourceAction, status)
 	actor := "by " + row.Actor.SourceIdentity + "  [" + actorText(&rv.Actor) + "]"
+	who, attributed := r.o.who[row.SourceEventID]
+	if attributed {
+		actor = "by " + safe(row.Actor.SourceIdentity) + "  [" + attribText(&who) + "]"
+	}
 	if r.o.verbose || actor != r.lastActor {
 		fmt.Fprintf(b, "%s%s\n", ind, actor)
 		r.lastActor = actor
 	}
 	if r.o.verbose {
+		if attributed {
+			fmt.Fprintf(b, "%sattribution: rule %s, path %s, managed in code %s, planned in code %s\n", ind, who.Rule, who.Path, who.ManagedInCode, who.PlannedInCode)
+			if len(who.Via) > 0 {
+				fmt.Fprintf(b, "%svia: %s\n", ind, safe(strings.Join(who.Via, " -> ")))
+			}
+			for _, ev := range who.Evidence {
+				fmt.Fprintf(b, "%s  - %s\n", ind, safe(ev))
+			}
+		}
 		r.identity(rv, ind)
 	}
 	shown := map[string]bool{}
@@ -455,6 +476,20 @@ func statements(raw json.RawMessage) (map[string]bool, bool) {
 		out[string(b)] = true
 	}
 	return out, true
+}
+
+// attribText is the one-line form of an attribution.
+func attribText(a *attrib.Result) string {
+	var s string
+	if a.Attributed() {
+		s = string(a.ActorKind) + " " + safe(a.Actor()) + ", " + string(a.Confidence)
+	} else {
+		s = "unattributed: " + a.Unattributed
+	}
+	if a.ClickOps {
+		s += ", ClickOps"
+	}
+	return s
 }
 
 func actorText(r *view.Resolution) string {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/cli"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -165,7 +166,7 @@ func Telemetry() string {
 	fmt.Fprintf(&b, "# Telemetry\n\nEvery `simple-change timeline` command appends one JSON line (schema `%s`) to `--telemetry` (default `%s`) when it exits. Counters are in-memory atomics; nothing is written per event and nothing is sent anywhere. `--telemetry off` disables it, `-` writes the line to stderr.\n\n", telemetry.SchemaVersion, cli.DefaultTelemetry)
 	b.WriteString("Each line records its inputs so the numbers can be regenerated: `run.run_id`, `run.command`, `run.args`, `run.version` (VCS revision), `run.machine` (OS, architecture, CPUs, Go version; never the hostname), `normalizer_version` and `ingest_mode`.\n\n")
 	b.WriteString("| Field | Meaning |\n|---|---|\n")
-	for _, f := range telemetry.Fields() {
+	for _, f := range append(telemetry.Fields(), attrib.TelemetryFields()...) {
 		fmt.Fprintf(&b, "| `%s` | %s |\n", f[0], cell(f[1]))
 	}
 	return b.String()

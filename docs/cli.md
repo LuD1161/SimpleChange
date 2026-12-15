@@ -7,8 +7,9 @@ simple-change: who changed what, and was it planned
 
 Usage:
   simple-change timeline ingest  Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline.
-  simple-change timeline show    Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution.
+  simple-change timeline show    Print one entity's timeline: incarnations, each change with its value and derived before value, flags, and who made it (attribution with confidence).
   simple-change timeline export  Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.
+  simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change version          print the build version and rule-set version
 
@@ -52,7 +53,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
 
 ## simple-change timeline show
 
-Print one entity's timeline: incarnations, each change with its value and derived before value, flags and actor resolution. --verbose adds event ids, identity reasoning and whole values.
+Print one entity's timeline: incarnations, each change with its value and derived before value, flags, and who made it (attribution with confidence). --verbose adds event ids, attribution evidence, identity reasoning and whole values.
 
 ```bash
 simple-change timeline show --entity arn:aws:s3:::example-bucket
@@ -73,6 +74,10 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
     	print the derived view as JSON
   -org string
     	org id the rows belong to (default "local")
+  -owners string
+    	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
+  -platform-role value
+    	name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
@@ -97,6 +102,31 @@ simple-change timeline export --out pred.jsonl
     	org id the rows belong to (default "local")
   -out string
     	output file, - for stdout (default "-")
+  -state string
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change timeline attribute
+
+Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags. An event no rule can attribute says so, with the reason. Rules and confidence: docs/attribution.md.
+
+```bash
+simple-change timeline attribute --platform-role remediation-bot --out attribution.jsonl
+```
+
+```text
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -org string
+    	org id the rows belong to (default "local")
+  -out string
+    	output file, - for stdout (default "-")
+  -owners string
+    	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
+  -platform-role value
+    	name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string

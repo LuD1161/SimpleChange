@@ -1,0 +1,103 @@
+package cli
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/LuD1161/SimpleChange/internal/attrib"
+)
+
+func TestAttribute(t *testing.T) {
+	dir := t.TempDir()
+	state, tel := filepath.Join(dir, "s.jsonl"), filepath.Join(dir, "tel.jsonl")
+	args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", tel}, fixtureInputs(t)...)
+	args = append(args, "--in", "../attrib/testdata/context.jsonl")
+	if r := sc(t, args...); r.code != 0 {
+		t.Fatalf("ingest: %s", r.stderr)
+	}
+	owners := filepath.Join(dir, "owners.json")
+	if err := os.WriteFile(owners, []byte(`{"arn:aws:iam::111111111111:user/deploy-legacy":"priya.sharma@example.com"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out", "attr.jsonl")
+	r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", tel, "--platform-role", "remediation-bot", "--owners", owners, "--out", out)
+	if r.code != 0 || !strings.Contains(r.stderr, "attributed 16 events: 2 unattributed, 2 ClickOps") {
+		t.Fatalf("attribute: %d %s", r.code, r.stderr)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	got := map[string]attrib.Event{}
+	scan := bufio.NewScanner(f)
+	scan.Buffer(nil, 1<<20)
+	for scan.Scan() {
+		var ev attrib.Event
+		if err := json.Unmarshal(scan.Bytes(), &ev); err != nil {
+			t.Fatal(err)
+		}
+		got[ev.SourceEventID] = ev
+	}
+	for id, want := range map[string]string{
+		"d755fe97-e710-431c-a3c0-6656fdbef582": "repo example-org/platform-api@refs/heads/main high github_oidc",
+		"24981ded-e3fd-4118-8a99-51e27d183460": "person seun.adeyemi@example.com medium role_chain",
+		"c02ddaed-24f2-4600-8d8f-c80ae34d73ee": "person priya.sharma@example.com low iam_user_owner_tag",
+		"75a25f97-a0d1-4b46-8aa8-dfd2d80291a1": "automation remediation-bot high platform_role",
+		"493068af-f950-43d0-b7d8-d5d74c9fd971": "unknown  none unattributed",
+	} {
+		a := got[id].Attribution
+		if s := strings.Join([]string{string(a.ActorKind), a.Actor(), string(a.Confidence), a.Rule}, " "); s != want {
+			t.Errorf("%s: %s, want %s", id, s, want)
+		}
+	}
+	b, _ := os.ReadFile(tel)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	var last struct {
+		Attribution map[string]map[string]uint64 `json:"attribution"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.Attribution["totals"]["events"] != 16 || last.Attribution["rule"]["sso_session"] != 5 || last.Attribution["unattributed_reason"]["iam_user_no_owner"] != 1 {
+		t.Errorf("attribution telemetry %v", last.Attribution)
+	}
+
+	// Verbose show prints the evidence; JSON carries the results.
+	v := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:lambda:us-east-1:111111111111:function:orders-api", "--all", "-v")
+	if v.code != 0 || !strings.Contains(v.stdout, "via: arn:aws:iam::111111111111:role/ops-entry-role -> arn:aws:iam::111111111111:role/ops-deploy-role") {
+		t.Errorf("show -v: %s %s", v.stdout, v.stderr)
+	}
+	j := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:lambda:us-east-1:111111111111:function:orders-api", "--json")
+	if j.code != 0 || !strings.Contains(j.stdout, `"attribution": {`) {
+		t.Errorf("show --json: %s", j.stdout)
+	}
+
+	// Errors: a bad owners file, a state that does not load, an output that cannot be written.
+	if r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--owners", filepath.Join(dir, "missing.json")); r.code == 0 {
+		t.Error("missing owners file accepted")
+	}
+	if err := os.WriteFile(owners, []byte(`[`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:s3:::example-prod-scratch", "--owners", owners); r.code == 0 {
+		t.Error("bad owners file accepted")
+	}
+	bad := filepath.Join(dir, "bad.jsonl")
+	if err := os.WriteFile(bad, []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := sc(t, "timeline", "attribute", "--state", bad, "--telemetry", "off"); r.code == 0 {
+		t.Error("bad state accepted")
+	}
+	if r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--out", filepath.Join(owners, "x")); r.code == 0 {
+		t.Error("unwritable output accepted")
+	}
+	if r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off"); r.code != 0 || strings.Count(r.stdout, "\n") != 16 {
+		t.Errorf("stdout: %d lines", strings.Count(r.stdout, "\n"))
+	}
+}

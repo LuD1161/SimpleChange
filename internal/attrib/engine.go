@@ -62,16 +62,6 @@ type Owners interface {
 	Owner(userARN string) (person, tag string, ok bool)
 }
 
-// OwnerMap is an Owners from a map of IAM user ARN to person; the tag is
-// recorded as "owner".
-type OwnerMap map[string]string
-
-// Owner implements Owners.
-func (m OwnerMap) Owner(arn string) (string, string, bool) {
-	p, ok := m[arn]
-	return p, "owner", ok && p != ""
-}
-
 // Engine attributes events. Build one per read with the sessions stored for
 // the org; it is safe for concurrent use once built.
 type Engine struct {
@@ -251,19 +241,24 @@ func (e *Engine) awsService(a *timeline.Actor) Result {
 const ssoReserved = ":role/aws-reserved/sso.amazonaws.com/"
 
 func ssoSession(a *timeline.Actor) (Result, bool) {
-	i := strings.Index(a.IssuerARN, ssoReserved)
-	if i < 0 || a.AssertedIdentity == "" || !strings.HasPrefix(roleName(a.IssuerARN), "AWSReservedSSO_") {
+	reserved := strings.Contains(a.IssuerARN, ssoReserved) && strings.HasPrefix(roleName(a.IssuerARN), "AWSReservedSSO_")
+	proven := a.OnBehalfOfUserID != "" && a.IdentityStoreARN != ""
+	if !proven && (!reserved || a.AssertedIdentity == "") {
 		return Result{}, false
 	}
-	r := Result{ActorKind: KindPerson, ActorID: a.AssertedIdentity, Confidence: High, Rule: RuleSSOSession, Evidence: []string{
-		"IAM Identity Center session: the issuer " + a.IssuerARN + " is under /aws-reserved/sso.amazonaws.com/, where only Identity Center creates roles",
-		fmt.Sprintf("Identity Center sets the role session name to the signed-in user: %q", a.AssertedIdentity),
-	}}
-	if a.OnBehalfOfUserID != "" && a.IdentityStoreARN != "" {
+	r := Result{ActorKind: KindPerson, ActorID: firstNonEmpty(a.AssertedIdentity, a.OnBehalfOfUserID), Confidence: High, Rule: RuleSSOSession}
+	if reserved {
+		r.Evidence = append(r.Evidence,
+			"IAM Identity Center session: the issuer "+a.IssuerARN+" is under /aws-reserved/sso.amazonaws.com/, where only Identity Center creates roles")
+	}
+	if a.AssertedIdentity != "" {
+		r.Evidence = append(r.Evidence, fmt.Sprintf("Identity Center sets the role session name to the signed-in user: %q", a.AssertedIdentity))
+	}
+	if proven {
 		if key, err := personKey(a.IdentityStoreARN, a.OnBehalfOfUserID); err == nil {
 			r.PersonKey = key
-			r.Evidence = append(r.Evidence, "the record names the Identity Center user (onBehalfOf.userId "+a.OnBehalfOfUserID+" in "+a.IdentityStoreARN+")")
 		}
+		r.Evidence = append(r.Evidence, "the record names the Identity Center user (onBehalfOf.userId "+a.OnBehalfOfUserID+" in "+a.IdentityStoreARN+")")
 	}
 	return r, true
 }
