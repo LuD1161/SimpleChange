@@ -361,29 +361,67 @@ func isGitHub(provider string) bool {
 	return strings.Contains(provider, "token.actions.githubusercontent.com")
 }
 
-// githubSubject parses a GitHub Actions token subject:
-// repo:<owner>/<repo>:ref:<ref>, :environment:<name>, :pull_request, ...
-func githubSubject(sub string) (repo, ref string, ok bool) {
+// ghSubject is a parsed GitHub Actions token subject.
+type ghSubject struct {
+	Repo, Ref       string // owner/repo, without ids; the git ref when the subject names one
+	OwnerID, RepoID string // set only by the immutable form
+}
+
+// githubSubject parses a GitHub Actions token subject in either form:
+//
+//	repo:<owner>/<repo>:ref:<ref>                          (plain)
+//	repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>     (immutable)
+//
+// The context after the repo may also be :environment:<name>,
+// :pull_request, and so on. GitHub uses the immutable form for repos
+// created, renamed or transferred after 2026-07-15, and for older repos
+// that opt in. "@" cannot appear in owner or repo names, so a suffix of
+// "@" and digits is the numeric id; any other "@" makes the subject
+// unparseable.
+func githubSubject(sub string) (ghSubject, bool) {
 	rest, ok := strings.CutPrefix(sub, "repo:")
 	if !ok {
-		return "", "", false
+		return ghSubject{}, false
 	}
-	repo, ctx, _ := strings.Cut(rest, ":")
-	if !strings.Contains(repo, "/") {
-		return "", "", false
+	path, ctx, _ := strings.Cut(rest, ":")
+	owner, repo, ok := strings.Cut(path, "/")
+	if !ok {
+		return ghSubject{}, false
 	}
+	owner, ownerID, ok1 := splitGitHubID(owner)
+	repo, repoID, ok2 := splitGitHubID(repo)
+	if !ok1 || !ok2 || owner == "" || repo == "" {
+		return ghSubject{}, false
+	}
+	s := ghSubject{Repo: owner + "/" + repo, OwnerID: ownerID, RepoID: repoID}
 	if r, ok := strings.CutPrefix(ctx, "ref:"); ok {
-		ref = r
+		s.Ref = r
 	}
-	return repo, ref, true
+	return s, true
+}
+
+// splitGitHubID splits "name@123" into "name" and "123". A name without
+// "@" has no id. Anything else after "@" is not a GitHub id.
+func splitGitHubID(part string) (name, id string, ok bool) {
+	name, id, found := strings.Cut(part, "@")
+	if !found {
+		return part, "", true
+	}
+	if id == "" || strings.Trim(id, "0123456789") != "" {
+		return "", "", false
+	}
+	return name, id, true
 }
 
 func webIdentity(provider, subject, how string) Result {
 	if isGitHub(provider) {
-		if repo, ref, ok := githubSubject(subject); ok {
-			r := Result{ActorKind: KindRepo, ActorID: repo, Ref: ref, Confidence: High, Rule: RuleGitHubOIDC,
+		if s, ok := githubSubject(subject); ok {
+			r := Result{ActorKind: KindRepo, ActorID: s.Repo, Ref: s.Ref, OwnerID: s.OwnerID, RepoID: s.RepoID, Confidence: High, Rule: RuleGitHubOIDC,
 				Evidence: []string{how, fmt.Sprintf("GitHub signed the token subject %q, which names the repo", subject)}}
-			if ref == "" {
+			if s.RepoID != "" || s.OwnerID != "" {
+				r.Evidence = append(r.Evidence, fmt.Sprintf("immutable subject: owner id %s, repo id %s; GitHub never reuses these ids, so a deleted and re-created repo of the same name has a different id", firstNonEmpty(s.OwnerID, "not given"), firstNonEmpty(s.RepoID, "not given")))
+			}
+			if s.Ref == "" {
 				r.Evidence = append(r.Evidence, "the subject names no git ref (an environment or pull request subject)")
 			}
 			r.Evidence = append(r.Evidence, "the commit is not in the token subject; set role-session-name gha@<owner>@<repo>@<sha> in the workflow to record it")

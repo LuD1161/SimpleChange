@@ -71,6 +71,11 @@ type Result struct {
 	// known.
 	Ref    string `json:"ref,omitempty"`
 	Commit string `json:"commit,omitempty"`
+	// OwnerID and RepoID are GitHub's numeric owner and repo ids, from an
+	// immutable OIDC subject (repo:<owner>@<owner_id>/<repo>@<repo_id>).
+	// Unlike names, they are never reused.
+	OwnerID string `json:"owner_id,omitempty"`
+	RepoID  string `json:"repo_id,omitempty"`
 	// PersonKey is set only when the record proves the person in the sense
 	// of ADR-0002 (an IAM Identity Center session carrying
 	// onBehalfOf.userId and identityStoreArn): the key person timelines
@@ -172,7 +177,7 @@ var RuleDocs = map[string][2]string{
 	RuleRoot:              {"high", "The account root user. Actor: the account id. The person behind root is not known."},
 	RulePlatformRole:      {"high", "A session of a role named with --platform-role: the platform's own remediation automation."},
 	RuleSSOSession:        {"high", "An IAM Identity Center session: the issuer is an AWSReservedSSO_ role under the reserved path /aws-reserved/sso.amazonaws.com/, which only Identity Center can create, and the session name is the user name Identity Center set. Console and CLI alike. A role merely named AWSReservedSSO_ elsewhere does not match."},
-	RuleGitHubOIDC:        {"high", "A GitHub Actions OIDC session: the call's access key was issued by AssumeRoleWithWebIdentity from token.actions.githubusercontent.com, whose token subject repo:<owner>/<repo>:ref:<ref> names the repo and ref. The assume call itself matches too."},
+	RuleGitHubOIDC:        {"high", "A GitHub Actions OIDC session: the call's access key was issued by AssumeRoleWithWebIdentity from token.actions.githubusercontent.com, whose token subject repo:<owner>/<repo>:ref:<ref>, or the immutable repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>, names the repo and ref (ids are stripped from the repo name and kept as owner_id and repo_id). The assume call itself matches too."},
 	RuleSAMLSession:       {"high", "A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted."},
 	RuleWebIdentity:       {"medium", "A web identity session from a provider other than GitHub Actions. Actor: the provider and token subject."},
 	RuleRoleChain:         {"capped at medium", "The access key was issued by AssumeRole (or GetFederationToken) called by another identity; the engine attributes that caller and walks on. Each hop is listed in via. Capped at medium: sessionIssuer shows only the last role."},

@@ -12,13 +12,11 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/attrib"
 )
 
-// knownGaps lists fixtures in fixtures/cloudtrail-real where the engine's
-// actor id differs from the sidecar today, with the value the engine gives.
-// The test fails when a gap closes, so the entry gets removed with the fix.
-var knownGaps = map[string]string{
-	// GitHub's immutable subject repo:<owner>@<owner_id>/<repo>@<repo_id>
-	// is taken whole as the repo (docs/real-cloudtrail-shapes.md).
-	"gha_oidc_immutable_put_bucket_tagging": "example-org@10000001/oidc-probe@20000001",
+// realIDs are the GitHub owner and repo ids the immutable subject in the
+// fixtures carries; the engine strips them from the repo name and keeps
+// them as owner_id and repo_id.
+var realIDs = map[string][2]string{
+	"gha_oidc_immutable_put_bucket_tagging": {"10000001", "20000001"},
 }
 
 type realSidecar struct {
@@ -114,12 +112,11 @@ func TestRealShapes(t *testing.T) {
 		if a.Ref != ref {
 			t.Errorf("%s: ref %q, want %q", name, a.Ref, ref)
 		}
-		if gap, known := knownGaps[name]; known {
-			if a.ActorID != gap {
-				t.Errorf("%s: actor id %q; the known gap (%q) changed, update knownGaps", name, a.ActorID, gap)
-			}
-		} else if a.ActorID != repo {
+		if a.ActorID != repo {
 			t.Errorf("%s: actor id %q, want %q", name, a.ActorID, repo)
+		}
+		if ids, ok := realIDs[name]; ok && (a.OwnerID != ids[0] || a.RepoID != ids[1]) {
+			t.Errorf("%s: owner id %q, repo id %q, want %v", name, a.OwnerID, a.RepoID, ids)
 		}
 	}
 }

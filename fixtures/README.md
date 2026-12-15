@@ -92,4 +92,4 @@ Field names, nesting and the access-key join between records are kept exactly. S
 | `gha_oidc_immutable_put_bucket_tagging` | `PutBucketTagging` with the key the assume issued | repo `example-org/oidc-probe@refs/heads/main`, high |
 | `gha_oidc_immutable_get_bucket_tagging` | `GetBucketTagging` from the same session (a read) | repo `example-org/oidc-probe@refs/heads/main`, high |
 
-`internal/cli/real_shapes_test.go` checks them. What was verified, and the one known gap (the engine keeps the `@<id>` suffixes in the repo name), is in [docs/real-cloudtrail-shapes.md](../docs/real-cloudtrail-shapes.md).
+`internal/cli/real_shapes_test.go` checks them. What was verified, and the subject-parsing fix it led to, is in [docs/real-cloudtrail-shapes.md](../docs/real-cloudtrail-shapes.md).

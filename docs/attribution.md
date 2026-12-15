@@ -43,7 +43,7 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 ### GitHub Actions
 
-`AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>` (or, for repos created after 2026-07-15, the immutable `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>`; see [real-cloudtrail-shapes.md](real-cloudtrail-shapes.md) for a known gap), and the result is that repo and ref at high confidence. If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
+`AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>` or, for repos created, renamed or transferred after 2026-07-15 and for repos that opt in, the immutable `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>`. Both forms give the repo as `owner/repo` and the ref, at high confidence. The immutable form also gives `owner_id` and `repo_id`, which GitHub never reuses, so they tell a re-created repo apart from the old one ([real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)). If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
 
 ## Path, ClickOps and planned in code
 

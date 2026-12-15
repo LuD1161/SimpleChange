@@ -54,6 +54,7 @@ func TestRules(t *testing.T) {
 	user := "arn:aws:iam::111111111111:user/deploy"
 	sessions := []timeline.Session{
 		ghSession("ASIAENV", "repo:example-org/app:environment:prod"),
+		ghSession("ASIAIMM", "repo:example-org@10000001/app@20000002:ref:refs/heads/main"),
 		{EventID: "w", Kind: timeline.SessionWebIdentity, AccessKeyID: "ASIAEKS", IssuedAt: t0, Provider: "arn:aws:iam::111111111111:oidc-provider/oidc.eks.example.com", Subject: "system:serviceaccount:ns:sa"},
 		{EventID: "w2", Kind: timeline.SessionWebIdentity, AccessKeyID: "ASIANOSUB", IssuedAt: t0, Provider: "x"},
 		{EventID: "s", Kind: timeline.SessionSAML, AccessKeyID: "ASIASAML", IssuedAt: t0, Provider: "https://idp.example.com", Subject: "ana@example.com"},
@@ -86,6 +87,8 @@ func TestRules(t *testing.T) {
 			KindUnknown, "", None, RuleUnattributed, ReasonSelfAssertedSession},
 		{"oidc assume record", timeline.Actor{Type: "WebIdentityUser", IdentityProvider: gh, UserName: "repo:example-org/infra:ref:refs/heads/main"}, KindRepo, "example-org/infra", High, RuleGitHubOIDC, ""},
 		{"oidc environment subject", ciCall("ASIAENV", "GitHubActions"), KindRepo, "example-org/app", High, RuleGitHubOIDC, ""},
+		{"oidc immutable assume record", timeline.Actor{Type: "WebIdentityUser", IdentityProvider: gh, UserName: "repo:example-org@10000001/infra@20000001:ref:refs/heads/main"}, KindRepo, "example-org/infra", High, RuleGitHubOIDC, ""},
+		{"oidc immutable session", ciCall("ASIAIMM", "GitHubActions"), KindRepo, "example-org/app", High, RuleGitHubOIDC, ""},
 		{"other web identity", timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIAEKS"}, KindAutomation, "oidc.eks.example.com:system:serviceaccount:ns:sa", Medium, RuleWebIdentity, ""},
 		{"web identity without subject", timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIANOSUB"}, KindUnknown, "", None, RuleUnattributed, ReasonNoRule},
 		{"saml record", timeline.Actor{Type: "SAMLUser", IdentityProvider: "P", UserName: "ana@example.com"}, KindPerson, "ana@example.com", High, RuleSAMLSession, ""},
@@ -117,6 +120,40 @@ func TestRules(t *testing.T) {
 	sso := eng.Attribute(Input{OccurredAt: t0, Actor: cases[3].actor})
 	if !strings.HasPrefix(sso.PersonKey, "person:") {
 		t.Errorf("person key %q", sso.PersonKey)
+	}
+}
+
+// TestGitHubSubject: both subject forms give the same owner/repo; the
+// immutable form (GitHub's default for repos created after 2026-07-15)
+// also gives the numeric ids.
+func TestGitHubSubject(t *testing.T) {
+	for _, c := range []struct {
+		sub  string
+		want ghSubject
+	}{
+		{"repo:example-org/infra:ref:refs/heads/main", ghSubject{Repo: "example-org/infra", Ref: "refs/heads/main"}},
+		{"repo:example-org@10000001/infra@20000001:ref:refs/heads/main", ghSubject{Repo: "example-org/infra", Ref: "refs/heads/main", OwnerID: "10000001", RepoID: "20000001"}},
+		{"repo:o@1/r@2:environment:prod", ghSubject{Repo: "o/r", OwnerID: "1", RepoID: "2"}},
+		{"repo:o/r:pull_request", ghSubject{Repo: "o/r"}},
+	} {
+		if got, ok := githubSubject(c.sub); !ok || got != c.want {
+			t.Errorf("%q: %+v %v, want %+v", c.sub, got, ok, c.want)
+		}
+	}
+	plain := webIdentity(gh, "repo:example-org/infra:ref:refs/heads/main", "how")
+	imm := webIdentity(gh, "repo:example-org@10000001/infra@20000001:ref:refs/heads/main", "how")
+	if plain.ActorID != imm.ActorID || plain.Ref != imm.Ref || imm.Confidence != High || imm.Rule != RuleGitHubOIDC {
+		t.Errorf("plain %+v, immutable %+v", plain, imm)
+	}
+	if plain.OwnerID != "" || plain.RepoID != "" || imm.OwnerID != "10000001" || imm.RepoID != "20000001" {
+		t.Errorf("ids: plain %q %q, immutable %q %q", plain.OwnerID, plain.RepoID, imm.OwnerID, imm.RepoID)
+	}
+	if !strings.Contains(strings.Join(imm.Evidence, " "), "owner id 10000001, repo id 20000001") {
+		t.Errorf("immutable evidence %v", imm.Evidence)
+	}
+	env := webIdentity(gh, "repo:o@1/r@2:environment:prod", "how")
+	if env.ActorID != "o/r" || env.Ref != "" || env.RepoID != "2" || !strings.Contains(strings.Join(env.Evidence, " "), "names no git ref") {
+		t.Errorf("environment subject %+v", env)
 	}
 }
 
@@ -186,8 +223,10 @@ func TestInputOf(t *testing.T) {
 	if roleName("noslash") != "" || accountOf("x") != "x" || providerHost("p") != "p" {
 		t.Error("helpers")
 	}
-	if _, _, ok := githubSubject("repo:noslash:ref:x"); ok {
-		t.Error("subject without owner/repo parsed")
+	for _, bad := range []string{"repo:noslash:ref:x", "repo:o@x/r:ref:x", "repo:o@/r:ref:x", "repo:@1/r:ref:x", "repo:o/r@:ref:x"} {
+		if s, ok := githubSubject(bad); ok {
+			t.Errorf("%q parsed: %+v", bad, s)
+		}
 	}
 	if r := webIdentity(gh, "workflow:x", "how"); r.Rule != RuleWebIdentity {
 		t.Errorf("non-repo GitHub subject: %+v", r)
