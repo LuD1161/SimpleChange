@@ -4,7 +4,7 @@
 GOLANGCI_LINT ?= golangci-lint
 SIMPLE_EVENTS_BIN ?=
 
-.PHONY: check fmt vet lint test generate-check harness harness-all bench
+.PHONY: check fmt vet lint test generate-check harness harness-attribution harness-all bench
 
 check: fmt vet lint test generate-check
 
@@ -30,6 +30,12 @@ generate-check:
 # (a relative path is made absolute here, since go test runs in the package).
 harness:
 	SIMPLE_EVENTS_BIN=$(if $(SIMPLE_EVENTS_BIN),$(abspath $(SIMPLE_EVENTS_BIN))) go test -count=1 -v -run TestTimelineTruth ./internal/harness
+
+# Scores attribution against SimpleEvents' labels (per-rule precision, recall
+# per truth kind, unattributed rate, ClickOps and planned-in-code) and
+# appends one line to out/attribution-score.jsonl.
+harness-attribution:
+	SIMPLE_EVENTS_BIN=$(if $(SIMPLE_EVENTS_BIN),$(abspath $(SIMPLE_EVENTS_BIN))) go test -count=1 -v -run TestAttributionTruth ./internal/harness
 
 # The harness on every SimpleEvents build it must pass on (the releases in
 # SIMPLE_EVENTS_REFS, built from SIMPLE_EVENTS_SRC, plus SIMPLE_EVENTS_BINS).
