@@ -149,6 +149,18 @@ const (
 	ReasonNoRule              = "no_rule"                    // an identity no rule covers
 )
 
+// ReasonDocs says what each unattributed reason means, for
+// docs/attribution-rules.md.
+var ReasonDocs = map[string]string{
+	ReasonSelfAssertedSession: "A role session whose only identity is the session name, which whoever assumed the role chose, and no AssumeRole record for its key was read. The name is shown as evidence, never as the actor.",
+	ReasonIAMUserNoOwner:      "An IAM user, or a session it issued, with no owner or email tag. Display-name tags are not read as a person.",
+	ReasonCrossAccount:        "Another AWS account made the call (identity type AWSAccount); its own records are not in the data read.",
+	ReasonChainUnattributed:   "The session chain was walked back to a caller that is itself unattributed.",
+	ReasonChainTooDeep:        "More than 5 session hops, or a loop: the walk stops.",
+	ReasonNoIdentity:          "The record carries no identity type.",
+	ReasonNoRule:              "An identity no rule covers, or an assume call whose record lacks the token or SAML subject.",
+}
+
 // Reasons lists every unattributed reason.
 var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCrossAccount, ReasonChainUnattributed,
 	ReasonChainTooDeep, ReasonNoIdentity, ReasonNoRule}

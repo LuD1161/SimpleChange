@@ -40,6 +40,7 @@ func run(dir string) error {
 		"cli.md":                  CLI(),
 		"aws-cloudtrail-rules.md": Rules(rs),
 		"telemetry.md":            Telemetry(),
+		"attribution-rules.md":    AttributionRules(),
 	}
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -158,6 +159,24 @@ func Rules(rs *rules.Set) string {
 }
 
 func cell(s string) string { return strings.ReplaceAll(s, "|", "\\|") }
+
+// AttributionRules is docs/attribution-rules.md: the engine's rules in the
+// order it tries them, and the reasons an event is left unattributed.
+func AttributionRules() string {
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteString("# Attribution rules\n\nThe engine tries these rules in order; the first that matches decides. Why they are ordered and how confidence is decided: [attribution.md](attribution.md).\n\n")
+	b.WriteString("| # | Rule | Confidence | Matches |\n|---|---|---|---|\n")
+	for i, r := range attrib.Rules {
+		d := attrib.RuleDocs[r]
+		fmt.Fprintf(&b, "| %d | `%s` | %s | %s |\n", i+1, r, d[0], cell(d[1]))
+	}
+	b.WriteString("\n## Unattributed reasons\n\n| Reason | Meaning |\n|---|---|\n")
+	for _, r := range attrib.Reasons {
+		fmt.Fprintf(&b, "| `%s` | %s |\n", r, cell(attrib.ReasonDocs[r]))
+	}
+	return b.String()
+}
 
 // Telemetry is docs/telemetry.md.
 func Telemetry() string {
