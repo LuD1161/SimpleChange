@@ -85,7 +85,8 @@ func who(c *Change) string {
 	case a.ActorKind == ActorRoot:
 		return "the root user of account " + c.Account + " (shared, not tied to one person)"
 	}
-	return id + " (not linked to any person or repository)"
+	// The reasons say that nobody is linked; the sentence does not repeat it.
+	return id
 }
 
 // identityText names the AWS identity a record shows, in words.
@@ -132,14 +133,14 @@ func whyText(r Reason, c *Change) string {
 		}
 		return s + "."
 	case ReasonUnattributed:
-		s := "Nobody could be linked to it: the record does not prove which person or repository acted"
-		if r := c.Attribution.UnattributedReason; r != "" {
-			if w, ok := unattributedWords[r]; ok {
-				r = w
-			}
-			s += ": " + r
+		r := c.Attribution.UnattributedReason
+		if w, ok := unattributedWords[r]; ok {
+			r = w
 		}
-		return s + "."
+		if r == "" {
+			r = "the record does not prove which person or repository acted"
+		}
+		return "Nobody linked: " + r + "."
 	case ReasonLowConfidence:
 		return "The link to a person is weak (" + c.Attribution.Confidence + " confidence): it rests on a name the caller chose, not on proof."
 	}

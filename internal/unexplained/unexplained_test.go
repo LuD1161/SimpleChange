@@ -315,12 +315,12 @@ func TestDescribe(t *testing.T) {
 			[]string{"the AWS service autoscaling.amazonaws.com", "by an AWS service acting for the account"}},
 		{Attribution{ActorKind: ActorRoot, Confidence: ConfidenceNone}, root, []string{"the root user of account 111111111111 (shared"}},
 		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, UnattributedReason: "a reason the page has no words for"}, root,
-			[]string{"the root user of account 111111111111 (not linked to any person or repository)", "acted: a reason the page has no words for."}},
+			[]string{"On 2026-10-30 12:00:00 UTC, the root user of account 111111111111 created", "Nobody linked: a reason the page has no words for."}},
 		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, UnattributedReason: attrib.ReasonIAMUserNoOwner}, iamUser,
-			[]string{"IAM user deploy (not linked", "acted: it is an IAM user with no owner tag naming a person."}},
+			[]string{"UTC, IAM user deploy created", "Nobody linked: it is an IAM user with no owner tag naming a person."}},
 		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, ClickOps: true}, timeline.Actor{SourceIdentity: "AIDAEXAMPLE"},
-			[]string{"identity AIDAEXAMPLE", "by hand in the AWS console", "Made by hand in the AWS console, not through code."}},
-		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{Type: "AWSService"}, []string{"an AWS service (not linked"}},
+			[]string{"identity AIDAEXAMPLE created", "by hand in the AWS console", "Made by hand in the AWS console, not through code.", "Nobody linked: the record does not prove which person or repository acted."}},
+		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{Type: "AWSService"}, []string{"UTC, an AWS service created"}},
 		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{}, []string{"an unnamed identity"}},
 	}
 	for i, c := range cases {
