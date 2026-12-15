@@ -130,6 +130,7 @@ type findOpts struct {
 
 type serveOpts struct {
 	common
+	attribFlags
 	addr          string
 	reload        time.Duration
 	backfillDays  int
@@ -223,6 +224,7 @@ func Commands() []*Command {
 			flags: func(fs *flag.FlagSet) any {
 				o := &serveOpts{}
 				o.register(fs)
+				o.registerAttrib(fs)
 				fs.StringVar(&o.addr, "addr", "127.0.0.1:8080", "address to listen on; a non-loopback address needs "+server.TokensEnv)
 				fs.DurationVar(&o.reload, "reload", 2*time.Second, "how often to check the state file for new rows")
 				fs.IntVar(&o.backfillDays, "backfill-days", server.DefaultBackfillDays, "days of history the backfill reads; progress is measured against this window")

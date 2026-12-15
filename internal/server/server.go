@@ -20,8 +20,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/unexplained"
 )
@@ -73,16 +75,20 @@ const (
 
 // Options configures a Server.
 type Options struct {
-	Source        Source
-	Rules         *rules.Set
-	Auth          Auth
-	Attributor    unexplained.Attributor // nil means unexplained.ReadTime
-	MinConfidence string                 // "" means DefaultMinConfidence
-	BackfillDays  int                    // 0 means DefaultBackfillDays
-	Now           func() time.Time       // nil means time.Now
-	Tel           *telemetry.Serve       // nil turns telemetry off
-	Onboarding    *telemetry.Onboarding  // nil turns the onboarding log off
-	Log           *slog.Logger           // nil discards
+	Source Source
+	Rules  *rules.Set
+	Auth   Auth
+	// Attributor, when set, attributes every org's changes (tests). Otherwise
+	// AttributorFor builds one per org and store generation; nil means the
+	// attribution engine with no options (DefaultAttributor).
+	Attributor    unexplained.Attributor
+	AttributorFor func(ctx context.Context, st store.Store, org string) (unexplained.Attributor, error)
+	MinConfidence string                // "" means DefaultMinConfidence
+	BackfillDays  int                   // 0 means DefaultBackfillDays
+	Now           func() time.Time      // nil means time.Now
+	Tel           *telemetry.Serve      // nil turns telemetry off
+	Onboarding    *telemetry.Onboarding // nil turns the onboarding log off
+	Log           *slog.Logger          // nil discards
 	// Command and Args describe the run, for the onboarding log.
 	Command string
 	Args    []string
@@ -99,9 +105,20 @@ type Server struct {
 }
 
 type cached struct {
-	gen uint64
-	ix  *unexplained.Index
-	bf  unexplained.Backfill
+	gen    uint64
+	ix     *unexplained.Index
+	bf     unexplained.Backfill
+	engine string
+}
+
+// DefaultAttributor is the attribution engine over the org's stored STS
+// sessions and the owner tags its timeline holds.
+func DefaultAttributor(ctx context.Context, st store.Store, org string) (unexplained.Attributor, error) {
+	e, err := attrib.NewForStore(ctx, st, org, attrib.Options{})
+	if err != nil {
+		return nil, err
+	}
+	return unexplained.Engine{E: e}, nil
 }
 
 // New returns a Server.
@@ -109,8 +126,8 @@ func New(opt Options) (*Server, error) {
 	if opt.Source == nil || opt.Rules == nil || opt.Auth == nil {
 		return nil, errors.New("server: Source, Rules and Auth are required")
 	}
-	if opt.Attributor == nil {
-		opt.Attributor = unexplained.ReadTime{}
+	if opt.AttributorFor == nil {
+		opt.AttributorFor = DefaultAttributor
 	}
 	if opt.MinConfidence == "" {
 		opt.MinConfidence = DefaultMinConfidence
@@ -216,7 +233,14 @@ func (s *Server) index(ctx context.Context, org string) (*cached, error) {
 	if c, ok := s.cache[org]; ok && c.gen == gen {
 		return c, nil
 	}
-	ix, err := unexplained.Build(ctx, st, s.opt.Rules, org, s.opt.Attributor, s.opt.MinConfidence)
+	at := s.opt.Attributor
+	if at == nil {
+		var err error
+		if at, err = s.opt.AttributorFor(ctx, st, org); err != nil {
+			return nil, err
+		}
+	}
+	ix, err := unexplained.Build(ctx, st, s.opt.Rules, org, at, s.opt.MinConfidence)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +256,7 @@ func (s *Server) index(ctx context.Context, org string) (*cached, error) {
 			end = t
 		}
 	}
-	c := &cached{gen: gen, ix: ix, bf: unexplained.Progress(cov, end, s.opt.BackfillDays)}
+	c := &cached{gen: gen, ix: ix, bf: unexplained.Progress(cov, end, s.opt.BackfillDays), engine: engineName(at)}
 	s.cache[org] = c
 	return c, nil
 }
@@ -428,9 +452,6 @@ func engineName(a unexplained.Attributor) string {
 	if n, ok := a.(interface{ Name() string }); ok {
 		return n.Name()
 	}
-	if _, ok := a.(unexplained.ReadTime); ok {
-		return unexplained.EngineReadTime
-	}
 	return fmt.Sprintf("%T", a)
 }
 
@@ -449,7 +470,7 @@ func (s *Server) list(r *http.Request, org string) (*UnexplainedResponse, *cache
 	}
 	p := s.progress(org, c)
 	return &UnexplainedResponse{
-		Org: org, GeneratedAt: s.opt.Now().UTC(), MinConfidence: s.opt.MinConfidence, Engine: engineName(s.opt.Attributor),
+		Org: org, GeneratedAt: s.opt.Now().UTC(), MinConfidence: s.opt.MinConfidence, Engine: c.engine,
 		Partial: !p.Backfill.Complete, Filters: filtersOf(&q), Progress: p,
 		Groups: page.Groups, Matched: page.Matched, NextCursor: page.NextCursor,
 	}, c, http.StatusOK, nil

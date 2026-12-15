@@ -436,7 +436,7 @@
           },
           "engine": {
             "type": "string",
-            "description": "What produced the attribution (read-time-stand-in until the attribution engine lands)."
+            "description": "What produced the attribution: attrib, the attribution engine."
           }
         }
       },

@@ -165,7 +165,7 @@ func TestE2EUnexplainedOnFixtures(t *testing.T) {
 	}
 	conforms(t, r, "UnexplainedPage")
 	page := decode[UnexplainedResponse](t, r)
-	if page.Org != "org-a" || page.Matched == 0 || len(page.Groups) == 0 || !page.Partial || page.Engine != unexplained.EngineReadTime {
+	if page.Org != "org-a" || page.Matched == 0 || len(page.Groups) == 0 || !page.Partial || page.Engine != unexplained.EngineAttrib {
 		t.Fatalf("page %+v", page)
 	}
 	if page.Progress.Counts.Unexplained != page.Matched {
@@ -415,8 +415,12 @@ func TestPage(t *testing.T) {
 	if !strings.Contains(string(r.body), "Older resources") || !strings.Contains(string(r.body), "cursor=") {
 		t.Error("pager link missing")
 	}
-	if !strings.Contains(string(r.body), "See all") {
-		t.Error("truncated group link missing")
+	truncated := false
+	for _, g := range decode[UnexplainedResponse](t, get(t, s, "", "/sec/change/unexplained?per_group=1")).Groups {
+		truncated = truncated || g.Truncated
+	}
+	if got := strings.Contains(string(get(t, s, "", "/unexplained?per_group=1").body), "See all"); got != truncated {
+		t.Errorf("See all link shown %v, a group truncated %v", got, truncated)
 	}
 
 	// Empty states.

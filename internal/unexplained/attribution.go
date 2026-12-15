@@ -3,19 +3,16 @@
 // the AWS console (ClickOps). It is the read model behind the
 // "Unexplained changes" API and page.
 //
-// The package consumes attribution through the small Attributor interface.
-// The attribution engine (board task T030) plugs in there; until it lands,
-// ReadTime stands in for it, using only what the stored row proves.
+// The package consumes attribution through the small Attributor interface;
+// Engine adapts the attribution engine (package attrib) to it.
 package unexplained
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
-	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
 // Actor kinds, as the attribution engine reports them.
@@ -107,63 +104,6 @@ type Attribution struct {
 // Succeeded, Subject) and copies the Result into Attribution.
 type Attributor interface {
 	Attribute(ctx context.Context, r *timeline.Row) (Attribution, error)
-}
-
-// EvidenceConsole is the actor evidence the normalizer records when a
-// CloudTrail record carries the top-level sessionCredentialFromConsole flag.
-const EvidenceConsole = "sessionCredentialFromConsole"
-
-// ReadTime is the stand-in Attributor used until the attribution engine
-// lands. It links only what the stored row itself proves (view.Resolve: an
-// IAM Identity Center session links a person at high confidence; a session
-// name is a low, self-asserted suggestion), flags ClickOps from the console
-// flag on a write, and reports managed_in_code and planned_in_code as unknown because no Terraform state
-// is read yet.
-type ReadTime struct{}
-
-// EngineReadTime is ReadTime's Engine value.
-const EngineReadTime = "read-time-stand-in"
-
-// Attribute implements Attributor.
-func (ReadTime) Attribute(_ context.Context, r *timeline.Row) (Attribution, error) {
-	res := view.Resolve(&r.Actor)
-	a := Attribution{Confidence: res.Confidence, Path: PathAPI, ManagedInCode: Unknown, PlannedInCode: Unknown,
-		Engine: EngineReadTime, Rule: "read_time." + res.Kind}
-	switch res.Kind {
-	case "person":
-		a.ActorKind, a.ActorID, a.PersonKey = ActorPerson, res.PersonKey, res.PersonKey
-		if r.Actor.AssertedIdentity != "" {
-			a.ActorID = r.Actor.AssertedIdentity
-		}
-		a.Evidence = append(a.Evidence, "IAM Identity Center vouches for the person: the record carries onBehalfOf.userId "+
-			quote(r.Actor.OnBehalfOfUserID)+" in identity store "+quote(r.Actor.IdentityStoreARN)+".")
-	case "person_suggestion":
-		a.ActorKind, a.ActorID = ActorPerson, res.Suggestion
-		a.Evidence = append(a.Evidence, "The session name "+quote(res.Suggestion)+" looks like a person, but the caller chose it: "+res.Reason+".")
-	case "aws_service":
-		// The record names the service itself, so who acted is certain (the
-		// T005 sidecars label these high); the service acted for the account.
-		a.ActorKind, a.ActorID, a.Confidence, a.Path = ActorAutomation, r.Actor.SourceIdentity, ConfidenceHigh, PathAWSService
-		a.Evidence = append(a.Evidence, "The caller is "+res.Reason+": "+quote(r.Actor.SourceIdentity)+".")
-	default:
-		a.ActorKind, a.UnattributedReason = ActorUnknown, res.Reason
-		a.Evidence = append(a.Evidence, "No person or repository could be linked: "+res.Reason+" ("+quote(r.Actor.SourceIdentity)+").")
-	}
-	if r.Actor.IssuerARN != "" {
-		a.Evidence = append(a.Evidence, "The session was issued by role "+quote(r.Actor.IssuerARN)+".")
-	}
-	if slices.Contains(r.Actor.Evidence, EvidenceConsole) {
-		a.ClickOps, a.Path = true, PathConsole
-		a.Evidence = append(a.Evidence, `The record's sessionCredentialFromConsole is "true": the change was made in the AWS console.`)
-	}
-	return a, nil
-}
-
-func quote(s string) string {
-	if s == "" {
-		return `""`
-	}
-	return fmt.Sprintf("%q", s)
 }
 
 // Reason is why a change is unexplained.

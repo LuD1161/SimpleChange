@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/server"
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/unexplained"
 )
@@ -75,6 +77,7 @@ func runServe(e *env, o any) (err error) {
 	var ob *telemetry.Onboarding
 	if opts.telemetry != "off" {
 		tel = telemetry.NewServe(server.RouteNames())
+		e.attribTel = &attrib.Telemetry{}
 		if ob, err = telemetry.OpenOnboarding(onboardingPath(opts.state)); err != nil {
 			return err
 		}
@@ -94,7 +97,19 @@ func runServe(e *env, o any) (err error) {
 	if err != nil {
 		return err
 	}
-	srv, err = server.New(server.Options{Source: src, Rules: e.rules, Auth: auth, MinConfidence: opts.minConfidence,
+	attributor := func(_ context.Context, st store.Store, org string) (unexplained.Attributor, error) {
+		eng, err := opts.engine(e, st, org)
+		if err != nil {
+			return nil, err
+		}
+		return unexplained.Engine{E: eng}, nil
+	}
+	if _, err := attributor(e.ctx, store.NewMemory(), opts.org); err != nil {
+		// A bad --owners file is a usage problem: report it at start, not
+		// on the first request.
+		return err
+	}
+	srv, err = server.New(server.Options{Source: src, Rules: e.rules, Auth: auth, MinConfidence: opts.minConfidence, AttributorFor: attributor,
 		BackfillDays: opts.backfillDays, Now: e.now, Tel: tel, Onboarding: ob, Log: e.log,
 		Command: e.command, Args: e.args, Started: e.started})
 	if err != nil {

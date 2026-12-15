@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 )
 
@@ -49,7 +50,9 @@ func Describe(c *Change, rs *rules.Set) Text {
 	for _, r := range c.Reasons {
 		t.Why = append(t.Why, whyText(r, c))
 	}
-	t.Sentence = upperFirst(t.Who) + " " + t.What + " on " + t.When + ", " + t.How + "."
+	// The sentence starts with the time so that it never has to capitalize
+	// a name or an email address.
+	t.Sentence = "On " + t.When + ", " + t.Who + " " + t.What + ", " + t.How + "."
 	return t
 }
 
@@ -58,13 +61,17 @@ func who(c *Change) string {
 	id := identityText(&c.Actor)
 	switch {
 	case a.ActorKind == ActorPerson && confidenceRank(a.Confidence) >= confidenceRank(ConfidenceMedium):
+		if a.ActorID == c.Actor.AssertedIdentity && c.Actor.IssuerARN != "" {
+			// The session is named after the person: say the role once.
+			id = "role " + roleName(c.Actor.IssuerARN)
+		}
 		s := a.ActorID + " (" + a.Confidence + " confidence, acting as " + id
 		if len(a.Via) > 0 {
 			s += " through " + strings.Join(a.Via, ", then ")
 		}
 		return s + ")"
 	case a.ActorKind == ActorPerson && a.ActorID == c.Actor.AssertedIdentity:
-		return "a session of role " + shortName(c.Actor.IssuerARN) + " that the caller named " + a.ActorID + " (" + a.Confidence + " confidence it was them)"
+		return "a session of role " + roleName(c.Actor.IssuerARN) + " that the caller named " + a.ActorID + " (" + a.Confidence + " confidence it was them)"
 	case a.ActorKind == ActorPerson:
 		return id + " (possibly " + a.ActorID + ", " + a.Confidence + " confidence)"
 	case a.ActorKind == ActorRepo:
@@ -90,7 +97,7 @@ func identityText(a *Actor) string {
 	case "IAMUser":
 		return "IAM user " + name
 	case "AssumedRole":
-		s := "a session of role " + shortName(a.IssuerARN)
+		s := "a session of role " + roleName(a.IssuerARN)
 		if a.AssertedIdentity != "" {
 			s += " named " + a.AssertedIdentity
 		}
@@ -126,8 +133,11 @@ func whyText(r Reason, c *Change) string {
 		return s + "."
 	case ReasonUnattributed:
 		s := "Nobody could be linked to it: the record does not prove which person or repository acted"
-		if c.Attribution.UnattributedReason != "" {
-			s += " (" + c.Attribution.UnattributedReason + ")"
+		if r := c.Attribution.UnattributedReason; r != "" {
+			if w, ok := unattributedWords[r]; ok {
+				r = w
+			}
+			s += ": " + r
 		}
 		return s + "."
 	case ReasonLowConfidence:
@@ -176,11 +186,25 @@ func accountOf(arn string) string {
 	return parts[4]
 }
 
-func upperFirst(s string) string {
-	if s == "" {
-		return s
+// roleName is a role's name without its path: "deploy" from
+// arn:aws:iam::111111111111:role/some/path/deploy.
+func roleName(arn string) string {
+	n := shortName(arn)
+	if i := strings.LastIndex(n, "/"); i >= 0 {
+		return n[i+1:]
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	return n
+}
+
+// unattributedWords says the engine's unattributed reasons in words.
+var unattributedWords = map[string]string{
+	attrib.ReasonSelfAssertedSession: "the only name on the session is one the caller chose",
+	attrib.ReasonIAMUserNoOwner:      "it is an IAM user with no owner tag naming a person",
+	attrib.ReasonCrossAccount:        "the caller is in another AWS account, whose records are not read here",
+	attrib.ReasonChainUnattributed:   "the chain of role sessions leads back to a caller nobody is linked to",
+	attrib.ReasonChainTooDeep:        "the chain of role sessions is longer than attribution follows",
+	attrib.ReasonNoIdentity:          "the record carries no usable identity",
+	attrib.ReasonNoRule:              "no attribution rule covers this kind of identity",
 }
 
 // Ago is a short relative time for the page ("3 hours ago").

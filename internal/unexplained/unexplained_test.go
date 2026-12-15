@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -35,7 +36,7 @@ var (
 		Type: "AssumedRole", AssertedIdentity: "bo@example.com", IssuerARN: "arn:aws:iam::111111111111:role/ops"}
 	iamUser = timeline.Actor{SourceIdentity: "arn:aws:iam::111111111111:user/deploy", Type: "IAMUser"}
 	console = timeline.Actor{SourceIdentity: sso.SourceIdentity, Type: "AssumedRole", AssertedIdentity: sso.AssertedIdentity,
-		IssuerARN: sso.IssuerARN, OnBehalfOfUserID: sso.OnBehalfOfUserID, IdentityStoreARN: sso.IdentityStoreARN, Evidence: []string{EvidenceConsole}}
+		IssuerARN: sso.IssuerARN, OnBehalfOfUserID: sso.OnBehalfOfUserID, IdentityStoreARN: sso.IdentityStoreARN, ConsoleSignal: timeline.ConsoleSessionCredential}
 	service = timeline.Actor{SourceIdentity: "autoscaling.amazonaws.com", Type: "AWSService"}
 	root    = timeline.Actor{SourceIdentity: "arn:aws:iam::111111111111:root", Type: "Root"}
 )
@@ -60,8 +61,12 @@ func storeWith(t testing.TB, rows ...timeline.Row) *store.Memory {
 	return st
 }
 
-func TestReadTimeAttribution(t *testing.T) {
+func TestEngineAdapter(t *testing.T) {
 	ctx := context.Background()
+	eng := Engine{E: attrib.New(attrib.Options{})}
+	if eng.Name() != EngineAttrib {
+		t.Fatal("name")
+	}
 	cases := []struct {
 		name     string
 		actor    timeline.Actor
@@ -72,29 +77,32 @@ func TestReadTimeAttribution(t *testing.T) {
 		reasons  []Reason
 	}{
 		{"identity center", sso, ActorPerson, ConfidenceHigh, false, PathAPI, nil},
-		{"self-asserted", selfAsserted, ActorPerson, ConfidenceLow, false, PathAPI, []Reason{ReasonLowConfidence}},
+		{"self-asserted", selfAsserted, ActorUnknown, ConfidenceNone, false, PathAPI, []Reason{ReasonUnattributed}},
 		{"iam user", iamUser, ActorUnknown, ConfidenceNone, false, PathAPI, []Reason{ReasonUnattributed}},
 		{"console", console, ActorPerson, ConfidenceHigh, true, PathConsole, []Reason{ReasonClickOps}},
 		{"aws service", service, ActorAutomation, ConfidenceHigh, false, PathAWSService, nil},
-		{"root", root, ActorUnknown, ConfidenceNone, false, PathAPI, []Reason{ReasonUnattributed}},
+		{"root", root, ActorRoot, ConfidenceHigh, false, PathAPI, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := row("e1", "arn:aws:s3:::example-bucket", "s3_bucket", t0, c.actor)
-			a, err := ReadTime{}.Attribute(ctx, &r)
+			a, err := eng.Attribute(ctx, &r)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if a.ActorKind != c.kind || a.Confidence != c.conf || a.ClickOps != c.clickops || a.Path != c.path {
 				t.Errorf("got %+v", a)
 			}
-			if a.ManagedInCode != Unknown || a.PlannedInCode != Unknown || a.Engine != EngineReadTime || len(a.Evidence) == 0 {
-				t.Errorf("stand-in fields: %+v", a)
+			if a.ManagedInCode != Unknown || a.Engine != EngineAttrib || a.Rule == "" || a.Evidence == nil {
+				t.Errorf("engine fields: %+v", a)
 			}
 			if got := ReasonsOf(&a, ConfidenceMedium); !slices.Equal(got, c.reasons) {
 				t.Errorf("reasons %v, want %v", got, c.reasons)
 			}
 		})
+	}
+	if a := FromResult(&attrib.Result{ActorKind: attrib.KindUnknown}); a.Evidence == nil {
+		t.Error("nil evidence must become empty")
 	}
 }
 
@@ -254,7 +262,11 @@ func TestPerGroupTruncates(t *testing.T) {
 	for i := range 5 {
 		rows = append(rows, row("e"+string(rune('a'+i)), "arn:aws:s3:::alpha", "s3_bucket", t0.Add(time.Duration(i)*time.Minute), iamUser))
 	}
-	ix, err := Build(context.Background(), storeWith(t, rows...), mustRules(t), "org-a", ReadTime{}, ConfidenceMedium)
+	unattr := fake{}
+	for _, r := range rows {
+		unattr[r.SourceEventID] = Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone}
+	}
+	ix, err := Build(context.Background(), storeWith(t, rows...), mustRules(t), "org-a", unattr, ConfidenceMedium)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,14 +278,14 @@ func TestPerGroupTruncates(t *testing.T) {
 }
 
 func TestBuildErrors(t *testing.T) {
-	if _, err := Build(context.Background(), store.NewMemory(), nil, "o", ReadTime{}, ConfidenceNone); err == nil {
+	if _, err := Build(context.Background(), store.NewMemory(), nil, "o", fake{}, ConfidenceNone); err == nil {
 		t.Error("min confidence none must be refused")
 	}
 	st := storeWith(t, row("e1", "arn:aws:s3:::alpha", "s3_bucket", t0, sso))
 	if _, err := Build(context.Background(), st, nil, "org-a", fake{}, ConfidenceMedium); err == nil {
 		t.Error("an attributor error must surface")
 	}
-	ix, err := Build(context.Background(), store.NewMemory(), nil, "org-a", ReadTime{}, ConfidenceLow)
+	ix, err := Build(context.Background(), store.NewMemory(), nil, "org-a", fake{}, ConfidenceLow)
 	if err != nil || ix.Counts().UnexplainedShare != nil {
 		t.Errorf("empty index: %v %+v", err, ix.Counts())
 	}
@@ -292,22 +304,24 @@ func TestDescribe(t *testing.T) {
 		want  []string
 	}{
 		{Attribution{ActorKind: ActorPerson, ActorID: "ana@example.com", Confidence: ConfidenceHigh, Via: []string{"role/hop"}}, sso,
-			[]string{"Ana@example.com (high confidence, acting as a session of role AWSReservedSSO_Admin_0a1b named ana@example.com through role/hop) created SSM Parameter Store parameter app/url (bucketPolicy) with the PutBucketPolicy call on 2026-10-30 12:00:00 UTC, through the AWS API"}},
+			[]string{"On 2026-10-30 12:00:00 UTC, ana@example.com (high confidence, acting as role AWSReservedSSO_Admin_0a1b through role/hop) created SSM Parameter Store parameter app/url (bucketPolicy) with the PutBucketPolicy call, through the AWS API (a CLI, SDK or script)."}},
 		{Attribution{ActorKind: ActorPerson, ActorID: "bo@example.com", Confidence: ConfidenceLow}, selfAsserted,
-			[]string{"A session of role ops that the caller named bo@example.com (low confidence it was them)", "The link to a person is weak"}},
+			[]string{"a session of role ops that the caller named bo@example.com (low confidence it was them)", "The link to a person is weak"}},
 		{Attribution{ActorKind: ActorPerson, ActorID: "cy@example.com", Confidence: ConfidenceLow}, iamUser,
 			[]string{"IAM user deploy (possibly cy@example.com, low confidence)"}},
 		{Attribution{ActorKind: ActorRepo, ActorID: "example-org/infra", Ref: "main", Confidence: ConfidenceHigh, Path: PathCI}, selfAsserted,
-			[]string{"The repository example-org/infra@main", "from a CI pipeline"}},
+			[]string{"the repository example-org/infra@main (high confidence, acting as a session of role ops named bo@example.com)", "from a CI pipeline"}},
 		{Attribution{ActorKind: ActorAutomation, ActorID: "autoscaling.amazonaws.com", Confidence: ConfidenceHigh}, service,
-			[]string{"The AWS service autoscaling.amazonaws.com", "by an AWS service acting for the account"}},
-		{Attribution{ActorKind: ActorRoot, Confidence: ConfidenceNone}, root, []string{"The root user of account 111111111111 (shared"}},
-		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, UnattributedReason: "no owner tag"}, root,
-			[]string{"The root user of account 111111111111 (not linked to any person or repository)", "(no owner tag)."}},
+			[]string{"the AWS service autoscaling.amazonaws.com", "by an AWS service acting for the account"}},
+		{Attribution{ActorKind: ActorRoot, Confidence: ConfidenceNone}, root, []string{"the root user of account 111111111111 (shared"}},
+		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, UnattributedReason: "a reason the page has no words for"}, root,
+			[]string{"the root user of account 111111111111 (not linked to any person or repository)", "acted: a reason the page has no words for."}},
+		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, UnattributedReason: attrib.ReasonIAMUserNoOwner}, iamUser,
+			[]string{"IAM user deploy (not linked", "acted: it is an IAM user with no owner tag naming a person."}},
 		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, ClickOps: true}, timeline.Actor{SourceIdentity: "AIDAEXAMPLE"},
-			[]string{"Identity AIDAEXAMPLE", "by hand in the AWS console", "Made by hand in the AWS console, not through code."}},
-		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{Type: "AWSService"}, []string{"An AWS service (not linked"}},
-		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{}, []string{"An unnamed identity"}},
+			[]string{"identity AIDAEXAMPLE", "by hand in the AWS console", "Made by hand in the AWS console, not through code."}},
+		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{Type: "AWSService"}, []string{"an AWS service (not linked"}},
+		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{}, []string{"an unnamed identity"}},
 	}
 	for i, c := range cases {
 		ch := mk(c.a, c.actor)
@@ -326,7 +340,7 @@ func TestDescribe(t *testing.T) {
 			t.Errorf("shortName(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	if accountOf("x") != "" || resourceName("unknown_type", "x", rs) != "unknown_type x" || upperFirst("") != "" {
+	if accountOf("x") != "" || resourceName("unknown_type", "x", rs) != "unknown_type x" || roleName("arn:aws:iam::1:role/a/b/c") != "c" {
 		t.Error("helpers")
 	}
 	if whyText("other", &Change{}) != "other" || pathText("") != pathText(PathAPI) {

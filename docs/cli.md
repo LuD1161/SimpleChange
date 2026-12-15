@@ -174,6 +174,10 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
     	lowest attribution confidence that counts as explained: low, medium or high (default "medium")
   -org string
     	org id the rows belong to (default "local")
+  -owners string
+    	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
+  -platform-role value
+    	name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several
   -reload duration
     	how often to check the state file for new rows (default 2s)
   -state string
