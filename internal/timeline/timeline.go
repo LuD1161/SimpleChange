@@ -117,8 +117,11 @@ type Actor struct {
 	IdentityProvider string `json:"identity_provider,omitempty"`
 	// ConsoleSignal says how the record shows a console session:
 	// ConsoleSessionCredential (the top-level sessionCredentialFromConsole,
-	// eventVersion 1.08 and later) or ConsoleUserAgent (a console or
-	// sign-in user agent on an older record). Empty when neither.
+	// eventVersion 1.08 and later), ConsoleReferrer (an S3 record whose
+	// additionalEventData.referrer is the console, since S3 records carry no
+	// sessionCredentialFromConsole) or ConsoleUserAgent (a console or
+	// sign-in user agent on an older record, or a bracketed browser agent on
+	// an S3 record). Empty when none.
 	ConsoleSignal string `json:"console_signal,omitempty"`
 }
 
@@ -126,6 +129,7 @@ type Actor struct {
 const (
 	ConsoleSessionCredential = "sessionCredentialFromConsole"
 	ConsoleUserAgent         = "userAgent"
+	ConsoleReferrer          = "console_referrer"
 )
 
 // Session kinds: the STS call that issued a set of temporary credentials.

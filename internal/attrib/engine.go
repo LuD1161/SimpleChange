@@ -138,8 +138,10 @@ func (e *Engine) flags(r *Result, in *Input) {
 	switch in.Actor.ConsoleSignal {
 	case timeline.ConsoleSessionCredential:
 		r.Evidence = append(r.Evidence, "the record says the credentials came from a console session (sessionCredentialFromConsole)")
+	case timeline.ConsoleReferrer:
+		r.Evidence = append(r.Evidence, "an S3 call whose additionalEventData.referrer is the AWS console (S3 records carry no sessionCredentialFromConsole)")
 	case timeline.ConsoleUserAgent:
-		r.Evidence = append(r.Evidence, "console user agent on a record older than eventVersion 1.08, which has no sessionCredentialFromConsole field")
+		r.Evidence = append(r.Evidence, "console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)")
 	}
 	r.ClickOps = in.Write && in.Actor.ConsoleSignal != ""
 	r.ManagedInCode = No

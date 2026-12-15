@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 8. Rows carry `normalizer_version` = `aws.cloudtrail/v8+3ae79527de2e`.
+Source `aws.cloudtrail`, version 9. Rows carry `normalizer_version` = `aws.cloudtrail/v9+d72b32fc287d`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -144,6 +144,8 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `s3.amazonaws.com` | `PutBucketTagging` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `Tagging` (set, `requestParameters.Tagging`) |  |
 | `s3.amazonaws.com` | `PutBucketVersioning` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `VersioningConfiguration` (set, `requestParameters.VersioningConfiguration`) |  |
 | `s3.amazonaws.com` | `PutBucketWebsite` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` | `WebsiteConfiguration` (set, `requestParameters.WebsiteConfiguration`) | Website hosting serves the bucket's objects over HTTP. |
+| `s3.amazonaws.com` | `TagResource` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` (or the ARN in `requestParameters.resource`) only when `requestParameters.bucketName` is present | `Tagging` (add, `requestParameters.TagResourceRequest.Tags`) | The S3 console adds bucket tags with the S3 Control TagResource call, which adds or overwrites only the listed keys. Rows only for buckets: other S3 Control resources have no bucketName. |
+| `s3.amazonaws.com` | `UntagResource` | yes | update | s3_bucket `arn:{partition}:s3:::{requestParameters.bucketName}` (or the ARN in `requestParameters.resource`) only when `requestParameters.bucketName` is present | `Tagging` (remove, not in the log) | S3 Control UntagResource removes the listed tag keys from a bucket. Its request shape has not been captured from a real record yet, so the removed keys are not read. |
 | `signin.amazonaws.com` | `ConsoleLogin` | no | | | | A sign-in, not a change to any resource. |
 | `ssm.amazonaws.com` | `DeleteParameter` | yes | delete | ssm_parameter `arn:{partition}:ssm:{awsRegion}:{recipientAccountId}:parameter/{requestParameters.name\|trimslash}` |  |  |
 | `ssm.amazonaws.com` | `PutParameter` | yes | update | ssm_parameter `arn:{partition}:ssm:{awsRegion}:{recipientAccountId}:parameter/{requestParameters.name\|trimslash}` | `value` (set, not in the log) | CloudTrail never logs the parameter value, so the new value is unknown. |

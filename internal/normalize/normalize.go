@@ -192,17 +192,37 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 
 // ConsoleSignal says how a record shows that the call came from a console
 // session. The top-level sessionCredentialFromConsole decides from
-// eventVersion 1.08 on, where its absence means false. Older records lack
-// the field, so a console or sign-in user agent is read instead: a secondary
-// signal, used only there.
+// eventVersion 1.08 on, where its absence means false, except on S3: real
+// S3 records from a console session never carry the field, while calls to
+// other services from the same session do. An S3 record instead names the
+// console in additionalEventData.referrer, and its user agent is the
+// browser's in brackets. Older records lack the field, so a console or
+// sign-in user agent is read instead: a secondary signal, used only there.
 func ConsoleSignal(rec *cloudtrail.Record) string {
 	switch {
 	case rec.SessionCredentialFromConsole == "true":
 		return timeline.ConsoleSessionCredential
+	case rec.EventSource == "s3.amazonaws.com" && consoleReferrer(rec.AdditionalEventData):
+		return timeline.ConsoleReferrer
+	case rec.EventSource == "s3.amazonaws.com" && strings.HasPrefix(rec.UserAgent, "[Mozilla/"):
+		return timeline.ConsoleUserAgent
 	case !hasConsoleField(rec.EventVersion) && ConsoleUserAgent(rec.UserAgent):
 		return timeline.ConsoleUserAgent
 	}
 	return ""
+}
+
+// consoleReferrer reports whether additionalEventData.referrer is an AWS
+// console origin: https://console.aws.amazon.com/ or a regional
+// https://<region>.console.aws.amazon.com/.
+func consoleReferrer(extra map[string]any) bool {
+	ref, _ := extra["referrer"].(string)
+	host, ok := strings.CutPrefix(ref, "https://")
+	if !ok {
+		return false
+	}
+	host, _, _ = strings.Cut(host, "/")
+	return host == "console.aws.amazon.com" || strings.HasSuffix(host, ".console.aws.amazon.com")
 }
 
 // hasConsoleField reports whether records of this eventVersion carry

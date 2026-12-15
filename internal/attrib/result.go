@@ -95,8 +95,9 @@ type Result struct {
 	// is unknown.
 	Unattributed string `json:"unattributed_reason,omitempty"`
 	// ClickOps: a successful change made from a console session
-	// (sessionCredentialFromConsole, or a console user agent on records
-	// older than eventVersion 1.08).
+	// (sessionCredentialFromConsole; on S3, which never sets it, a console
+	// additionalEventData.referrer or a bracketed browser user agent; or a
+	// console user agent on records older than eventVersion 1.08).
 	ClickOps bool `json:"clickops"`
 	// ManagedInCode says whether a resource the event changed is in
 	// Terraform state; unknown without a state index.

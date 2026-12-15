@@ -468,3 +468,29 @@ func TestSecretTelemetry(t *testing.T) {
 		t.Errorf("hinted %d, not in log %d, after unknown %d", tel.SecretsHinted.Load(), tel.SecretsNotInLog.Load(), tel.RowsAfterUnknown.Load())
 	}
 }
+
+// TestConsoleSignalS3 covers S3 records, which never carry
+// sessionCredentialFromConsole: the console referrer and the bracketed
+// browser user agent mark a console call; the CLI has neither.
+func TestConsoleSignalS3(t *testing.T) {
+	ref := func(r string) map[string]any { return map[string]any{"referrer": r} }
+	cases := []struct {
+		name, source, ua string
+		extra            map[string]any
+		want             string
+	}{
+		{"regional console referrer", "s3.amazonaws.com", "[Mozilla/5.0 (X11)]", ref("https://us-east-1.console.aws.amazon.com/"), timeline.ConsoleReferrer},
+		{"global console referrer", "s3.amazonaws.com", "", ref("https://console.aws.amazon.com/s3/"), timeline.ConsoleReferrer},
+		{"bracketed browser agent only", "s3.amazonaws.com", "[Mozilla/5.0 (X11)]", nil, timeline.ConsoleUserAgent},
+		{"cli", "s3.amazonaws.com", "[aws-cli/2.9.19 Python/3.11.2]", map[string]any{"AuthenticationMethod": "AuthHeader"}, ""},
+		{"look-alike referrer", "s3.amazonaws.com", "", ref("https://console.aws.amazon.com.example.com/"), ""},
+		{"http referrer", "s3.amazonaws.com", "", ref("http://console.aws.amazon.com/"), ""},
+		{"referrer outside s3", "ec2.amazonaws.com", "[Mozilla/5.0 (X11)]", ref("https://us-east-1.console.aws.amazon.com/"), ""},
+	}
+	for _, c := range cases {
+		rec := &cloudtrail.Record{EventVersion: "1.11", EventSource: c.source, UserAgent: c.ua, AdditionalEventData: c.extra}
+		if got := ConsoleSignal(rec); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

@@ -111,7 +111,7 @@ func TelemetryFields() [][2]string {
 	return [][2]string{
 		{"attribution.totals.events", "Events attributed (each event once per run)."},
 		{"attribution.totals.writes", "Of those, successful changes."},
-		{"attribution.totals.clickops", "Writes made from a console session (sessionCredentialFromConsole, or a console user agent before eventVersion 1.08)."},
+		{"attribution.totals.clickops", "Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08)."},
 		{"attribution.totals.clickops_on_code", "Of those, writes to a resource in Terraform state: the headline finding."},
 		{"attribution.totals.managed_unknown", "Writes whose resources no Terraform state index covers (all of them until the state index, board task T028, exists)."},
 		{"attribution.totals.planned_in_code", "Writes by CI to resources in Terraform state."},

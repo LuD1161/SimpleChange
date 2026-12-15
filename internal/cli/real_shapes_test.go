@@ -31,10 +31,6 @@ type realSidecar struct {
 	// Rule is the attribution rule the write must hit; empty means
 	// github_oidc, the rule the first real captures exercise.
 	Rule string `json:"rule"`
-	// KnownGap names a case SimpleChange does not handle yet. The sidecar
-	// keeps the true answer; the test logs the gap instead of failing, so
-	// the record stays in the corpus until the fix lands.
-	KnownGap string `json:"known_gap"`
 }
 
 // TestRealShapes runs ingest and attribute over records whose shape was
@@ -97,13 +93,12 @@ func TestRealShapes(t *testing.T) {
 	}
 
 	for name, s := range sidecars {
-		ev, ok := got[s.EventID]
-		if s.KnownGap != "" {
-			t.Logf("%s: known gap (attributed %v, want write %v): %s", name, ok, s.Write, s.KnownGap)
-			continue
-		}
+		// A refused call is attributed too (who tried), but it is not a
+		// write: it changed nothing.
+		ev, found := got[s.EventID]
+		ok := found && ev.Write
 		if ok != s.Write {
-			t.Errorf("%s: attributed %v, but the sidecar says write %v", name, ok, s.Write)
+			t.Errorf("%s: attributed write %v, but the sidecar says write %v", name, ok, s.Write)
 			continue
 		}
 		if !ok {

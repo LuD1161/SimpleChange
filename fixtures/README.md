@@ -84,7 +84,7 @@ These are records whose *structure* was captured from a real AWS test account in
 - IPs are in `192.0.2.0/24`;
 - event, request and token ids are invented.
 
-Field names, nesting and the access-key join between records are kept exactly. Sidecars use the fields above, with `scenario: t035_real_capture`. They may also set `rule` (default `github_oidc`) and `known_gap`, a note for a case SimpleChange does not handle yet; the test logs such a record instead of failing.
+Field names, nesting and the access-key join between records are kept exactly. Sidecars use the fields above, with `scenario: t035_real_capture`. They may also set `rule` (default `github_oidc`) and `clickops`, which the test checks on every write.
 
 | Fixture | What the record shows | Expected attribution |
 |---|---|---|
@@ -98,6 +98,6 @@ Field names, nesting and the access-key join between records are kept exactly. S
 | `sso_console_login` | `ConsoleLogin` in the member account for that console session | none |
 | `sso_console_describe_regions_denied` | A refused EC2 call from the console session; it has `sessionCredentialFromConsole` | none |
 | `sso_console_tag_resource_denied` | The S3 console's `TagResource`, refused | none |
-| `sso_console_tag_resource` | The S3 console's `TagResource`; no `sessionCredentialFromConsole` | person `t035.tester@example.com`, high, `sso_session`, ClickOps (known gap: not handled yet) |
+| `sso_console_tag_resource` | The S3 console's `TagResource`; no `sessionCredentialFromConsole` | person `t035.tester@example.com`, high, `sso_session`, ClickOps (from `additionalEventData.referrer`) |
 
 `internal/cli/real_shapes_test.go` checks them. What was verified, and the subject-parsing fix it led to, is in [docs/real-cloudtrail-shapes.md](../docs/real-cloudtrail-shapes.md).
