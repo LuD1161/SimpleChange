@@ -15,6 +15,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/server"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/tfstate"
 	"github.com/LuD1161/SimpleChange/internal/unexplained"
 )
 
@@ -81,6 +82,7 @@ func runServe(e *env, o any) (err error) {
 	if opts.telemetry != "off" {
 		tel = telemetry.NewServe(server.RouteNames())
 		e.attribTel = &attrib.Telemetry{}
+		e.tfTel = &tfstate.Telemetry{}
 		if ob, err = telemetry.OpenOnboarding(onboardingPath(opts.state)); err != nil {
 			return err
 		}
@@ -108,8 +110,9 @@ func runServe(e *env, o any) (err error) {
 		return unexplained.Engine{E: eng}, nil
 	}
 	if _, err := attributor(e.ctx, store.NewMemory(), opts.org); err != nil {
-		// A bad --owners file is a usage problem: report it at start, not
-		// on the first request.
+		// A bad --owners file, config or Terraform state is a problem to
+		// report at start, not on the first request. The state index is
+		// read here, once; it is not refreshed while serve runs.
 		return err
 	}
 	srv, err = server.New(server.Options{Source: src, Rules: e.rules, Auth: auth, MinConfidence: opts.minConfidence, AttributorFor: attributor,

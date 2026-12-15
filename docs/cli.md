@@ -65,6 +65,8 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
     	show every incarnation, not only the current one
   -at string
     	show the incarnation holding the row at this RFC 3339 time (a stable link)
+  -config string
+    	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -entity string
@@ -118,6 +120,8 @@ simple-change timeline attribute --platform-role remediation-bot --out attributi
 ```
 
 ```text
+  -config string
+    	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -org string
@@ -168,6 +172,8 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
     	address to listen on; a non-loopback address needs SIMPLE_CHANGE_API_TOKENS (default "127.0.0.1:8080")
   -backfill-days int
     	days of history the backfill reads; progress is measured against this window (default 90)
+  -config string
+    	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -min-confidence string

@@ -71,7 +71,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `attribution.totals.writes` | Of those, successful changes. |
 | `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08). |
 | `attribution.totals.clickops_on_code` | Of those, writes to a resource in Terraform state: the headline finding. |
-| `attribution.totals.managed_unknown` | Writes whose resources no Terraform state index covers (all of them until the state index, board task T028, exists). |
+| `attribution.totals.managed_unknown` | Writes whose resources no loaded Terraform state covers (all of them when no state is configured). |
 | `attribution.totals.planned_in_code` | Writes by CI to resources in Terraform state. |
 | `attribution.totals.session_joins` | Access keys joined to the STS call that issued them. |
 | `attribution.totals.session_misses` | Access keys looked up whose issuing STS call was not read (outside the window, or not yet delivered). |
@@ -79,6 +79,24 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `attribution.rule.<rule>` | Events each rule decided, unattributed included (docs/attribution.md lists the rules). |
 | `attribution.confidence.<level>` | Events per confidence: high, medium, low, none. |
 | `attribution.unattributed_reason.<reason>` | Unattributed events per reason. |
+| `terraform_state.states_read` | Terraform states read and indexed. |
+| `terraform_state.states_failed` | States that could not be fetched or parsed (the command then fails: a configured state is never silently skipped). |
+| `terraform_state.resources` | Resource blocks in the states read, data sources and other providers included. |
+| `terraform_state.instances_indexed` | Managed AWS resource instances indexed by ARN or by type and id. |
+| `terraform_state.skipped_data_sources` | Instances of data sources: read by Terraform, not managed by it, so never indexed. |
+| `terraform_state.skipped_not_aws` | Instances of managed resources of other providers. |
+| `terraform_state.no_arn_or_id` | Managed AWS instances with neither an arn nor an id usable for lookup. |
+| `terraform_state.sensitive_dropped` | arn or id values dropped because the state marks them sensitive. |
+| `terraform_state.conflicts` | Resources declared at a different address in more than one state; the first state read wins. |
+| `terraform_state.bytes_fetched` | Bytes of state read from files and S3. |
+| `terraform_state.fetch_ms` | Time spent fetching states (file open or S3 GetObject and transfer), in milliseconds. |
+| `terraform_state.parse_ms` | Time spent parsing states and building the index, in milliseconds. |
+| `terraform_state.lookups` | Resources looked up (one per changed resource per attributed event). |
+| `terraform_state.hits` | Lookups found by ARN. |
+| `terraform_state.hits_by_id` | Lookups found by Terraform type and id, for state without an arn. |
+| `terraform_state.misses` | Lookups in an account a state covers that are not in state: not managed in code. |
+| `terraform_state.unknown` | Lookups in an account no loaded state covers, or of a subject that is not an ARN: managed in code stays unknown. |
+| `terraform_states[]` | One entry per state read: source (path or s3:// URI), serial, lineage, terraform_version, instances indexed, accounts covered and whether they were derived from the state's ARNs. Never any attribute value. |
 
 ## Onboarding log
 

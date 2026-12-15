@@ -246,6 +246,11 @@ type Summary struct {
 	// Attribution holds the attribution counters of a command that
 	// attributes (documented with the attrib package's fields).
 	Attribution map[string]map[string]uint64 `json:"attribution,omitempty"`
+	// TerraformState holds the Terraform state index counters, and
+	// TerraformStates the states read (documented with the tfstate
+	// package's fields); set on commands that attribute.
+	TerraformState  map[string]uint64 `json:"terraform_state,omitempty"`
+	TerraformStates any               `json:"terraform_states,omitempty"`
 	// Serve is set on `simple-change serve` lines.
 	Serve *ServeSummary `json:"serve,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover

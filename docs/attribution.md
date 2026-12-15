@@ -1,6 +1,6 @@
 # Attribution: who made a change, through which path, and was it planned in code
 
-Status: accepted, board tasks T026, T027, T029 and T030. The rule table, generated from the code, is in [attribution-rules.md](attribution-rules.md).
+Status: accepted, board tasks T026, T027, T028, T029 and T030. The rule table, generated from the code, is in [attribution-rules.md](attribution-rules.md).
 
 ## Context
 
@@ -49,7 +49,16 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 - **Path:** `aws_service`, `console`, `ci`, or `api`. Console detection uses the top-level `sessionCredentialFromConsole` field. The user agent is used only for records older than event version 1.08, which lack that field.
 - **ClickOps:** a successful write made from the console. `ClickOpsManaged` marks the case that matters most: a console write to a resource that code manages.
-- **Managed in code / planned in code:** `yes`, `no` or `unknown`. These read a Terraform state index (T028). The index does not exist yet, and its stub answers `unknown`, so no result claims "not in code" without evidence. The harness uses a test-only index built from the generator's state files.
+- **Managed in code / planned in code:** `yes`, `no` or `unknown`. These read the Terraform state index (`internal/tfstate`, below). A CI write to a resource in state is planned in code; a console write to one is ClickOps on code, with the resource's Terraform address in `code_address` and in the evidence.
+
+## The Terraform state index
+
+The states to read are listed in the config file ([config.md](config.md)): local paths, or `s3://bucket/key` for S3 backends, read with GetObject only and the AWS SDK default credential chain ([ADR-0002](adr/0002-aws-sdk-for-terraform-state-in-s3.md)). They are read once when a command that attributes starts. A scheduled refresh, and a refresh when the state object changes, are later work. A state that cannot be read fails the command instead of being skipped.
+
+- **Only arn, id, type and address are kept.** The decoder skips every other attribute, so passwords, keys and tokens in state are never decoded into a value, kept, logged or written. The raw state is read whole and buffered while it is parsed, and memory use is about two to three times the state's size; there is no size cap yet. An `arn` or `id` the state marks sensitive is dropped as well. Each state's serial and lineage are recorded, and reported in telemetry.
+- **Lookup is by ARN,** normalised the same way timeline subjects are. An IAM role's path in state does not stop a match with the name-only ARN CloudTrail rows carry. When the state has no `arn` for a resource, a fixed table of types (security groups, instances, buckets, IAM roles and others; see [config.md](config.md)) is matched by Terraform type and id.
+- **Unknown stays unknown.** Each state covers a set of accounts: the config's `accounts`, or, when that is omitted, the accounts in the ARNs of its resources. A resource is judged by its ARN's account, or by the account the change was made in when the ARN has none (S3 buckets). A miss in a covered account is `no`, "not in code". A resource in an account no state covers stays `unknown`, so the Unexplained changes page's "not managed in code" filter only lists changes there is evidence for. With no config, every answer is `unknown`, as before.
+- **Data sources are not managed.** A resource that Terraform only reads (`mode: data`) is not indexed.
 
 ## Measurement
 
@@ -60,4 +69,6 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 - ClickOps and planned-in-code precision and recall;
 - the same actors scored with M1 identity resolution, as the "before" baseline.
 
-Per-rule counters, session joins and misses, and chain hops go to the run's telemetry summary under `attribution` (see [telemetry.md](telemetry.md)). `make bench` compares the engine with telemetry on and off.
+Per-rule counters, session joins and misses, and chain hops go to the run's telemetry summary under `attribution`. The state index's counters (states read, instances indexed, lookups, hits, misses and unknowns, fetch and parse time) go under `terraform_state`, and each state's source, serial and lineage under `terraform_states` (see [telemetry.md](telemetry.md)). `make bench` compares the engine, and state lookups, with telemetry on and off.
+
+The harness builds its index from the generator's state files with the same `internal/tfstate` code the CLI uses.

@@ -44,9 +44,12 @@ type Managed struct {
 }
 
 // ManagedIndex answers whether a resource is managed in code. The Terraform
-// state index (board task T028) implements it; until then NoState stands in.
+// state index (internal/tfstate) implements it; NoState stands in when no
+// state is configured. account is the account the change was made in (the
+// row's source tenant): an ARN without an account, such as an S3 bucket's,
+// is judged against it.
 type ManagedIndex interface {
-	Lookup(arn string) Managed
+	Lookup(account, arn string) Managed
 }
 
 // NoState is the index used when no Terraform state was read: every answer
@@ -54,7 +57,7 @@ type ManagedIndex interface {
 type NoState struct{}
 
 // Lookup implements ManagedIndex.
-func (NoState) Lookup(string) Managed { return Managed{} }
+func (NoState) Lookup(string, string) Managed { return Managed{} }
 
 // Owners maps IAM users to the person their tags name.
 type Owners interface {
@@ -149,7 +152,7 @@ func (e *Engine) flags(r *Result, in *Input) {
 		r.ManagedInCode = Unknown
 	}
 	for _, s := range in.Subjects {
-		m := e.managed.Lookup(s)
+		m := e.managed.Lookup(in.Tenant, s)
 		switch {
 		case m.Known && m.InCode:
 			r.ManagedInCode, r.CodeAddress = Yes, m.Address

@@ -43,7 +43,8 @@ harness-attribution:
 harness-all:
 	bash scripts/harness-all.sh
 
-# Ingest and attribution throughput with telemetry on and off (AGENTS.md: prove the overhead).
+# Ingest, attribution and Terraform state lookup throughput with telemetry on and off (AGENTS.md: prove the overhead).
 bench:
 	go test -run '^$$' -bench BenchmarkIngest -benchtime 3s -count 6 ./internal/ingest
 	go test -run '^$$' -bench BenchmarkAttribute -benchtime 3s -count 6 ./internal/attrib
+	go test -run '^$$' -bench BenchmarkLookup -benchtime 1s -count 6 ./internal/tfstate

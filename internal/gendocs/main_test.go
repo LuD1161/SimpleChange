@@ -14,7 +14,7 @@ func TestDocsUpToDate(t *testing.T) {
 	if err := run(dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"cli.md", "aws-cloudtrail-rules.md", "telemetry.md", "attribution-rules.md"} {
+	for _, name := range []string{"cli.md", "aws-cloudtrail-rules.md", "telemetry.md", "attribution-rules.md", "config.md"} {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

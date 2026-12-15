@@ -110,7 +110,7 @@ func inputOf(t *testing.T, rs *rules.Set, rec *cloudtrail.Record) Input {
 
 type setIndex map[string]string
 
-func (s setIndex) Lookup(arn string) Managed {
+func (s setIndex) Lookup(_, arn string) Managed {
 	addr, ok := s[arn]
 	return Managed{Known: true, InCode: ok, Address: addr}
 }

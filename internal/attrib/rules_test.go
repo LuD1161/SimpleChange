@@ -217,7 +217,7 @@ func TestInputOf(t *testing.T) {
 	if in := InputOf(rows); !in.Write || len(in.Subjects) != 2 || in.Tenant != "1" {
 		t.Errorf("%+v", in)
 	}
-	if NoState.Lookup(NoState{}, "x").Known {
+	if NoState.Lookup(NoState{}, "1", "x").Known {
 		t.Error("NoState knows")
 	}
 	if roleName("noslash") != "" || accountOf("x") != "x" || providerHost("p") != "p" {

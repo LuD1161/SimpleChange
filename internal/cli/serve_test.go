@@ -191,3 +191,63 @@ func TestIngestOnboardingWarns(t *testing.T) {
 		t.Errorf("ingest: %d %q", r.code, r.stderr)
 	}
 }
+
+// The Unexplained changes API's "not in code" view with a real Terraform
+// state: without a config every resource is unknown, so the view is empty;
+// with one, changes in covered accounts are split into in code and not.
+func TestServeNotInCode(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "timeline.jsonl")
+	args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", "off", "--org", "org-a"}, fixtureInputs(t)...)
+	args = append(args, "--in", "testdata/console_managed_bucket.json")
+	if r := sc(t, args...); r.code != 0 {
+		t.Fatalf("ingest: %d %s", r.code, r.stderr)
+	}
+	matched := func(extra ...string) map[string]int {
+		ready := make(chan string, 1)
+		serveReady = func(addr string) { ready <- addr }
+		defer func() { serveReady = func(string) {} }()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stderr := newSyncBuffer()
+		code := make(chan int, 1)
+		go func() {
+			code <- run(ctx, append([]string{"serve", "--addr", "127.0.0.1:0", "--state", state, "--telemetry", "off", "--org", "org-a"}, extra...),
+				io.Discard, stderr, fixedNow)
+		}()
+		var addr string
+		select {
+		case addr = <-ready:
+		case c := <-code:
+			t.Fatalf("serve exited %d: %s", c, stderr.String())
+		case <-time.After(10 * time.Second):
+			t.Fatal("serve did not start")
+		}
+		out := map[string]int{}
+		for _, v := range []string{"", "yes", "no", "unknown"} {
+			resp, err := http.Get("http://" + addr + "/sec/change/unexplained?managed_in_code=" + v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var page server.UnexplainedResponse
+			err = json.NewDecoder(resp.Body).Decode(&page)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s: %d %v", v, resp.StatusCode, err)
+			}
+			out[v] = page.Matched
+		}
+		cancel()
+		<-code
+		return out
+	}
+	without := matched()
+	with := matched("--config", writeConfig(t, dir, seState))
+	t.Logf("without config %v, with config %v", without, with)
+	if without["no"] != 0 || without["yes"] != 0 || without[""] == 0 || without["unknown"] != without[""] {
+		t.Errorf("without config: %v", without)
+	}
+	if with["no"] == 0 || with["yes"] == 0 || with[""] != without[""] || with["yes"]+with["no"]+with["unknown"] != with[""] {
+		t.Errorf("with config: %v", with)
+	}
+}

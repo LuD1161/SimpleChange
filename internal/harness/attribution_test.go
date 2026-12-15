@@ -19,6 +19,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/tfstate"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
@@ -63,16 +64,10 @@ var truthKind = map[string]attrib.ActorKind{
 	"platform": attrib.KindAutomation, "root": attrib.KindRoot, "none": attrib.KindUnknown,
 }
 
-// tfIndex is a harness-only stand-in for the Terraform state index (board
-// task T028): the ARNs listed in the generator's state files.
-type tfIndex map[string]string
-
-func (x tfIndex) Lookup(arn string) attrib.Managed {
-	addr, ok := x[arn]
-	return attrib.Managed{Known: true, InCode: ok, Address: addr}
-}
-
-func loadWorld(t *testing.T, dir string) (tfIndex, attrib.OwnerMap, string) {
+// loadWorld reads the generator's world: IAM user owner tags, the platform
+// role, and its Terraform states through the same index the CLI uses
+// (accounts derived from the ARNs in each state).
+func loadWorld(t *testing.T, dir string, tel *tfstate.Telemetry) (*tfstate.Index, attrib.OwnerMap, string) {
 	t.Helper()
 	var w struct {
 		RemediationRole string `json:"remediation_role"`
@@ -97,31 +92,14 @@ func loadWorld(t *testing.T, dir string) (tfIndex, attrib.OwnerMap, string) {
 			}
 		}
 	}
-	idx := tfIndex{}
-	states, _ := filepath.Glob(filepath.Join(dir, "terraform", "*.tfstate"))
-	for _, p := range states {
-		var st struct {
-			Resources []struct {
-				Type, Name string
-				Instances  []struct {
-					Attributes map[string]any `json:"attributes"`
-				} `json:"instances"`
-			} `json:"resources"`
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(b, &st); err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range st.Resources {
-			for _, in := range r.Instances {
-				if arn, ok := in.Attributes["arn"].(string); ok {
-					idx[arn] = r.Type + "." + r.Name
-				}
-			}
-		}
+	paths, _ := filepath.Glob(filepath.Join(dir, "terraform", "*.tfstate"))
+	var sources []tfstate.Source
+	for _, p := range paths {
+		sources = append(sources, tfstate.Source{Source: p})
+	}
+	idx, err := tfstate.Load(context.Background(), sources, tfstate.Options{Tel: tel})
+	if err != nil {
+		t.Fatal(err)
 	}
 	return idx, owners, w.RemediationRole
 }
@@ -198,7 +176,8 @@ func TestAttributionTruth(t *testing.T) {
 	if out, err := exec.Command(bin, "world", "-o", world).CombinedOutput(); err != nil {
 		t.Fatalf("world: %v\n%s", err, out)
 	}
-	idx, owners, platformRole := loadWorld(t, world)
+	tfTel := &tfstate.Telemetry{}
+	idx, owners, platformRole := loadWorld(t, world, tfTel)
 
 	actors := map[string]timeline.Actor{}
 	attribute := func(in, state string) ([]attrib.Event, map[string]map[string]uint64) {
@@ -366,6 +345,7 @@ func TestAttributionTruth(t *testing.T) {
 		ClickOps: clickops.metrics(), PlannedInCode: planned.metrics(), Wrong: examples,
 		OrderAgnostic: orderAgnostic, Telemetry: tel,
 	}
+	line.Telemetry["terraform_state"] = tfTel.Snapshot()
 	for rule, c := range perRule {
 		line.PerRule[rule] = map[string]any{"predicted": c.N, "correct": c.Correct, "precision": c.rate()}
 	}

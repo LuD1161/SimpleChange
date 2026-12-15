@@ -16,9 +16,11 @@ import (
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/attrib"
+	"github.com/LuD1161/SimpleChange/internal/config"
 	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/export"
 	"github.com/LuD1161/SimpleChange/internal/ids"
@@ -29,6 +31,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/server"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/tfstate"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
@@ -99,11 +102,42 @@ type exportOpts struct {
 type attribFlags struct {
 	platformRoles multi
 	owners        string
+	config        string
+
+	// The Terraform state index is read once per run, on first use.
+	indexOnce sync.Once
+	index     attrib.ManagedIndex
+	indexErr  error
 }
 
 func (a *attribFlags) registerAttrib(fs *flag.FlagSet) {
 	fs.Var(&a.platformRoles, "platform-role", "name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several")
 	fs.StringVar(&a.owners, "owners", "", "JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it")
+	fs.StringVar(&a.config, "config", config.Default, "config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config")
+}
+
+// managed returns the Terraform state index of the config's states, read
+// once per run; NoState when none are configured.
+func (a *attribFlags) managed(e *env) (attrib.ManagedIndex, error) {
+	a.indexOnce.Do(func() {
+		cfg, err := config.Load(a.config, a.config != config.Default)
+		if err != nil {
+			a.indexErr = err
+			return
+		}
+		if len(cfg.Terraform.States) == 0 {
+			a.index = attrib.NoState{}
+			return
+		}
+		x, err := tfstate.Load(e.ctx, cfg.Terraform.States, tfstate.Options{Tel: e.tfTel})
+		if err != nil {
+			a.indexErr = err
+			return
+		}
+		e.tfStates = x.States()
+		a.index = x
+	})
+	return a.index, a.indexErr
 }
 
 // engine builds the attribution engine over a store.
@@ -114,7 +148,11 @@ func (a *attribFlags) engine(e *env, st store.Store, org string) (*attrib.Engine
 			return nil, err
 		}
 	}
-	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Owners: owners, PlatformRoles: a.platformRoles, Tel: e.attribTel})
+	managed, err := a.managed(e)
+	if err != nil {
+		return nil, err
+	}
+	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Managed: managed, Owners: owners, PlatformRoles: a.platformRoles, Tel: e.attribTel})
 }
 
 type attributeOpts struct {
@@ -257,6 +295,10 @@ type env struct {
 	// attribTel holds the attribution counters of a command that
 	// attributes; nil otherwise.
 	attribTel *attrib.Telemetry
+	// tfTel holds the Terraform state index counters of a command that
+	// attributes, and tfStates the states it read.
+	tfTel    *tfstate.Telemetry
+	tfStates []tfstate.State
 	// serve is the serve command's counters, added to its summary line.
 	serve *telemetry.ServeSummary
 }
@@ -450,6 +492,10 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	run := telemetry.NewRun(ids.New(), e.command, e.args, e.started)
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
 	s.Attribution = e.attribTel.Snapshot()
+	s.TerraformState = e.tfTel.Snapshot()
+	if len(e.tfStates) > 0 {
+		s.TerraformStates = e.tfStates
+	}
 	s.Serve = e.serve
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
@@ -589,6 +635,9 @@ func runShow(e *env, o any) (err error) {
 		return usageError{"--entity is required"}
 	}
 	tel := newReadTel(&opts.common)
+	if tel != nil {
+		e.tfTel = &tfstate.Telemetry{}
+	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, err := loadState(opts.state)
 	if err != nil {
@@ -686,6 +735,7 @@ func runAttribute(e *env, o any) (err error) {
 	tel := newReadTel(&opts.common)
 	if tel != nil {
 		e.attribTel = &attrib.Telemetry{}
+		e.tfTel = &tfstate.Telemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, err := loadState(opts.state)
