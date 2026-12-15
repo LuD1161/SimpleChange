@@ -1,0 +1,44 @@
+{
+  "awsRegion": "us-east-1",
+  "errorCode": "AccessDenied",
+  "errorMessage": "Not authorized to perform sts:AssumeRoleWithWebIdentity",
+  "eventCategory": "Management",
+  "eventID": "7e570000-0000-4000-8000-000000000005",
+  "eventName": "AssumeRoleWithWebIdentity",
+  "eventSource": "sts.amazonaws.com",
+  "eventTime": "2026-12-15T06:33:27Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.11",
+  "managementEvent": true,
+  "readOnly": true,
+  "recipientAccountId": "111111111111",
+  "requestID": "7e570000-0000-4000-8000-000000000004",
+  "requestParameters": null,
+  "resources": [
+    {
+      "ARN": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+      "accountId": "111111111111",
+      "type": "AWS::IAM::Role"
+    },
+    {
+      "ARN": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+      "accountId": "111111111111",
+      "type": "AWS::IAM::OIDCProvider"
+    }
+  ],
+  "responseElements": null,
+  "sourceIPAddress": "192.0.2.12",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "sts.us-east-1.amazonaws.com",
+    "keyExchange": "X25519MLKEM768",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-sdk-js/3.1174.0 ua/2.1 os/linux#7.0.0-1020-azure lang/js md/nodejs#24.22.1 api/sts#3.1174.0 exec-env/GitHubActions m/E configure-aws-credentials-for-github-actions md/action#__aws-actions_configure-aws-credentials md/run_id#1000000002 md/attempt#1",
+  "userIdentity": {
+    "identityProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+    "principalId": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com:sts.amazonaws.com:repo:example-org@10000001/oidc-probe@20000001:ref:refs/heads/main",
+    "type": "WebIdentityUser",
+    "userName": "repo:example-org@10000001/oidc-probe@20000001:ref:refs/heads/main"
+  }
+}

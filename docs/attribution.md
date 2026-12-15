@@ -39,11 +39,11 @@ A session counts as Identity Center at high confidence only in two cases:
 - its issuer role is under the reserved path `/aws-reserved/sso.amazonaws.com/` with an `AWSReservedSSO_` name. Only Identity Center can create roles there, and Identity Center sets the session name to the user name.
 - `onBehalfOf.userId` and `identityStoreArn` are present. They prove the user directly.
 
-A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing and is unattributed. This rule names the person for the reader. ADR-0002's person resolution decides something different: whether two identities may be *merged* into one person. Merging still needs `onBehalfOf`. The reserved-path assumption is checked against real tenant data in T035.
+A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing and is unattributed. This rule names the person for the reader. ADR-0002's person resolution decides something different: whether two identities may be *merged* into one person. Merging still needs `onBehalfOf`. The reserved path is confirmed against real IAM (T035, [real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)); the session-name assumption is still to be checked on a real Identity Center sign-in.
 
 ### GitHub Actions
 
-`AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>`, and the result is that repo and ref at high confidence. If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
+`AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>` (or, for repos created after 2026-07-15, the immutable `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>`; see [real-cloudtrail-shapes.md](real-cloudtrail-shapes.md) for a known gap), and the result is that repo and ref at high confidence. If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
 
 ## Path, ClickOps and planned in code
 

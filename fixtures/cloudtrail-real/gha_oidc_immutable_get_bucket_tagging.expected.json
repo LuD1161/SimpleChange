@@ -1,0 +1,15 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000007",
+  "scenario": "t035_real_capture",
+  "why": "GetBucketTagging from the same session (a read)",
+  "write": false,
+  "actor": {
+    "kind": "repo",
+    "value": "example-org/oidc-probe@refs/heads/main"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

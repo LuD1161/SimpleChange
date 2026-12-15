@@ -1,0 +1,15 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000005",
+  "scenario": "t035_real_capture",
+  "why": "The same workflow's earlier assume, refused (AccessDenied) because the role trusted the plain subject; userIdentity still names the immutable subject, responseElements is null",
+  "write": false,
+  "actor": {
+    "kind": "none",
+    "value": null
+  },
+  "confidence": "none",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}

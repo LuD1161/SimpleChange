@@ -1,0 +1,80 @@
+{
+  "additionalEventData": {
+    "AuthenticationMethod": "AuthHeader",
+    "CipherSuite": "TLS_AES_128_GCM_SHA256",
+    "SignatureVersion": "SigV4",
+    "bytesTransferredIn": 140,
+    "bytesTransferredOut": 0,
+    "endTime": 1797316519058,
+    "httpStatusCode": 204,
+    "startTime": 1797316518835,
+    "turnAroundTime": 221,
+    "x-amz-id-2": "EXAMPLEfcbf6459c8085dd379e9443e"
+  },
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "7e570000-0000-4000-8000-000000000006",
+  "eventName": "PutBucketTagging",
+  "eventSource": "s3.amazonaws.com",
+  "eventTime": "2026-12-15T06:35:19Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.11",
+  "managementEvent": true,
+  "readOnly": false,
+  "recipientAccountId": "111111111111",
+  "requestID": "EXAMPLEREQ0000000001",
+  "requestParameters": {
+    "Host": "example-t035-probe.s3.us-east-1.amazonaws.com",
+    "Tagging": {
+      "TagSet": {
+        "Tag": {
+          "Key": "t035",
+          "Value": "run-1000000002"
+        }
+      },
+      "xmlns": "http://s3.amazonaws.com/doc/2006-03-01/"
+    },
+    "bucketName": "example-t035-probe",
+    "tagging": ""
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:s3:::example-t035-probe",
+      "accountId": "111111111111",
+      "type": "AWS::S3::Bucket"
+    }
+  ],
+  "responseElements": null,
+  "sourceIPAddress": "192.0.2.11",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "example-t035-probe.s3.us-east-1.amazonaws.com",
+    "keyExchange": "X25519MLKEM768",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "[aws-cli/2.42.5 md/awscrt#0.38.1 ua/2.1 os/linux#7.0.0-1020-azure md/arch#x86_64 lang/python#3.14.10 md/pyimpl#CPython m/Z,W,g,E,b cfg/retry-mode#standard md/installer#exe sid/0123456789ab md/distrib#ubuntu.26 md/prompt#off md/command#s3api.put-bucket-tagging]",
+  "userIdentity": {
+    "accessKeyId": "ASIAEXAMPLE000000001",
+    "accountId": "111111111111",
+    "arn": "arn:aws:sts::111111111111:assumed-role/t035-gha-oidc/GitHubActions",
+    "principalId": "AROAEXAMPLE000000001:GitHubActions",
+    "sessionContext": {
+      "attributes": {
+        "creationDate": "2026-12-15T06:35:17Z",
+        "mfaAuthenticated": "false"
+      },
+      "sessionIssuer": {
+        "accountId": "111111111111",
+        "arn": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+        "principalId": "AROAEXAMPLE000000001",
+        "type": "Role",
+        "userName": "t035-gha-oidc"
+      },
+      "webIdFederationData": {
+        "attributes": {},
+        "federatedProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
+      }
+    },
+    "type": "AssumedRole"
+  }
+}

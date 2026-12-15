@@ -1,0 +1,66 @@
+{
+  "additionalEventData": {
+    "ExtendedRequestId": "EXAMPLE3467a8756233b8269de935ae",
+    "RequestDetails": {
+      "awsServingRegion": "us-east-1",
+      "endpointType": "regional"
+    },
+    "identityProviderConnectionVerificationMethod": "IAMTrustStore"
+  },
+  "awsRegion": "us-east-1",
+  "eventCategory": "Management",
+  "eventID": "7e570000-0000-4000-8000-000000000003",
+  "eventName": "AssumeRoleWithWebIdentity",
+  "eventSource": "sts.amazonaws.com",
+  "eventTime": "2026-12-15T06:35:17Z",
+  "eventType": "AwsApiCall",
+  "eventVersion": "1.11",
+  "managementEvent": true,
+  "readOnly": true,
+  "recipientAccountId": "111111111111",
+  "requestID": "7e570000-0000-4000-8000-000000000002",
+  "requestParameters": {
+    "durationSeconds": 3600,
+    "roleArn": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+    "roleSessionName": "GitHubActions",
+    "webIdentityTokenId": "7e570000-0000-4000-8000-000000000001"
+  },
+  "resources": [
+    {
+      "ARN": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+      "accountId": "111111111111",
+      "type": "AWS::IAM::Role"
+    }
+  ],
+  "responseElements": {
+    "assumedRoleUser": {
+      "arn": "arn:aws:sts::111111111111:assumed-role/t035-gha-oidc/GitHubActions",
+      "assumedRoleId": "AROAEXAMPLE000000001:GitHubActions"
+    },
+    "audience": "sts.amazonaws.com",
+    "credentials": {
+      "accessKeyId": "ASIAEXAMPLE000000001",
+      "expiration": "2026-12-15T07:35:17Z",
+      "sessionToken": "EXAMPLESESSIONTOKEN"
+    },
+    "packedPolicySize": 25,
+    "provider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+    "sessionTokenSize": 1040,
+    "sessionTokenUtilization": 25,
+    "subjectFromWebIdentityToken": "repo:example-org@10000001/oidc-probe@20000001:ref:refs/heads/main"
+  },
+  "sourceIPAddress": "192.0.2.11",
+  "tlsDetails": {
+    "cipherSuite": "TLS_AES_128_GCM_SHA256",
+    "clientProvidedHostHeader": "sts.us-east-1.amazonaws.com",
+    "keyExchange": "X25519MLKEM768",
+    "tlsVersion": "TLSv1.3"
+  },
+  "userAgent": "aws-sdk-js/3.1174.0 ua/2.1 os/linux#7.0.0-1020-azure lang/js md/nodejs#24.22.1 api/sts#3.1174.0 exec-env/GitHubActions m/E configure-aws-credentials-for-github-actions md/action#__aws-actions_configure-aws-credentials md/run_id#1000000001 md/attempt#1",
+  "userIdentity": {
+    "identityProvider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+    "principalId": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com:sts.amazonaws.com:repo:example-org@10000001/oidc-probe@20000001:ref:refs/heads/main",
+    "type": "WebIdentityUser",
+    "userName": "repo:example-org@10000001/oidc-probe@20000001:ref:refs/heads/main"
+  }
+}

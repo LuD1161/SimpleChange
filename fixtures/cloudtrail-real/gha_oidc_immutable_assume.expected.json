@@ -1,0 +1,15 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000003",
+  "scenario": "t035_real_capture",
+  "why": "AssumeRoleWithWebIdentity from a GitHub Actions run of a repo created after 2026-07-15: the token subject carries owner and repo ids (repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>)",
+  "write": false,
+  "actor": {
+    "kind": "repo",
+    "value": "example-org/oidc-probe@refs/heads/main"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "planned_in_code": null,
+  "actor_is_platform": false,
+  "detections": []
+}
