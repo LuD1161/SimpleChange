@@ -102,7 +102,8 @@ func TestSummaryAndFile(t *testing.T) {
 		t.Error("version or field docs empty")
 	}
 	var buf bytes.Buffer
-	s.Error = "stopped" // only a failed run carries it
+	s.Error = "stopped"                                                         // only a failed run carries it
+	s.Serve = NewServe([]string{"api"}).Summary(map[string]OrgSummary{"o": {}}) // only serve lines carry it
 	_ = WriteJSONL(&buf, s)
 	for _, f := range Fields() {
 		top := strings.SplitN(f[0], ".", 2)[0]

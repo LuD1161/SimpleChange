@@ -246,6 +246,8 @@ type Summary struct {
 	// Attribution holds the attribution counters of a command that
 	// attributes (documented with the attrib package's fields).
 	Attribution map[string]map[string]uint64 `json:"attribution,omitempty"`
+	// Serve is set on `simple-change serve` lines.
+	Serve *ServeSummary `json:"serve,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
 	Error string `json:"error,omitempty"`
@@ -302,6 +304,15 @@ func Fields() [][2]string {
 		{"shares.before_unknown", "(befores - before_known) / befores."},
 		{"shares.no_linkable_actor", "actor_none / (actor_high + actor_low + actor_none)."},
 		{"time_to_first_row_ms", "Milliseconds from the start of the run to the first stored row (the ingest analogue of time from connect to first timeline row)."},
+		{"serve.routes.<route>.requests", "serve: requests the route answered."},
+		{"serve.routes.<route>.status.<class>", "serve: responses by status class (2xx, 3xx, 4xx, 5xx)."},
+		{"serve.routes.<route>.latency_us_histogram.<le>", "serve: requests by handler latency, in power-of-two microsecond buckets (lt_1, lt_2, lt_4, ... ge_67108864)."},
+		{"serve.routes.<route>.latency_us_sum", "serve: total handler latency in microseconds (divide by requests for the mean)."},
+		{"serve.routes.<route>.response_bytes", "serve: response body bytes written."},
+		{"serve.orgs.<org>.changes", "serve: successful changes stored for the org at exit."},
+		{"serve.orgs.<org>.unexplained", "serve: of those, unexplained (unattributed, below the minimum confidence, or ClickOps)."},
+		{"serve.orgs.<org>.unexplained_share", "serve: unexplained / changes, the M1 \"% unexplained\" metric; null with no changes."},
+		{"serve.orgs.<org>.backfill_read_share", "serve: mean share of the backfill window read over the org's accounts and regions, from coverage."},
 		{"error", "Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success."},
 		{"not_applicable", "Counters the ADR lists that this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, T022)."},
 	}
