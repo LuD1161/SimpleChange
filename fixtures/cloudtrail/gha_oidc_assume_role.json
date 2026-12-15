@@ -1,6 +1,6 @@
 {
   "additionalEventData": {
-    "ExtendedRequestId": "BPo1Wkted8xz8wP1gNMvAWldjDHELHAjOrM5gFZRbhOekkYiyZQ=",
+    "ExtendedRequestId": "JfN4CxS22F8//V5Fk28gjHD+fdt49SYKkMT8H5qIBuHM1KMa7E4=",
     "RequestDetails": {
       "awsServingRegion": "us-east-1",
       "endpointType": "regional"
@@ -8,7 +8,7 @@
   },
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "797bef4f-0e54-4395-9f48-774a24ba2289",
+  "eventID": "2cb63bcc-64e1-4b99-81b9-6c2f1ef4df68",
   "eventName": "AssumeRoleWithWebIdentity",
   "eventSource": "sts.amazonaws.com",
   "eventTime": "2026-10-26T02:39:14Z",
@@ -17,12 +17,12 @@
   "managementEvent": true,
   "readOnly": true,
   "recipientAccountId": "111111111111",
-  "requestID": "691bee66-3337-4b65-a361-3cac30b20e29",
+  "requestID": "e9244fa3-4655-4c3d-89c5-b317da74bfef",
   "requestParameters": {
     "durationSeconds": 3600,
     "roleArn": "arn:aws:iam::111111111111:role/github-actions-terraform",
     "roleSessionName": "GitHubActions",
-    "webIdentityTokenId": "129d03b0-aba0-420a-9e1c-5c703969de98"
+    "webIdentityTokenId": "08688672-186f-471e-8ecd-f39afcf7ebc1"
   },
   "resources": [
     {
@@ -34,17 +34,17 @@
   "responseElements": {
     "assumedRoleUser": {
       "arn": "arn:aws:sts::111111111111:assumed-role/github-actions-terraform/GitHubActions",
-      "assumedRoleId": "AROAEXAMPLEWOC3JOJCPQ:GitHubActions"
+      "assumedRoleId": "AROAEXAMPLEOT6SGCJU53:GitHubActions"
     },
     "audience": "sts.amazonaws.com",
     "credentials": {
-      "accessKeyId": "ASIAEXAMPLE4W454D6KI",
+      "accessKeyId": "ASIAEXAMPLEAXZ3H5GO2",
       "expiration": "2026-10-26T03:39:14Z"
     },
     "provider": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
     "subjectFromWebIdentityToken": "repo:example-org/infra:ref:refs/heads/main"
   },
-  "sourceIPAddress": "198.51.100.224",
+  "sourceIPAddress": "198.51.100.39",
   "tlsDetails": {
     "cipherSuite": "TLS_AES_128_GCM_SHA256",
     "clientProvidedHostHeader": "sts.us-east-1.amazonaws.com",

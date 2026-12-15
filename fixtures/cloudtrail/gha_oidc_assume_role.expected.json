@@ -1,5 +1,5 @@
 {
-  "event_id": "797bef4f-0e54-4395-9f48-774a24ba2289",
+  "event_id": "2cb63bcc-64e1-4b99-81b9-6c2f1ef4df68",
   "scenario": "ci_terraform_apply",
   "why": "GitHub Actions assumes the CI role over OIDC; the subject names the repo and ref",
   "write": false,

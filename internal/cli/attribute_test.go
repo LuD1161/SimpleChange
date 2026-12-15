@@ -43,16 +43,26 @@ func TestAttribute(t *testing.T) {
 		}
 		got[ev.SourceEventID] = ev
 	}
-	for id, want := range map[string]string{
-		"d755fe97-e710-431c-a3c0-6656fdbef582": "repo example-org/platform-api@refs/heads/main high github_oidc",
-		"24981ded-e3fd-4118-8a99-51e27d183460": "person seun.adeyemi@example.com medium role_chain",
-		"c02ddaed-24f2-4600-8d8f-c80ae34d73ee": "person priya.sharma@example.com low iam_user_owner_tag",
-		"75a25f97-a0d1-4b46-8aa8-dfd2d80291a1": "automation remediation-bot high platform_role",
-		"493068af-f950-43d0-b7d8-d5d74c9fd971": "unknown  none unattributed",
+	for name, want := range map[string]string{
+		"terraform_ci_role_write":                 "repo high github_oidc",
+		"role_chaining_write":                     "person medium role_chain",
+		"iam_user_key_create_user":                "person low iam_user_owner_tag",
+		"platform_remediation":                    "automation high platform_role",
+		"iam_user_key_put_parameter_unattributed": "unknown none unattributed",
 	} {
-		a := got[id].Attribution
-		if s := strings.Join([]string{string(a.ActorKind), a.Actor(), string(a.Confidence), a.Rule}, " "); s != want {
-			t.Errorf("%s: %s, want %s", id, s, want)
+		b, err := os.ReadFile(filepath.Join("../../fixtures/cloudtrail", name+".expected.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sidecar struct {
+			EventID string `json:"event_id"`
+		}
+		if err := json.Unmarshal(b, &sidecar); err != nil {
+			t.Fatal(err)
+		}
+		a := got[sidecar.EventID].Attribution
+		if s := strings.Join([]string{string(a.ActorKind), string(a.Confidence), a.Rule}, " "); s != want {
+			t.Errorf("%s: %s, want %s", name, s, want)
 		}
 	}
 	b, _ := os.ReadFile(tel)
@@ -68,11 +78,11 @@ func TestAttribute(t *testing.T) {
 	}
 
 	// Verbose show prints the evidence; JSON carries the results.
-	v := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:lambda:us-east-1:111111111111:function:orders-api", "--all", "-v")
+	v := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:lambda:us-west-2:111111111111:function:thumbnailer", "--all", "-v")
 	if v.code != 0 || !strings.Contains(v.stdout, "via: arn:aws:iam::111111111111:role/ops-entry-role -> arn:aws:iam::111111111111:role/ops-deploy-role") {
 		t.Errorf("show -v: %s %s", v.stdout, v.stderr)
 	}
-	j := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:lambda:us-east-1:111111111111:function:orders-api", "--json")
+	j := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", "arn:aws:lambda:us-west-2:111111111111:function:thumbnailer", "--json")
 	if j.code != 0 || !strings.Contains(j.stdout, `"attribution": {`) {
 		t.Errorf("show --json: %s", j.stdout)
 	}

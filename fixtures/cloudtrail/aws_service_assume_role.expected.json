@@ -1,5 +1,5 @@
 {
-  "event_id": "56ad572b-699e-4a69-829d-8c342e38d57d",
+  "event_id": "ea1042d4-dc16-43e1-84c0-b1baa3828db8",
   "scenario": "baseline",
   "why": "An AWS service principal (Lambda or ECS tasks) assumes its workload role: type AWSService, no tlsDetails; a service, not a person",
   "write": false,

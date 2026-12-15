@@ -1,5 +1,5 @@
 {
-  "event_id": "c02ddaed-24f2-4600-8d8f-c80ae34d73ee",
+  "event_id": "e115c0e8-fb9c-48d2-8b91-cce19173dc5c",
   "scenario": "iam_privilege_escalation",
   "why": "A long-lived IAM user key creates a new IAM user",
   "write": true,

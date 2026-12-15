@@ -1,5 +1,5 @@
 {
-  "event_id": "65f55511-4623-4f8f-90ea-0b0847c59e43",
+  "event_id": "fc673296-cb09-42b7-a3cc-80672547f0d5",
   "scenario": "clickops_managed_resource",
   "why": "SSO console sign-in (tlsDetails present) that precedes the ClickOps change",
   "write": false,

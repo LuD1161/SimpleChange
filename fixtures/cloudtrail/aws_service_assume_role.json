@@ -1,6 +1,6 @@
 {
   "additionalEventData": {
-    "ExtendedRequestId": "n48fsApHm0PT4OD4J6BredaOFUxwA69haE6AOwzA6pie/GXhnCQ=",
+    "ExtendedRequestId": "EHh7Z6Hz2E3K5IoKMHbMlkMeWoUl4tTa7lQns5tGQFau4XhwO4E=",
     "RequestDetails": {
       "awsServingRegion": "us-east-1",
       "endpointType": "regional"
@@ -8,37 +8,37 @@
   },
   "awsRegion": "us-east-1",
   "eventCategory": "Management",
-  "eventID": "56ad572b-699e-4a69-829d-8c342e38d57d",
+  "eventID": "ea1042d4-dc16-43e1-84c0-b1baa3828db8",
   "eventName": "AssumeRole",
   "eventSource": "sts.amazonaws.com",
-  "eventTime": "2026-10-25T05:14:49Z",
+  "eventTime": "2026-10-25T17:53:05Z",
   "eventType": "AwsApiCall",
   "eventVersion": "1.11",
   "managementEvent": true,
   "readOnly": true,
-  "recipientAccountId": "111111111111",
-  "requestID": "a459de48-45c4-491e-8443-1c0b818c1c72",
+  "recipientAccountId": "222222222222",
+  "requestID": "1631d4fb-bfa5-4f05-99fe-e5cfa69c059c",
   "requestParameters": {
     "durationSeconds": 3600,
-    "roleArn": "arn:aws:iam::111111111111:role/data-pipeline-role",
-    "roleSessionName": "fbd0d1dba2419b3fba0c254aeb0ce318"
+    "roleArn": "arn:aws:iam::222222222222:role/data-pipeline-role",
+    "roleSessionName": "13a98b6aa7ccb5c67db8cc559d313a75"
   },
   "resources": [
     {
-      "ARN": "arn:aws:iam::111111111111:role/data-pipeline-role",
-      "accountId": "111111111111",
+      "ARN": "arn:aws:iam::222222222222:role/data-pipeline-role",
+      "accountId": "222222222222",
       "type": "AWS::IAM::Role"
     }
   ],
   "responseElements": {
     "assumedRoleUser": {
-      "arn": "arn:aws:sts::111111111111:assumed-role/data-pipeline-role/fbd0d1dba2419b3fba0c254aeb0ce318",
-      "assumedRoleId": "AROAEXAMPLEN222DCY7D5:fbd0d1dba2419b3fba0c254aeb0ce318"
+      "arn": "arn:aws:sts::222222222222:assumed-role/data-pipeline-role/13a98b6aa7ccb5c67db8cc559d313a75",
+      "assumedRoleId": "AROAEXAMPLE2J5LIFZKW3:13a98b6aa7ccb5c67db8cc559d313a75"
     },
     "credentials": {
-      "accessKeyId": "ASIAEXAMPLEFMDSILGT4",
-      "expiration": "2026-10-25T06:14:49Z",
-      "sessionToken": "EXAMPLEX5HOSBZHS5UZAKH63S5GYIOWRXF366D43XB75U42"
+      "accessKeyId": "ASIAEXAMPLEHBCOHT7NG",
+      "expiration": "2026-10-25T18:53:05Z",
+      "sessionToken": "EXAMPLEEKU2WPJQNAIN3HIADWGXZPS6Z4CBUWYCP5GN27D4"
     }
   },
   "sourceIPAddress": "ecs-tasks.amazonaws.com",

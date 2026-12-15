@@ -1,11 +1,11 @@
 {
-  "event_id": "24981ded-e3fd-4118-8a99-51e27d183460",
+  "event_id": "c7dfba8a-85f2-4dcb-9b05-1d8ca4431622",
   "scenario": "role_chaining",
   "why": "Write by the second role in a chain; sessionIssuer shows only that role, the person is found by walking the earlier AssumeRole calls",
   "write": true,
   "actor": {
     "kind": "person",
-    "value": "seun.adeyemi@example.com"
+    "value": "diego.hernandez@example.com"
   },
   "confidence": "medium",
   "clickops": false,

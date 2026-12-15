@@ -1,15 +1,15 @@
 arn:aws:s3:::example-prod-scratch  (s3_bucket, aws:arn:aws:s3:::example-prod-scratch)
-coverage from 2026-10-25T02:48:46Z
+coverage from 2026-10-25T02:36:10Z
 
-lifetime 1 of 1: existed before 2026-10-25T03:50:20Z, no earlier history
-  2026-10-25T03:50:20Z  update   PutBucketPublicAccessBlock
+lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
+  2026-10-25T06:27:20Z  update   PutBucketPublicAccessBlock
       by arn:aws:sts::111111111111:assumed-role/remediation-bot/remediation-bot  [unattributed: self_asserted_session_name]
       PublicAccessBlockConfiguration: unknown (before our first record of it) -> {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
-  2026-10-27T06:31:22Z  update   DeleteBucketPublicAccessBlock
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/wei.chen@example.com  [person wei.chen@example.com, high]
+  2026-10-25T21:22:12Z  update   DeleteBucketPublicAccessBlock
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/amara.okafor@example.com  [person amara.okafor@example.com, high]
       PublicAccessBlockConfiguration: unknown (coverage gap) -> (none)
-  2026-10-27T06:31:32Z  update   PutBucketPolicy
+  2026-10-25T21:24:04Z  update   PutBucketPolicy
       bucketPolicy: unknown (before our first record of it) -> {"Statement":[{"Action":"s3:GetObject","Effect":"Allow","Principal":"*","Resource":"arn:aws:s3:::example-prod-scratch/*"…(146 bytes)
-  2026-10-30T14:04:25Z  update   PutBucketTagging
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c/emily.carter@example.com  [person emily.carter@example.com, high]
-      Tagging: unknown (before our first record of it) -> {"TagSet":{"Tag":[{"Key":"managed-by","Value":"terraform"},{"Key":"git-commit","Value":"e707cba"}]}}
+  2026-10-27T09:16:37Z  update   PutBucketTagging
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c/fatima.alsayed@example.com  [person fatima.alsayed@example.com, high]
+      Tagging: unknown (before our first record of it) -> {"TagSet":{"Tag":[{"Key":"managed-by","Value":"terraform"},{"Key":"git-commit","Value":"7d0741d"}]}}
