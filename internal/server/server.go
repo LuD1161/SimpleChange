@@ -1,0 +1,547 @@
+// Package server serves SimpleChange's "Unexplained changes" API and page.
+//
+// The API is described in openapi.json (served at /sec/change/openapi.json
+// and copied to docs/openapi.json); a test checks every handler's responses
+// against it. The page is plain HTML from html/template with no JavaScript,
+// served by the same binary, because the separate UI app is not runnable in this
+// workspace yet (see docs/adr/0001-unexplained-page-served-by-simplechange.md).
+package server
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/ids"
+	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/unexplained"
+)
+
+//go:embed openapi.json
+var openAPI []byte
+
+// OpenAPI returns the API description.
+func OpenAPI() []byte { return openAPI }
+
+// Route names, as telemetry reports them. Their order is the index Observe
+// takes.
+var routeNames = []string{
+	"api_unexplained", "api_event", "api_progress", "api_openapi",
+	"page_root", "page_unexplained", "static", "not_found",
+}
+
+const (
+	routeAPIUnexplained = iota
+	routeAPIEvent
+	routeAPIProgress
+	routeAPIOpenAPI
+	routePageRoot
+	routePageUnexplained
+	routeStatic
+	routeNotFound
+)
+
+// RouteNames returns the route names telemetry counts.
+func RouteNames() []string { return routeNames }
+
+// APIRoutes lists the API's method and path patterns; the OpenAPI test checks
+// that the document describes exactly these.
+var APIRoutes = []string{
+	"GET /sec/change/unexplained",
+	"GET /sec/change/events/{id}",
+	"GET /sec/change/progress",
+	"GET /sec/change/openapi.json",
+}
+
+// Defaults.
+const (
+	DefaultBackfillDays  = 90
+	DefaultMinConfidence = unexplained.ConfidenceMedium
+	// RefreshSeconds is how often the page reloads itself while the backfill
+	// is still reading.
+	RefreshSeconds = 10
+)
+
+// Options configures a Server.
+type Options struct {
+	Source        Source
+	Rules         *rules.Set
+	Auth          Auth
+	Attributor    unexplained.Attributor // nil means unexplained.ReadTime
+	MinConfidence string                 // "" means DefaultMinConfidence
+	BackfillDays  int                    // 0 means DefaultBackfillDays
+	Now           func() time.Time       // nil means time.Now
+	Tel           *telemetry.Serve       // nil turns telemetry off
+	Onboarding    *telemetry.Onboarding  // nil turns the onboarding log off
+	Log           *slog.Logger           // nil discards
+	// Command and Args describe the run, for the onboarding log.
+	Command string
+	Args    []string
+	Started time.Time
+}
+
+// Server answers the API and page requests.
+type Server struct {
+	opt Options
+	mux *http.ServeMux
+
+	mu    sync.Mutex
+	cache map[string]*cached
+}
+
+type cached struct {
+	gen uint64
+	ix  *unexplained.Index
+	bf  unexplained.Backfill
+}
+
+// New returns a Server.
+func New(opt Options) (*Server, error) {
+	if opt.Source == nil || opt.Rules == nil || opt.Auth == nil {
+		return nil, errors.New("server: Source, Rules and Auth are required")
+	}
+	if opt.Attributor == nil {
+		opt.Attributor = unexplained.ReadTime{}
+	}
+	if opt.MinConfidence == "" {
+		opt.MinConfidence = DefaultMinConfidence
+	}
+	if opt.BackfillDays <= 0 {
+		opt.BackfillDays = DefaultBackfillDays
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.DiscardHandler)
+	}
+	s := &Server{opt: opt, mux: http.NewServeMux(), cache: map[string]*cached{}}
+	s.handle("GET /sec/change/unexplained", routeAPIUnexplained, s.apiUnexplained)
+	s.handle("GET /sec/change/events/{id}", routeAPIEvent, s.apiEvent)
+	s.handle("GET /sec/change/progress", routeAPIProgress, s.apiProgress)
+	s.handle("GET /sec/change/openapi.json", routeAPIOpenAPI, s.apiOpenAPI)
+	s.handle("GET /{$}", routePageRoot, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/unexplained", http.StatusFound)
+	})
+	s.handle("GET /unexplained", routePageUnexplained, s.pageUnexplained)
+	s.handle("GET /static/{file}", routeStatic, serveStatic)
+	// GET only: another method on a known path is answered 405 by the mux.
+	s.handle("GET /", routeNotFound, func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not found")
+	})
+	return s, nil
+}
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	s.mux.ServeHTTP(w, r)
+}
+
+// statusWriter records the status and size of a response for telemetry.
+type statusWriter struct {
+	http.ResponseWriter
+	status, bytes int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += n
+	return n, err
+}
+
+func (s *Server) handle(pattern string, route int, h http.HandlerFunc) {
+	if s.opt.Tel == nil {
+		s.mux.HandleFunc(pattern, h)
+		return
+	}
+	tel := s.opt.Tel
+	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w}
+		h(sw, r)
+		status := sw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		tel.Observe(route, status, time.Since(start), sw.bytes)
+	})
+}
+
+// scope returns the request's org, or writes the error response. An explicit
+// org parameter naming another org is answered 404: another org's data does
+// not exist for this caller.
+func (s *Server) scope(w http.ResponseWriter, r *http.Request) (string, bool) {
+	org, err := s.opt.Auth.Org(r)
+	if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="simple-change"`)
+		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+		return "", false
+	}
+	if q := r.URL.Query().Get("org"); q != "" && q != org {
+		writeError(w, http.StatusNotFound, "not found")
+		return "", false
+	}
+	return org, true
+}
+
+// index returns the org's index for the current store generation, building it
+// once per generation.
+func (s *Server) index(ctx context.Context, org string) (*cached, error) {
+	st, gen := s.opt.Source.Current()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.cache[org]; ok && c.gen == gen {
+		return c, nil
+	}
+	ix, err := unexplained.Build(ctx, st, s.opt.Rules, org, s.opt.Attributor, s.opt.MinConfidence)
+	if err != nil {
+		return nil, err
+	}
+	cov, err := st.Coverage(ctx, org)
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
+	end := s.opt.Now()
+	if s.opt.Onboarding != nil {
+		if t, ok := s.opt.Onboarding.ConnectedAt(org); ok {
+			// The backfill reads the window before the account was
+			// connected; what comes after is live.
+			end = t
+		}
+	}
+	c := &cached{gen: gen, ix: ix, bf: unexplained.Progress(cov, end, s.opt.BackfillDays)}
+	s.cache[org] = c
+	return c, nil
+}
+
+// Onboarding is the onboarding state the API and page show.
+type Onboarding struct {
+	ConnectedAt          *time.Time `json:"connected_at"`
+	FirstShownAt         *time.Time `json:"first_unexplained_shown_at"`
+	TimeToFirstInsightMS *int64     `json:"time_to_first_insight_ms"`
+	TargetMS             int64      `json:"target_ms"`
+}
+
+// TargetTimeToFirstInsight is the M1 objective: useful within 30 minutes.
+const TargetTimeToFirstInsight = 30 * time.Minute
+
+// Progress is the progress block of the API and page.
+type Progress struct {
+	Counts     unexplained.Counts   `json:"counts"`
+	Backfill   unexplained.Backfill `json:"backfill"`
+	Onboarding Onboarding           `json:"onboarding"`
+}
+
+func (s *Server) progress(org string, c *cached) Progress {
+	p := Progress{Counts: c.ix.Counts(), Backfill: c.bf, Onboarding: Onboarding{TargetMS: TargetTimeToFirstInsight.Milliseconds()}}
+	if o := s.opt.Onboarding; o != nil {
+		if t, ok := o.ConnectedAt(org); ok {
+			p.Onboarding.ConnectedAt = &t
+		}
+		if l := o.Shown(org); l != nil {
+			at := l.At
+			p.Onboarding.FirstShownAt = &at
+			p.Onboarding.TimeToFirstInsightMS = l.TimeToFirstInsightMS
+		}
+	}
+	return p
+}
+
+// noteShown writes the time-to-first-insight line the first time an org is
+// shown an unexplained change. It writes at most once per org per process.
+func (s *Server) noteShown(org, via string, c *cached, shown int) {
+	o := s.opt.Onboarding
+	if o == nil || shown == 0 || o.Shown(org) != nil {
+		return
+	}
+	counts := c.ix.Counts()
+	read := c.bf.ReadShare
+	run := telemetry.NewRun(ids.New(), s.opt.Command, s.opt.Args, s.opt.Started)
+	l, err := o.FirstShown(org, telemetry.OnboardingLine{At: s.opt.Now(), Run: run, Via: via,
+		Changes: counts.Changes, Unexplained: counts.Unexplained, UnexplainedShare: counts.UnexplainedShare, BackfillRead: &read})
+	if err != nil {
+		s.opt.Log.Warn("onboarding line not written", "err", err)
+		return
+	}
+	if l != nil {
+		attrs := []any{"org", org, "via", via}
+		if l.TimeToFirstInsightMS != nil {
+			attrs = append(attrs, "time_to_first_insight", time.Duration(*l.TimeToFirstInsightMS)*time.Millisecond)
+		}
+		s.opt.Log.Info("first unexplained change shown", attrs...)
+	}
+}
+
+// OrgSummaries returns the headline numbers of every org served so far, for
+// the summary line written at exit.
+func (s *Server) OrgSummaries() map[string]telemetry.OrgSummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.cache) == 0 {
+		return nil
+	}
+	out := map[string]telemetry.OrgSummary{}
+	for org, c := range s.cache {
+		n := c.ix.Counts()
+		out[org] = telemetry.OrgSummary{Changes: n.Changes, Unexplained: n.Unexplained,
+			UnexplainedShare: n.UnexplainedShare, BackfillRead: c.bf.ReadShare}
+	}
+	return out
+}
+
+// Filters is the query a list request was answered with, echoed back.
+type Filters struct {
+	From          *time.Time           `json:"from,omitempty"`
+	To            *time.Time           `json:"to,omitempty"`
+	Account       string               `json:"account,omitempty"`
+	Resource      string               `json:"resource,omitempty"`
+	Reasons       []unexplained.Reason `json:"reasons"`
+	ManagedInCode string               `json:"managed_in_code,omitempty"`
+	Limit         int                  `json:"limit"`
+	PerGroup      int                  `json:"per_group"`
+}
+
+// parseQuery reads the list filters. Times are RFC 3339, or a date
+// (YYYY-MM-DD, UTC); a date in `to` includes that whole day.
+func parseQuery(r *http.Request) (unexplained.Query, error) {
+	v := r.URL.Query()
+	q := unexplained.Query{Account: strings.TrimSpace(v.Get("account")), Resource: strings.TrimSpace(v.Get("resource")), Cursor: v.Get("cursor")}
+	var err error
+	if q.From, err = parseTime(v.Get("from"), false); err != nil {
+		return q, fmt.Errorf("from: %w", err)
+	}
+	if q.To, err = parseTime(v.Get("to"), true); err != nil {
+		return q, fmt.Errorf("to: %w", err)
+	}
+	for _, raw := range v["reason"] {
+		for _, part := range strings.Split(raw, ",") {
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			reason, ok := unexplained.ParseReason(part)
+			if !ok {
+				return q, fmt.Errorf("reason: %q is not one of clickops, unattributed, low_confidence", part)
+			}
+			q.Reasons = append(q.Reasons, reason)
+		}
+	}
+	if m := v.Get("managed_in_code"); m != "" {
+		if !unexplained.ValidTri(m) {
+			return q, fmt.Errorf("managed_in_code: %q is not one of yes, no, unknown", m)
+		}
+		q.ManagedInCode = m
+	}
+	for _, p := range []struct {
+		name string
+		dst  *int
+		max  int
+	}{{"limit", &q.Limit, unexplained.MaxLimit}, {"per_group", &q.PerGroup, unexplained.MaxPerGroup}} {
+		if s := v.Get(p.name); s != "" {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 || n > p.max {
+				return q, fmt.Errorf("%s: must be a whole number from 1 to %d", p.name, p.max)
+			}
+			*p.dst = n
+		}
+	}
+	return q, nil
+}
+
+func parseTime(s string, endOfDay bool) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	t, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%q is neither RFC 3339 nor YYYY-MM-DD", s)
+	}
+	if endOfDay {
+		t = t.Add(24 * time.Hour)
+	}
+	return t, nil
+}
+
+func filtersOf(q *unexplained.Query) Filters {
+	f := Filters{Account: q.Account, Resource: q.Resource, Reasons: q.Reasons, ManagedInCode: q.ManagedInCode,
+		Limit: q.Limit, PerGroup: q.PerGroup}
+	if f.Reasons == nil {
+		f.Reasons = []unexplained.Reason{}
+	}
+	if f.Limit == 0 {
+		f.Limit = unexplained.DefaultLimit
+	}
+	if f.PerGroup == 0 {
+		f.PerGroup = unexplained.DefaultPerGroup
+	}
+	if !q.From.IsZero() {
+		t := q.From.UTC()
+		f.From = &t
+	}
+	if !q.To.IsZero() {
+		t := q.To.UTC()
+		f.To = &t
+	}
+	return f
+}
+
+// UnexplainedResponse is the body of GET /sec/change/unexplained.
+type UnexplainedResponse struct {
+	Org           string              `json:"org_id"`
+	GeneratedAt   time.Time           `json:"generated_at"`
+	MinConfidence string              `json:"min_confidence"`
+	Engine        string              `json:"attribution_engine"`
+	Partial       bool                `json:"partial"`
+	Filters       Filters             `json:"filters"`
+	Progress      Progress            `json:"progress"`
+	Groups        []unexplained.Group `json:"groups"`
+	Matched       int                 `json:"matched"`
+	NextCursor    string              `json:"next_cursor,omitempty"`
+}
+
+func engineName(a unexplained.Attributor) string {
+	if n, ok := a.(interface{ Name() string }); ok {
+		return n.Name()
+	}
+	if _, ok := a.(unexplained.ReadTime); ok {
+		return unexplained.EngineReadTime
+	}
+	return fmt.Sprintf("%T", a)
+}
+
+func (s *Server) list(r *http.Request, org string) (*UnexplainedResponse, *cached, int, error) {
+	q, err := parseQuery(r)
+	if err != nil {
+		return nil, nil, http.StatusBadRequest, err
+	}
+	c, err := s.index(r.Context(), org)
+	if err != nil {
+		return nil, nil, http.StatusInternalServerError, err
+	}
+	page, err := c.ix.Query(q)
+	if err != nil {
+		return nil, nil, http.StatusBadRequest, err
+	}
+	p := s.progress(org, c)
+	return &UnexplainedResponse{
+		Org: org, GeneratedAt: s.opt.Now().UTC(), MinConfidence: s.opt.MinConfidence, Engine: engineName(s.opt.Attributor),
+		Partial: !p.Backfill.Complete, Filters: filtersOf(&q), Progress: p,
+		Groups: page.Groups, Matched: page.Matched, NextCursor: page.NextCursor,
+	}, c, http.StatusOK, nil
+}
+
+func (s *Server) apiUnexplained(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	resp, c, code, err := s.list(r, org)
+	if err != nil {
+		s.fail(w, code, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+	s.noteShown(org, "api", c, len(resp.Groups))
+}
+
+// EventResponse is the body of GET /sec/change/events/{id}.
+type EventResponse struct {
+	Org     string               `json:"org_id"`
+	ID      string               `json:"id"`
+	Changes []unexplained.Change `json:"changes"`
+}
+
+func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.index(r.Context(), org)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	id := r.PathValue("id")
+	changes := c.ix.Event(id)
+	if len(changes) == 0 {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, EventResponse{Org: org, ID: id, Changes: changes})
+}
+
+// ProgressResponse is the body of GET /sec/change/progress.
+type ProgressResponse struct {
+	Org string `json:"org_id"`
+	Progress
+}
+
+func (s *Server) apiProgress(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.index(r.Context(), org)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ProgressResponse{Org: org, Progress: s.progress(org, c)})
+}
+
+func (s *Server) apiOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(openAPI)
+}
+
+func (s *Server) fail(w http.ResponseWriter, code int, err error) {
+	if code >= 500 {
+		s.opt.Log.Error("request failed", "err", err)
+		writeError(w, code, "internal error")
+		return
+	}
+	writeError(w, code, err.Error())
+}
+
+// ErrorResponse is the body of every error.
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, ErrorResponse{Error: msg})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(true)
+	_ = enc.Encode(v)
+}

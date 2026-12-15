@@ -2,7 +2,7 @@
 
 # Telemetry
 
-Every `simple-change timeline` command appends one JSON line (schema `simple-change.telemetry.v1`) to `--telemetry` (default `.simple-change/telemetry.jsonl`) when it exits. Counters are in-memory atomics; nothing is written per event and nothing is sent anywhere. `--telemetry off` disables it, `-` writes the line to stderr.
+Every `simple-change` command except `version` appends one JSON line (schema `simple-change.telemetry.v1`) to `--telemetry` (default `.simple-change/telemetry.jsonl`) when it exits. Counters are in-memory atomics; nothing is written per event and nothing is sent anywhere. `--telemetry off` disables it, `-` writes the line to stderr.
 
 Each line records its inputs so the numbers can be regenerated: `run.run_id`, `run.command`, `run.args`, `run.version` (VCS revision), `run.machine` (OS, architecture, CPUs, Go version; never the hostname), `normalizer_version` and `ingest_mode`.
 
@@ -56,6 +56,15 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `shares.before_unknown` | (befores - before_known) / befores. |
 | `shares.no_linkable_actor` | actor_none / (actor_high + actor_low + actor_none). |
 | `time_to_first_row_ms` | Milliseconds from the start of the run to the first stored row (the ingest analogue of time from connect to first timeline row). |
+| `serve.routes.<route>.requests` | serve: requests the route answered. |
+| `serve.routes.<route>.status.<class>` | serve: responses by status class (2xx, 3xx, 4xx, 5xx). |
+| `serve.routes.<route>.latency_us_histogram.<le>` | serve: requests by handler latency, in power-of-two microsecond buckets (lt_1, lt_2, lt_4, ... ge_67108864). |
+| `serve.routes.<route>.latency_us_sum` | serve: total handler latency in microseconds (divide by requests for the mean). |
+| `serve.routes.<route>.response_bytes` | serve: response body bytes written. |
+| `serve.orgs.<org>.changes` | serve: successful changes stored for the org at exit. |
+| `serve.orgs.<org>.unexplained` | serve: of those, unexplained (unattributed, below the minimum confidence, or ClickOps). |
+| `serve.orgs.<org>.unexplained_share` | serve: unexplained / changes, the M1 "% unexplained" metric; null with no changes. |
+| `serve.orgs.<org>.backfill_read_share` | serve: mean share of the backfill window read over the org's accounts and regions, from coverage. |
 | `error` | Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success. |
 | `not_applicable` | Counters the ADR lists that this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, T022). |
 | `attribution.totals.events` | Events attributed (each event once per run). |
@@ -70,3 +79,21 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `attribution.rule.<rule>` | Events each rule decided, unattributed included (docs/attribution.md lists the rules). |
 | `attribution.confidence.<level>` | Events per confidence: high, medium, low, none. |
 | `attribution.unattributed_reason.<reason>` | Unattributed events per reason. |
+
+## Onboarding log
+
+The time-to-first-insight metric lives in `onboarding.jsonl`, beside the state file: one JSON line (schema `simple-change.onboarding.v1`) per event, at most one of each event per org. `timeline ingest` writes `connected` the first time it runs for an org; `serve` writes `first_unexplained_shown` the first time the page or the API shows that org an unexplained change. `--telemetry off` writes neither. Nothing is sent anywhere.
+
+| Field | Meaning |
+|---|---|
+| `org_id` | The org the line is about. |
+| `event` | `connected` (the org's first `timeline ingest`: an account was connected and its backfill began) or `first_unexplained_shown` (the page or API first showed the org an unexplained change). Each is written once per org. |
+| `at` | When the event happened (UTC). |
+| `run` | The run that wrote the line: run_id, command, args, version, machine, as in the summary line. |
+| `connected_at` | On first_unexplained_shown: the org's connected time. |
+| `time_to_first_insight_ms` | On first_unexplained_shown: milliseconds from connected_at to at. The M1 target is under 30 minutes. Absent when the org has no connected line. |
+| `via` | On first_unexplained_shown: page or api, whichever showed it. |
+| `changes` | On first_unexplained_shown: successful changes stored for the org at that moment. |
+| `unexplained` | On first_unexplained_shown: of those, unexplained. |
+| `unexplained_share` | On first_unexplained_shown: unexplained / changes. |
+| `backfill_read_share` | On first_unexplained_shown: mean share of the backfill window read over the org's accounts and regions. |

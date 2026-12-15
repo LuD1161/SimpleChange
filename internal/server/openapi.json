@@ -1,0 +1,945 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SimpleChange unexplained changes API",
+    "version": "1.0.0",
+    "description": "Read-only API behind the Unexplained changes page. Every request is scoped to the caller's org: in a local install the server's --org, otherwise the org of the bearer token. Another org's data is answered 404."
+  },
+  "security": [
+    {},
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/sec/change/unexplained": {
+      "get": {
+        "operationId": "listUnexplained",
+        "summary": "Unexplained changes, grouped by resource, newest first",
+        "description": "A change is unexplained when it has no attribution, is attributed below the minimum confidence, or was made in the AWS console. Groups are ordered by their newest matching change. Results are partial while the backfill runs (partial: true).",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Start (inclusive) of occurred_at: RFC 3339 or YYYY-MM-DD (UTC).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "End (exclusive) of occurred_at: RFC 3339, or YYYY-MM-DD to include that whole day.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "description": "AWS account id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "description": "Resource exactly as the source names it (an ARN).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "description": "Keep changes with any of these reasons. Repeat or comma-separate.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "managed_in_code",
+            "in": "query",
+            "required": false,
+            "description": "Keep changes whose resource has this status; no is the not-in-code filter.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yes",
+                "no",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Groups per page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "per_group",
+            "in": "query",
+            "required": false,
+            "description": "Changes listed per group.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the previous page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Optional. Must be the caller's own org; any other org is answered 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnexplainedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad filter or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token (token mode only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found. Also the answer for another org's data, so ids never leak across orgs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sec/change/events/{id}": {
+      "get": {
+        "operationId": "getEvent",
+        "summary": "Every change of one CloudTrail event, with its evidence",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "CloudTrail eventID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Optional. Must be the caller's own org; any other org is answered 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event's changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token (token mode only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found. Also the answer for another org's data, so ids never leak across orgs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sec/change/progress": {
+      "get": {
+        "operationId": "getProgress",
+        "summary": "Backfill progress, headline counts and time to first insight",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Optional. Must be the caller's own org; any other org is answered 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Progress.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token (token mode only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found. Also the answer for another org's data, so ids never leak across orgs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sec/change/openapi.json": {
+      "get": {
+        "operationId": "getOpenAPI",
+        "summary": "This document",
+        "security": [
+          {}
+        ],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Set with SIMPLE_CHANGE_API_TOKENS (org=token,...). Without it the server serves one org on loopback only."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What went wrong, in words."
+          }
+        }
+      },
+      "Reason": {
+        "type": "string",
+        "enum": [
+          "clickops",
+          "unattributed",
+          "low_confidence"
+        ],
+        "description": "Why a change is unexplained. clickops: made in the AWS console. unattributed: no person or repository is linked. low_confidence: linked only below the minimum confidence."
+      },
+      "Attribution": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "actor_kind",
+          "confidence",
+          "path",
+          "evidence",
+          "clickops",
+          "managed_in_code",
+          "planned_in_code",
+          "engine"
+        ],
+        "properties": {
+          "actor_kind": {
+            "type": "string",
+            "enum": [
+              "person",
+              "repo",
+              "automation",
+              "root",
+              "unknown"
+            ]
+          },
+          "actor_id": {
+            "type": "string",
+            "description": "Email, repository, or service, as the engine names the actor."
+          },
+          "ref": {
+            "type": "string",
+            "description": "Git ref, for a repository actor."
+          },
+          "commit": {
+            "type": "string",
+            "description": "Commit, for a repository actor."
+          },
+          "person_key": {
+            "type": "string",
+            "description": "person:<uuid> key, when a person is linked."
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low",
+              "none"
+            ]
+          },
+          "rule": {
+            "type": "string",
+            "description": "The attribution rule that decided."
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "console",
+              "api",
+              "ci",
+              "aws_service"
+            ]
+          },
+          "via": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Role hops walked to reach the actor."
+          },
+          "unattributed_reason": {
+            "type": "string",
+            "description": "Why nothing could be attributed."
+          },
+          "planned_in_code": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no",
+              "unknown"
+            ],
+            "description": "A CI role changed a resource the code manages."
+          },
+          "code_address": {
+            "type": "string",
+            "description": "Terraform address of the resource, when managed in code."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Human-readable sentences the attribution rests on."
+          },
+          "clickops": {
+            "type": "boolean",
+            "description": "A console session made this write."
+          },
+          "managed_in_code": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no",
+              "unknown"
+            ],
+            "description": "Whether a Terraform state lists the resource; unknown until a state index is loaded."
+          },
+          "engine": {
+            "type": "string",
+            "description": "What produced the attribution (read-time-stand-in until the attribution engine lands)."
+          }
+        }
+      },
+      "Actor": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_identity"
+        ],
+        "properties": {
+          "source_identity": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "asserted_identity": {
+            "type": "string",
+            "description": "A name the caller chose, such as a session name. Never proof."
+          },
+          "issuer_arn": {
+            "type": "string"
+          }
+        }
+      },
+      "Text": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "who",
+          "what",
+          "when",
+          "how",
+          "why",
+          "sentence"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "who": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string"
+          },
+          "how": {
+            "type": "string"
+          },
+          "why": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sentence": {
+            "type": "string",
+            "description": "The whole change in one plain sentence."
+          }
+        }
+      },
+      "Change": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "subject",
+          "entity_key",
+          "entity_type",
+          "account",
+          "occurred_at",
+          "action",
+          "source_action",
+          "actor",
+          "attribution",
+          "path",
+          "reasons",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "CloudTrail eventID; GET /sec/change/events/{id}."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The resource as the source names it, usually an ARN."
+          },
+          "entity_key": {
+            "type": "string"
+          },
+          "entity_type": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "action": {
+            "type": "string"
+          },
+          "source_action": {
+            "type": "string",
+            "description": "The API call, such as PutBucketPolicy."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "console",
+              "ci",
+              "aws_service",
+              "api"
+            ],
+            "description": "How the change was made."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            }
+          },
+          "text": {
+            "$ref": "#/components/schemas/Text"
+          }
+        }
+      },
+      "Group": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entity_key",
+          "subject",
+          "entity_type",
+          "title",
+          "account",
+          "newest_at",
+          "count",
+          "changes",
+          "truncated"
+        ],
+        "properties": {
+          "entity_key": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "entity_type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "newest_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "count": {
+            "type": "integer",
+            "description": "Matching changes of this resource, over all of them."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "description": "Newest first, at most per_group."
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Counts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "changes",
+          "unexplained",
+          "unexplained_share"
+        ],
+        "properties": {
+          "changes": {
+            "type": "integer"
+          },
+          "unexplained": {
+            "type": "integer"
+          },
+          "unexplained_share": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "unexplained / changes; null with no changes."
+          }
+        }
+      },
+      "RegionProgress": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account",
+          "region",
+          "read_share",
+          "failed_share"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "read_share": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "read_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "read_to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failed_share": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "Backfill": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "window_from",
+          "window_to",
+          "regions",
+          "read_share",
+          "complete"
+        ],
+        "properties": {
+          "window_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RegionProgress"
+            }
+          },
+          "read_share": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Onboarding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "connected_at",
+          "first_unexplained_shown_at",
+          "time_to_first_insight_ms",
+          "target_ms"
+        ],
+        "properties": {
+          "connected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "first_unexplained_shown_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "time_to_first_insight_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "From connect to the first unexplained change shown."
+          },
+          "target_ms": {
+            "type": "integer"
+          }
+        }
+      },
+      "Progress": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "counts",
+          "backfill",
+          "onboarding"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "backfill": {
+            "$ref": "#/components/schemas/Backfill"
+          },
+          "onboarding": {
+            "$ref": "#/components/schemas/Onboarding"
+          }
+        }
+      },
+      "Filters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reasons",
+          "limit",
+          "per_group"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "account": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            }
+          },
+          "managed_in_code": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no",
+              "unknown"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "per_group": {
+            "type": "integer"
+          }
+        }
+      },
+      "UnexplainedPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "org_id",
+          "generated_at",
+          "min_confidence",
+          "attribution_engine",
+          "partial",
+          "filters",
+          "progress",
+          "groups",
+          "matched"
+        ],
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "min_confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "attribution_engine": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True while the backfill has not read the whole window: more results may arrive."
+          },
+          "filters": {
+            "$ref": "#/components/schemas/Filters"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Progress"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          },
+          "matched": {
+            "type": "integer",
+            "description": "Changes the filters keep, over all pages."
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "org_id",
+          "id",
+          "changes"
+        ],
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "minItems": 1
+          }
+        }
+      },
+      "ProgressResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "org_id",
+          "counts",
+          "backfill",
+          "onboarding"
+        ],
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "backfill": {
+            "$ref": "#/components/schemas/Backfill"
+          },
+          "onboarding": {
+            "$ref": "#/components/schemas/Onboarding"
+          }
+        }
+      }
+    }
+  }
+}

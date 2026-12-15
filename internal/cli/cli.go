@@ -26,6 +26,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
+	"github.com/LuD1161/SimpleChange/internal/server"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -127,6 +128,14 @@ type findOpts struct {
 	fp string
 }
 
+type serveOpts struct {
+	common
+	addr          string
+	reload        time.Duration
+	backfillDays  int
+	minConfidence string
+}
+
 // Commands lists the subcommands.
 func Commands() []*Command {
 	return []*Command{
@@ -206,6 +215,22 @@ func Commands() []*Command {
 			},
 			run: runFind,
 		},
+		{
+			Name: "serve",
+			Summary: "Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading. " +
+				"Without " + server.TokensEnv + " it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.",
+			Example: "simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained",
+			flags: func(fs *flag.FlagSet) any {
+				o := &serveOpts{}
+				o.register(fs)
+				fs.StringVar(&o.addr, "addr", "127.0.0.1:8080", "address to listen on; a non-loopback address needs "+server.TokensEnv)
+				fs.DurationVar(&o.reload, "reload", 2*time.Second, "how often to check the state file for new rows")
+				fs.IntVar(&o.backfillDays, "backfill-days", server.DefaultBackfillDays, "days of history the backfill reads; progress is measured against this window")
+				fs.StringVar(&o.minConfidence, "min-confidence", server.DefaultMinConfidence, "lowest attribution confidence that counts as explained: low, medium or high")
+				return o
+			},
+			run: runServe,
+		},
 	}
 }
 
@@ -230,6 +255,8 @@ type env struct {
 	// attribTel holds the attribution counters of a command that
 	// attributes; nil otherwise.
 	attribTel *attrib.Telemetry
+	// serve is the serve command's counters, added to its summary line.
+	serve *telemetry.ServeSummary
 }
 
 // Usage is the top-level help text.
@@ -279,22 +306,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func(
 		_, _ = fmt.Fprintf(stdout, "simple-change %s\nrules %s\n", telemetry.BuildVersion(), rs.NormalizerVersion)
 		return 0
 	}
-	if len(args) < 2 || args[0] != "timeline" {
-		_, _ = fmt.Fprintf(stderr, "simple-change: unknown command %q\n\n%s", strings.Join(args, " "), Usage())
-		return 2
-	}
 	var cmd *Command
+	rest := args[1:]
 	for _, c := range Commands() {
-		if c.Name == "timeline "+args[1] {
+		if c.Name == args[0] {
 			cmd = c
+		}
+		if len(args) > 1 && c.Name == args[0]+" "+args[1] {
+			cmd, rest = c, args[2:]
 		}
 	}
 	if cmd == nil {
-		_, _ = fmt.Fprintf(stderr, "simple-change: unknown command %q\n\n%s", "timeline "+args[1], Usage())
+		_, _ = fmt.Fprintf(stderr, "simple-change: unknown command %q\n\n%s", strings.Join(args, " "), Usage())
 		return 2
 	}
 	fs, opts := cmd.FlagSet(stderr)
-	if err := fs.Parse(args[2:]); err != nil {
+	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
@@ -349,6 +376,8 @@ func commonOf(o any) *common {
 	case *findOpts:
 		return &v.common
 	case *attributeOpts:
+		return &v.common
+	case *serveOpts:
 		return &v.common
 	}
 	panic("cli: unknown options type")
@@ -419,6 +448,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	run := telemetry.NewRun(ids.New(), e.command, e.args, e.started)
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
 	s.Attribution = e.attribTel.Snapshot()
+	s.Serve = e.serve
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}
@@ -480,6 +510,11 @@ func runIngest(e *env, o any) (err error) {
 	st, err := loadState(opts.state)
 	if err != nil {
 		return err
+	}
+	// The first ingest of an org is when its account was connected: the
+	// start of the time-to-first-insight clock (docs/telemetry.md).
+	if opts.telemetry != "off" {
+		e.noteConnected(opts.org, opts.state)
 	}
 	// The fingerprint key lives beside the state, never in it.
 	key, err := secret.LoadKey(filepath.Dir(opts.state), os.Getenv)

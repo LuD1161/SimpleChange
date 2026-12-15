@@ -17,6 +17,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/cli"
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/server"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 )
 
@@ -41,6 +42,7 @@ func run(dir string) error {
 		"aws-cloudtrail-rules.md": Rules(rs),
 		"telemetry.md":            Telemetry(),
 		"attribution-rules.md":    AttributionRules(),
+		"openapi.json":            string(server.OpenAPI()),
 	}
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -182,10 +184,15 @@ func AttributionRules() string {
 func Telemetry() string {
 	var b strings.Builder
 	b.WriteString(header)
-	fmt.Fprintf(&b, "# Telemetry\n\nEvery `simple-change timeline` command appends one JSON line (schema `%s`) to `--telemetry` (default `%s`) when it exits. Counters are in-memory atomics; nothing is written per event and nothing is sent anywhere. `--telemetry off` disables it, `-` writes the line to stderr.\n\n", telemetry.SchemaVersion, cli.DefaultTelemetry)
+	fmt.Fprintf(&b, "# Telemetry\n\nEvery `simple-change` command except `version` appends one JSON line (schema `%s`) to `--telemetry` (default `%s`) when it exits. Counters are in-memory atomics; nothing is written per event and nothing is sent anywhere. `--telemetry off` disables it, `-` writes the line to stderr.\n\n", telemetry.SchemaVersion, cli.DefaultTelemetry)
 	b.WriteString("Each line records its inputs so the numbers can be regenerated: `run.run_id`, `run.command`, `run.args`, `run.version` (VCS revision), `run.machine` (OS, architecture, CPUs, Go version; never the hostname), `normalizer_version` and `ingest_mode`.\n\n")
 	b.WriteString("| Field | Meaning |\n|---|---|\n")
 	for _, f := range append(telemetry.Fields(), attrib.TelemetryFields()...) {
+		fmt.Fprintf(&b, "| `%s` | %s |\n", f[0], cell(f[1]))
+	}
+	fmt.Fprintf(&b, "\n## Onboarding log\n\nThe time-to-first-insight metric lives in `%s`, beside the state file: one JSON line (schema `%s`) per event, at most one of each event per org. `timeline ingest` writes `connected` the first time it runs for an org; `serve` writes `first_unexplained_shown` the first time the page or the API shows that org an unexplained change. `--telemetry off` writes neither. Nothing is sent anywhere.\n\n", cli.OnboardingFile, telemetry.OnboardingSchema)
+	b.WriteString("| Field | Meaning |\n|---|---|\n")
+	for _, f := range telemetry.OnboardingFields() {
 		fmt.Fprintf(&b, "| `%s` | %s |\n", f[0], cell(f[1]))
 	}
 	return b.String()

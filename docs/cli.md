@@ -11,6 +11,7 @@ Usage:
   simple-change timeline export  Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.
   simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
+  simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading.
   simple-change version          print the build version and rule-set version
 
 Run `simple-change <command> -h` for a command's flags.
@@ -148,6 +149,33 @@ simple-change timeline find --fp fp:3f9c
     	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
   -org string
     	org id the rows belong to (default "local")
+  -state string
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change serve
+
+Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
+
+```bash
+simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained
+```
+
+```text
+  -addr string
+    	address to listen on; a non-loopback address needs SIMPLE_CHANGE_API_TOKENS (default "127.0.0.1:8080")
+  -backfill-days int
+    	days of history the backfill reads; progress is measured against this window (default 90)
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -min-confidence string
+    	lowest attribution confidence that counts as explained: low, medium or high (default "medium")
+  -org string
+    	org id the rows belong to (default "local")
+  -reload duration
+    	how often to check the state file for new rows (default 2s)
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string

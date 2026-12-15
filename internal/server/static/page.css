@@ -1,0 +1,104 @@
+/* Colours are the brand kit's (brand/README.md "Colour"): ink, frame
+   (ultramarine) and signal (amber), on the backgrounds the kit is tested on.
+   Amber is kept for the one number that matters and the progress bar. */
+:root {
+  --bg: #FFFFFF;
+  --ink: #0B1F3A;
+  --muted: rgba(11, 31, 58, 0.66);
+  --line: rgba(11, 31, 58, 0.14);
+  --panel: rgba(36, 67, 255, 0.05);
+  --frame: #2443FF;
+  --signal: #F5A300;
+  --signal-ink: #7A4F00;
+  --warn: #B42318;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0D1117;
+    --ink: #EEF2FF;
+    --muted: rgba(238, 242, 255, 0.70);
+    --line: rgba(238, 242, 255, 0.16);
+    --panel: rgba(129, 147, 255, 0.08);
+    --frame: #8193FF;
+    --signal: #FFB224;
+    --signal-ink: #FFD27A;
+    --warn: #FF8A80;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.5 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+a { color: var(--frame); }
+code { font: 0.9em/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 1rem 1.5rem; border-bottom: 1px solid var(--line);
+}
+.top img { display: block; height: 40px; width: auto; }
+.org { color: var(--muted); font-size: 0.9rem; }
+main { max-width: 64rem; margin: 0 auto; padding: 1.5rem; }
+h1 { font-size: 1.75rem; margin: 0 0 0.5rem; letter-spacing: -0.018em; }
+h2 { font-size: 1.2rem; margin: 0 0 0.25rem; }
+.lede { color: var(--muted); max-width: 48rem; margin-top: 0; }
+.summary {
+  display: grid; grid-template-columns: minmax(12rem, 1fr) 3fr; gap: 1.5rem;
+  padding: 1rem 1.25rem; margin: 1.25rem 0; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+@media (max-width: 40rem) { .summary { grid-template-columns: 1fr; } }
+.stat .big { display: block; font-size: 2.75rem; font-weight: 600; line-height: 1; color: var(--signal-ink); }
+.backfill p { margin: 0 0 0.5rem; }
+.muted, .meta, .when { color: var(--muted); }
+.warn { color: var(--warn); }
+progress.bar {
+  -webkit-appearance: none; appearance: none; display: block;
+  width: 100%; height: 0.75rem; margin: 0.25rem 0 0.75rem;
+  border: 1px solid var(--line); border-radius: 999px; background: transparent; overflow: hidden;
+}
+progress.bar::-webkit-progress-bar { background: transparent; }
+progress.bar::-webkit-progress-value { background: var(--signal); border-radius: 999px; }
+progress.bar::-moz-progress-bar { background: var(--signal); border-radius: 999px; }
+progress.bar.small { display: inline-block; width: 6rem; height: 0.5rem; margin: 0 0.4rem 0 0; vertical-align: middle; }
+.regions summary, details summary { cursor: pointer; color: var(--frame); }
+table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); }
+.filters {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem 1rem; margin: 0 0 1rem;
+}
+.filters label { display: flex; flex-direction: column; font-size: 0.85rem; color: var(--muted); }
+.filters input:not([type=checkbox]) {
+  font: inherit; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 0.3rem 0.5rem; min-width: 11rem;
+}
+.filters fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; }
+.filters legend { font-size: 0.85rem; color: var(--muted); padding: 0; margin-bottom: 0.2rem; }
+.filters label.check { flex-direction: row; align-items: center; gap: 0.3rem; color: var(--ink); font-size: 0.9rem; }
+.filters button {
+  font: inherit; color: #FFFFFF; background: var(--frame); border: 0; border-radius: 6px; padding: 0.35rem 0.9rem; cursor: pointer;
+}
+@media (prefers-color-scheme: dark) { .filters button { color: #0D1117; } }
+.legend { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; font-size: 0.9rem; margin: 0 0 1.5rem; }
+.legend dd { margin: 0; color: var(--muted); }
+.tag {
+  display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 0.05rem 0.5rem; margin-right: 0.4rem;
+  border-radius: 999px; border: 1px solid var(--frame); color: var(--frame);
+}
+.group { border-top: 1px solid var(--line); padding: 1.25rem 0 0.5rem; }
+.meta { font-size: 0.9rem; margin: 0 0 0.5rem; }
+.changes { list-style: none; padding: 0; margin: 0; }
+.change { padding: 0.75rem 1rem; margin: 0 0 0.75rem; border: 1px solid var(--line); border-left: 3px solid var(--frame); border-radius: 6px; }
+.sentence { margin: 0 0 0.35rem; font-weight: 500; }
+.tags { margin: 0 0 0.35rem; font-size: 0.85rem; }
+.why { margin: 0 0 0.35rem; padding-left: 1.2rem; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0.5rem 0 0; font-size: 0.9rem; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+.facts ul { margin: 0; padding-left: 1.1rem; }
+.empty { padding: 2rem 0; }
+.pager { padding: 1rem 0 2rem; }
+footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; padding: 1rem 1.5rem 2rem; max-width: 64rem; margin: 0 auto; }

@@ -1,0 +1,137 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/ids"
+	"github.com/LuD1161/SimpleChange/internal/server"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/unexplained"
+)
+
+// OnboardingFile is the onboarding log's name, beside the state file.
+const OnboardingFile = "onboarding.jsonl"
+
+func onboardingPath(state string) string { return filepath.Join(filepath.Dir(state), OnboardingFile) }
+
+// getenv reads the environment; tests swap it.
+var getenv = os.Getenv
+
+// serveReady is called with the listening address once serve accepts
+// connections; tests use it to find the port of --addr 127.0.0.1:0.
+var serveReady = func(string) {}
+
+// noteConnected records the org's connect time on its first ingest. A
+// problem with the log is a warning: it never fails the ingest.
+func (e *env) noteConnected(org, state string) {
+	ob, err := telemetry.OpenOnboarding(onboardingPath(state))
+	if err == nil {
+		err = ob.Connect(org, e.started, telemetry.NewRun(ids.New(), e.command, e.args, e.started))
+	}
+	if err != nil {
+		e.log.Warn("onboarding log not written", "err", err)
+	}
+}
+
+// loopback reports whether addr listens on the loopback interface only.
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func runServe(e *env, o any) (err error) {
+	opts := o.(*serveOpts)
+	if opts.minConfidence != unexplained.ConfidenceLow && opts.minConfidence != unexplained.ConfidenceMedium && opts.minConfidence != unexplained.ConfidenceHigh {
+		return usageError{fmt.Sprintf("--min-confidence must be low, medium or high, not %q", opts.minConfidence)}
+	}
+	if opts.backfillDays < 1 || opts.reload <= 0 {
+		return usageError{"--backfill-days and --reload must be positive"}
+	}
+	var auth server.Auth = server.SingleOrg(opts.org)
+	if v := getenv(server.TokensEnv); v != "" {
+		t, err := server.ParseTokens(v)
+		if err != nil {
+			return usageError{err.Error()}
+		}
+		auth = t
+	} else if !loopback(opts.addr) {
+		return usageError{fmt.Sprintf("--addr %s is not a loopback address: set %s so that every request must prove its org", opts.addr, server.TokensEnv)}
+	}
+	var tel *telemetry.Serve
+	var ob *telemetry.Onboarding
+	if opts.telemetry != "off" {
+		tel = telemetry.NewServe(server.RouteNames())
+		if ob, err = telemetry.OpenOnboarding(onboardingPath(opts.state)); err != nil {
+			return err
+		}
+	}
+	var srv *server.Server
+	defer func() {
+		if tel != nil {
+			var orgs map[string]telemetry.OrgSummary
+			if srv != nil {
+				orgs = srv.OrgSummaries()
+			}
+			e.serve = tel.Summary(orgs)
+		}
+		e.writeTelemetry(&opts.common, "", nil, nil, err)
+	}()
+	src, err := server.NewFileSource(opts.state)
+	if err != nil {
+		return err
+	}
+	srv, err = server.New(server.Options{Source: src, Rules: e.rules, Auth: auth, MinConfidence: opts.minConfidence,
+		BackfillDays: opts.backfillDays, Now: e.now, Tel: tel, Onboarding: ob, Log: e.log,
+		Command: e.command, Args: e.args, Started: e.started})
+	if err != nil {
+		return err
+	}
+	ln, err := (&net.ListenConfig{}).Listen(e.ctx, "tcp", opts.addr)
+	if err != nil {
+		return err
+	}
+	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	go src.Watch(ctx, opts.reload, e.log)
+	done := make(chan error, 1)
+	go func() { done <- hs.Serve(ln) }()
+	url := "http://" + ln.Addr().String() + "/unexplained"
+	_, _ = fmt.Fprintf(e.stderr, "simple-change: serving %s (org %s); Ctrl-C stops\n", url, describeAuth(auth, opts.org))
+	serveReady(ln.Addr().String())
+	select {
+	case err = <-done:
+		return err
+	case <-ctx.Done():
+	}
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer scancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		return fmt.Errorf("shutting down: %w", err)
+	}
+	if err := <-done; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func describeAuth(a server.Auth, org string) string {
+	if _, ok := a.(server.SingleOrg); ok {
+		return org
+	}
+	return "from each bearer token"
+}

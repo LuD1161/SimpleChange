@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{{- if .Refresh}}
+<meta http-equiv="refresh" content="{{.Refresh}}">
+{{- end}}
+<title>Unexplained changes · SimpleChange</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/page.css">
+</head>
+<body>
+{{- $r := .Resp}}{{$p := $r.Progress}}{{$bf := $p.Backfill}}
+<header class="top">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="/static/logo-dark.svg">
+    <img src="/static/logo-light.svg" alt="SimpleChange" height="40">
+  </picture>
+  <span class="org">Organization <code>{{$r.Org}}</code></span>
+</header>
+
+<main>
+<h1>Unexplained changes</h1>
+<p class="lede">Changes to your AWS accounts that nobody can account for: made by hand in the AWS console, made by an identity that no person or repository is linked to, or linked to a person only by a name the caller chose. Each row says who changed what, when, how, and why it is on this list. Newest first, grouped by resource.</p>
+
+<section class="summary" aria-label="Summary">
+  <div class="stat">
+    <span class="big">{{$p.Counts.Unexplained}}</span>
+    <span>of {{$p.Counts.Changes}} changes read so far are unexplained ({{pctp $p.Counts.UnexplainedShare}}).</span>
+  </div>
+  <div class="backfill">
+    {{- if $bf.Complete}}
+    <p><strong>History read.</strong> All {{len $bf.Regions}} account and region streams are read in full from {{date $bf.WindowFrom}} to {{date $bf.WindowTo}}.</p>
+    {{- else}}
+    <p><strong>Reading CloudTrail history: {{pct $bf.ReadShare}} of the last {{$.Days}} days.</strong>
+      {{- if $p.Counts.Changes}} Results are partial and fill in as older history arrives.{{else}} Nothing has been read yet.{{end}}
+      This page refreshes every {{.Refresh}} seconds.</p>
+    {{- end}}
+    <progress class="bar" max="100" value="{{width $bf.ReadShare}}" aria-label="CloudTrail history read">{{pct $bf.ReadShare}}</progress>
+    {{- with $p.Onboarding}}
+    <p class="muted">
+      {{- if .ConnectedAt}}Account connected {{ago .ConnectedAt}} ({{utc .ConnectedAt}}).{{else}}No connect time recorded for this organization.{{end}}
+      {{- if .TimeToFirstInsightMS}} First unexplained change shown {{dur .TimeToFirstInsightMS}} after connecting{{if $.Fast}}, within the 30-minute target{{else}}, over the 30-minute target{{end}}.{{end}}
+    </p>
+    {{- end}}
+    {{- if $bf.Regions}}
+    <details class="regions">
+      <summary>History read by account and region ({{.Regions}})</summary>
+      <table>
+        <thead><tr><th scope="col">Account</th><th scope="col">Region</th><th scope="col">Read</th><th scope="col">Span read</th></tr></thead>
+        <tbody>
+        {{- range $bf.Regions}}
+        <tr><td><code>{{.Account}}</code></td><td>{{.Region}}</td>
+          <td><progress class="bar small" max="100" value="{{width .ReadShare}}" aria-label="Read in {{.Region}}">{{pct .ReadShare}}</progress> {{pct .ReadShare}}{{if gt .FailedShare 0.0}}, <span class="warn">{{pct .FailedShare}} failed</span>{{end}}</td>
+          <td>{{if .ReadFrom}}{{utc .ReadFrom}} to {{utc .ReadTo}}{{else}}nothing yet{{end}}</td></tr>
+        {{- end}}
+        </tbody>
+      </table>
+    </details>
+    {{- end}}
+  </div>
+</section>
+
+<form class="filters" method="get" action="/unexplained">
+  <label>Account <input name="account" value="{{$r.Filters.Account}}" placeholder="111111111111" inputmode="numeric"></label>
+  <label>Resource <input name="resource" value="{{$r.Filters.Resource}}" placeholder="arn:aws:s3:::example-bucket"></label>
+  <label>From <input type="date" name="from" value="{{.FromDate}}"></label>
+  <label>Through <input type="date" name="to" value="{{.ToDate}}"></label>
+  <fieldset><legend>Only</legend>
+    {{- range .Reasons}}
+    <label class="check"><input type="checkbox" name="reason" value="{{.}}"{{if index $.Checked .}} checked{{end}}> {{reason .}}</label>
+    {{- end}}
+    <label class="check"><input type="checkbox" name="managed_in_code" value="no"{{if .NotInCode}} checked{{end}}> Not managed in code</label>
+  </fieldset>
+  <button type="submit">Apply</button> <a href="/unexplained">Clear</a>
+</form>
+
+<dl class="legend">
+  <dt><span class="tag clickops">Made in the console</span></dt><dd>Someone changed it by hand in the AWS console instead of through code or a pipeline.</dd>
+  <dt><span class="tag unattributed">Nobody linked</span></dt><dd>The record does not prove which person or repository made it.</dd>
+  <dt><span class="tag low_confidence">Weak link</span></dt><dd>A person is suggested only by a session name the caller picked; that is not proof.</dd>
+</dl>
+
+{{- if not $r.Groups}}
+<section class="empty">
+  {{- if and (not $p.Counts.Changes) $r.Partial}}
+  <h2>No changes read yet</h2>
+  <p>SimpleChange is reading your CloudTrail history, newest first. The first changes usually show up within a few minutes.</p>
+  {{- else if $r.Partial}}
+  <h2>Nothing unexplained so far</h2>
+  <p>Every change read so far is explained. {{pct $bf.ReadShare}} of the history is read; older changes are still arriving.</p>
+  {{- else}}
+  <h2>Nothing unexplained</h2>
+  <p>Every change that matches these filters can be explained.</p>
+  {{- end}}
+</section>
+{{- end}}
+
+{{- range $r.Groups}}
+<section class="group" aria-label="{{.Title}}">
+  <h2>{{.Title}}</h2>
+  <p class="meta">Account <code>{{.Account}}</code>{{if .Region}} · {{.Region}}{{end}} · {{.Count}} unexplained change{{if ne .Count 1}}s{{end}} · <code class="arn">{{.Subject}}</code></p>
+  <ol class="changes">
+  {{- range .Changes}}
+    <li class="change">
+      <p class="sentence">{{.Text.Sentence}}</p>
+      <p class="tags">{{range .Reasons}}<span class="tag {{.}}">{{reason .}}</span>{{end}}<span class="when" title="{{.Text.When}}">{{ago .OccurredAt}}</span></p>
+      <ul class="why">{{range .Text.Why}}<li>{{.}}</li>{{end}}</ul>
+      <details>
+        <summary>Evidence and record details</summary>
+        <dl class="facts">
+          <dt>Who</dt><dd>{{.Text.Who}}</dd>
+          <dt>What</dt><dd>{{.Text.What}}</dd>
+          <dt>When</dt><dd>{{.Text.When}}</dd>
+          <dt>How</dt><dd>{{.Text.How}}</dd>
+          <dt>Evidence</dt><dd><ul>{{range .Attribution.Evidence}}<li>{{.}}</li>{{end}}</ul></dd>
+          <dt>Identity in the record</dt><dd><code>{{.Actor.SourceIdentity}}</code>{{if .Actor.Type}} ({{.Actor.Type}}){{end}}</dd>
+          <dt>API call</dt><dd><code>{{.SourceAction}}</code></dd>
+          <dt>Managed in code</dt><dd>{{if eq .Attribution.ManagedInCode "yes"}}yes{{else if eq .Attribution.ManagedInCode "no"}}no{{else}}not known yet (no Terraform state read){{end}}</dd>
+          <dt>CloudTrail event</dt><dd><a href="/sec/change/events/{{.ID}}"><code>{{.ID}}</code></a> (JSON)</dd>
+        </dl>
+      </details>
+    </li>
+  {{- end}}
+  </ol>
+  {{- if .Truncated}}<p class="more"><a href="/unexplained?resource={{.Subject}}&amp;per_group=500">See all {{.Count}} changes to this resource</a></p>{{end}}
+</section>
+{{- end}}
+
+{{- if .NextURL}}
+<nav class="pager"><a href="{{.NextURL}}">Older resources</a></nav>
+{{- end}}
+</main>
+
+<footer>
+  <p>Generated {{utc $r.GeneratedAt}}. A change counts as explained when a person or repository is linked to it at {{$r.MinConfidence}} confidence or higher and it was not made in the console. Attribution: <code>{{$r.Engine}}</code>. API: <a href="/sec/change/openapi.json">OpenAPI</a>.</p>
+</footer>
+</body>
+</html>
