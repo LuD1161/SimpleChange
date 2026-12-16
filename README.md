@@ -13,7 +13,7 @@
 
 **The wedge.** Connect an AWS account and see unexplained changes within 30 minutes.
 
-![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![milestone](https://img.shields.io/badge/milestone-M1-6366f1?style=for-the-badge) ![events](https://img.shields.io/badge/events-OCSF-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge) ![part of](https://img.shields.io/badge/part%20of-Simplified%20Security-111827?style=for-the-badge)
+![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![milestone](https://img.shields.io/badge/milestone-M1-6366f1?style=for-the-badge) ![input](https://img.shields.io/badge/input-AWS%20CloudTrail-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge) ![part of](https://img.shields.io/badge/part%20of-Simplified%20Security-111827?style=for-the-badge)
 
 [What it does](#what-it-does) · [Where it fits](#where-it-fits) · [Architecture](#architecture) · [Contract](#contract) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
@@ -22,38 +22,48 @@
 ---
 
 > [!NOTE]
-> **Pre-alpha.** Design is agreed; code starts with milestone M1. The design, decisions and task board live in the hub repo [SimpleSecurity](#).
+> **Pre-alpha, AWS only.** The `simple-change` binary works today on CloudTrail records you already have: it builds an entity change timeline, says who made each change and how sure it is, flags console changes (ClickOps), reads Terraform state to say which resources are managed in code, and serves the Unexplained changes page and its API. Not built yet: connecting an AWS account (a read-only role and a LookupEvents backfill through it), reading an S3 organization trail, a Postgres store, and publishing `sec.change.v1`.
+>
+> The design, decisions and task board live in the hub repo [SimpleSecurity](#). The hub is private for now and will be published later, so its links (design, ADRs, board) return 404 to public readers until then.
 
 <a id="what-it-does"></a>
 ## ✨ What it does
 
-- **90-day backfill** of CloudTrail write events across every region (us-east-1 always included), newest first, so results show up in minutes.
-- **Attribution with confidence:** SSO session → person, GitHub OIDC → repo and ref, Terraform state → planned in code.
-- **ClickOps flag** for console changes to resources that are managed in code.
-- **Unattributed is a first-class result**, never hidden. `% unexplained` is a headline number.
+- **Reads CloudTrail you already have:** files or stdin, as JSON lines, a JSON document (a CloudTrail log file or a LookupEvents response) or EventBridge events, plain or gzip. Ingest needs no AWS credentials.
+- **Entity change timeline:** each resource's lifetimes, changes, values and before values, derived when read ([below](#timeline)). Secret values are never stored, only a hint.
+- **Attribution with confidence:** an ordered list of rules where the first match decides. An IAM Identity Center session names a person and a GitHub Actions OIDC session names a repo and ref, both at high confidence; weaker evidence gives medium or low. Every result lists its evidence.
+- **ClickOps and planned in code:** every write that carries a console signal is flagged as ClickOps. With Terraform states configured, a console write to a resource in state is ClickOps on code, and a CI write to one is planned in code.
+- **Unattributed is a first-class result**, never hidden, and always carries a reason. `simple-change serve` shows `% unexplained` as the headline number, coverage per account and region, and the time to the first unexplained change.
+- **Planned:** a 90-day backfill through CloudTrail `LookupEvents` across every region (T022), so a newly connected account shows results within minutes.
 
 <a id="where-it-fits"></a>
 ## 🧭 Where it fits
 
-SimpleChange is one of six modules of **Simplified Security**, an event-driven security platform. Each module is useful on its own; together they turn every change in cloud, identity and code into context, detection and response. Modules talk **only** through `sec.*` topics and the shared envelope, never through each other's code or stores.
+SimpleChange is one of five modules of **Simplified Security**, an event-driven security platform: SimpleIAM, SimpleChange, SimpleCloudSecurity, SimpleDetect and SimpleRespond. Each module is useful on its own; together they turn every change in cloud, identity and code into context, detection and response. Modules talk **only** through `sec.*` topics and the shared envelope package (`packages/sec-envelope` in the design), never through each other's code or stores.
+
+Each module reads its own inputs ([ADR-0003](#)): SimpleChange reads CloudTrail itself and depends on no other module. A shared live feed, `sec.events.v1`, is added only once two or more modules read the same source. Solid lines below exist today; dotted lines are planned.
 
 ```mermaid
 flowchart LR
-  src["🌐 AWS · Okta · Google · GitHub"]
-  core["⚙️ SimpleCore<br/>connectors · OCSF · DLQ"]
-  bus[["sec.events.v1"]]
+  ct["🌐 AWS CloudTrail<br/>files · stdin · gzip"]
+  tfs["📝 Terraform state<br/>read-only"]
+  own["🌐 Each module's own sources"]
+  bus[["sec.events.v1<br/>later, for a shared live feed"]]
   iam["🔑 SimpleIAM"]
   chg["🔁 SimpleChange"]
   cld["☁️ SimpleCloudSecurity"]
   det["🎯 SimpleDetect"]
   rsp["🛡️ SimpleRespond"]
-  src --> core --> bus
-  bus --> iam & chg & cld
-  iam -->|"sec.access.v1"| det
-  chg -->|"sec.change.v1"| det
-  cld -->|"sec.findings.v1"| det
-  det -->|"sec.alerts.v1"| rsp
-  rsp -.->|"sec.actions.v1"| bus
+  act[["sec.actions.v1"]]
+  ct --> chg
+  tfs --> chg
+  own -.-> iam & cld
+  bus -.-> chg
+  iam -.->|"sec.access.v1"| det
+  chg -.->|"sec.change.v1"| det
+  cld -.->|"sec.findings.v1"| det
+  det -.->|"sec.alerts.v1"| rsp
+  rsp -.-> act
   classDef mod fill:#eef2ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1px
   classDef hi fill:#6366f1,stroke:#312e81,color:#ffffff,stroke-width:3px
   classDef topic fill:#ecfeff,stroke:#0891b2,color:#083344
@@ -61,39 +71,53 @@ flowchart LR
   classDef src fill:#fff7ed,stroke:#ea580c,color:#431407
   classDef gate fill:#fef2f2,stroke:#dc2626,color:#450a0a
   classDef ui fill:#fdf4ff,stroke:#c026d3,color:#4a044e
-  class src src
-  class bus topic
-  class core,iam,cld,det,rsp mod
+  class ct,tfs,own src
+  class bus,act topic
+  class iam,cld,det,rsp mod
   class chg hi
 ```
 
 <a id="architecture"></a>
 ## 🏗️ Architecture
 
+One binary, `simple-change`, with its code in `internal/`. Ingest writes facts to a snapshot file; everything else (lifetimes, before values, attribution, the Unexplained index) is derived when the state is read. Dotted boxes and lines are planned and not built yet.
+
 ```mermaid
 flowchart LR
-  role["🔐 Read-only role<br/>cloudtrail:LookupEvents"]
-  bf["⏪ Backfill<br/>90 days · all regions<br/>newest first"]
-  s3["🪣 S3 org trail<br/>optional, faster"]
-  live[["sec.events.v1<br/>M2 live feed"]]
-  norm["🧬 Normalize<br/>OCSF API Activity 6003"]
+  inp["📥 Files or stdin<br/>JSONL · JSON document<br/>LookupEvents · EventBridge · gzip"]
+  ing["⚙️ timeline ingest<br/>ingest · cloudtrail · normalize<br/>reviewed rule set"]
+  st[("🗂️ Timeline snapshot<br/>.simple-change/timeline.jsonl<br/>rows · coverage · STS sessions")]
+  tl["🕰️ Timeline view<br/>lifetimes · before values"]
   tf[("📝 Terraform state index<br/>ARN → address")]
   attr["🕵️ Attribution engine"]
-  store[("Change store<br/>idempotent upsert")]
-  ui["🖥️ Unexplained changes"]
+  ux["🔎 Unexplained index"]
+  srv["🖥️ serve<br/>Unexplained page + API"]
+  cli["⌨️ timeline show · attribute · find"]
+  exp["📤 timeline export<br/>SimpleEvents predictions"]
+  tel[("📊 telemetry.jsonl<br/>one line per run")]
+  role["🔐 Read-only role +<br/>LookupEvents backfill"]
+  s3["🪣 S3 org trail"]
+  pg[("Postgres store")]
   out[["sec.change.v1"]]
-  role --> bf --> norm
-  s3 --> norm
-  norm --> attr
-  live --> attr
+  inp --> ing --> st
+  st --> tl --> cli
+  tl --> exp
+  st --> attr
   tf --> attr
-  attr --> store --> ui
-  attr --> out
-  class role,s3 src
-  class bf,norm,attr hi
-  class live,out topic
-  class tf,store store
-  class ui ui
+  attr --> cli
+  attr --> ux --> srv
+  ing --> tel
+  role -.-> ing
+  s3 -.-> ing
+  st -.-> pg
+  attr -.-> out
+  class inp src
+  class ing,attr hi
+  class tl,ux,cli,exp mod
+  class st,tf,tel store
+  class srv ui
+  class role,s3,pg,out plan
+  classDef plan fill:#f9fafb,stroke:#9ca3af,color:#374151,stroke-dasharray:4 3
   classDef mod fill:#eef2ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1px
   classDef hi fill:#6366f1,stroke:#312e81,color:#ffffff,stroke-width:3px
   classDef topic fill:#ecfeff,stroke:#0891b2,color:#083344
@@ -105,28 +129,45 @@ flowchart LR
 
 ### How attribution decides
 
+The engine (`internal/attrib`) tries its rules in order, and the first that matches decides. The full rule table is generated from the code: [docs/attribution-rules.md](docs/attribution-rules.md); why it works this way: [docs/attribution.md](docs/attribution.md). Separately, every write gets its path and flags: ClickOps from the console signal in the record, managed and planned in code from the Terraform state index.
+
 ```mermaid
 flowchart TD
-  e(["✍️ Write event"]) --> sso{"SSO role session?<br/>AWSReservedSSO_*"}
-  sso -->|yes| h1["👤 Person · high"]
-  sso -->|no| oidc{"GitHub OIDC<br/>AssumeRoleWithWebIdentity?"}
-  oidc -->|yes| h2["📦 Repo + ref · high"]
-  oidc -->|no| tfq{"ARN in Terraform state<br/>and caller is a CI role?"}
-  tfq -->|yes| m["📝 Planned in code · medium"]
-  tfq -->|no| key{"IAM user or key<br/>mapped by name or tag?"}
-  key -->|yes| l["🔑 Person · low"]
-  key -->|no| n["❓ Unattributed<br/>shown, never hidden"]
-  e -.-> co{"Console session on a<br/>code-managed resource?"}
+  e(["✍️ Event"]) --> svc{"AWS service, root,<br/>or a session of a<br/>configured platform role?"}
+  svc -->|yes| h0["⚙️ Service · root · platform role · high<br/>aws_service · root · platform_role"]
+  svc -->|no| sso{"Identity Center session?<br/>role under /aws-reserved/sso.amazonaws.com/<br/>or onBehalfOf in the record"}
+  sso -->|yes| h1["👤 Person · high<br/>sso_session"]
+  sso -->|no| fed{"Key issued by AssumeRoleWithWebIdentity<br/>or AssumeRoleWithSAML, record read?"}
+  fed -->|"GitHub Actions token"| h2["📦 Repo + ref · high<br/>github_oidc"]
+  fed -->|SAML| h3["👤 SAML subject · high<br/>saml_session"]
+  fed -->|"other OIDC provider"| m0["🤖 Provider + subject · medium<br/>web_identity"]
+  fed -->|no| chain{"Key issued by AssumeRole,<br/>record read?"}
+  chain -->|yes| m1["🔗 Walk to the caller, up to 5 hops<br/>at most medium · role_chain"]
+  chain -->|no| gh{"GitHub OIDC session,<br/>issuing record not read?"}
+  gh -->|"session name gha@owner@repo@commit"| m2["📦 Repo + commit · medium<br/>github_session_name"]
+  gh -->|"any other session name"| m3["🤖 CI role · medium<br/>ci_role"]
+  gh -->|no| iamu{"IAM user with an<br/>owner or email tag?"}
+  iamu -->|yes| l["🔑 Person · low<br/>iam_user_owner_tag"]
+  iamu -->|no| n["❓ Unattributed, with a reason<br/>shown, never hidden"]
+  w(["✍️ Successful write"]) --> co{"Console signal?<br/>sessionCredentialFromConsole,<br/>S3 console referrer, or console<br/>user agent on older records"}
   co -->|yes| flag["🚩 ClickOps"]
+  flag --> tfc{"Resource in the<br/>Terraform state index?"}
+  tfc -->|yes| cc["🚩 ClickOps on code<br/>with its Terraform address"]
+  w --> ci{"Made by CI?<br/>a repo or a CI role"}
+  ci -->|yes| tfp{"Resource in the<br/>Terraform state index?"}
+  tfp -->|yes| pl["📝 Planned in code"]
+  tfp -->|"account no state covers"| unk["❔ Unknown"]
   classDef hi fill:#6366f1,stroke:#312e81,color:#ffffff
   classDef good fill:#f0fdf4,stroke:#16a34a,color:#052e16
   classDef mid fill:#fefce8,stroke:#ca8a04,color:#422006
   classDef bad fill:#fef2f2,stroke:#dc2626,color:#450a0a
-  class e hi
-  class h1,h2 good
-  class m,l mid
-  class n,flag bad
+  class e,w hi
+  class h0,h1,h2,h3,pl good
+  class m0,m1,m2,m3,l,unk mid
+  class n,flag,cc bad
 ```
+
+The engine decides only from the records it has read. A role session whose only identity is the session name the caller chose is unattributed (`self_asserted_session_name`), never a low-confidence guess.
 
 ### Day-one success metrics
 
@@ -134,22 +175,23 @@ flowchart TD
 |---|---|
 | Time from connecting an account to the first unexplained change on screen | **< 30 min** |
 | Write events attributed at medium confidence or better | tracked |
-| % unexplained (unattributed, or ClickOps on code-managed resources) | tracked, shown in the UI |
-| Backfill coverage per region | tracked, gaps shown |
+| % unexplained (ClickOps, unattributed, or attributed below the minimum confidence, medium by default) | tracked, shown on the page |
+| Coverage per account and region, against the backfill window | tracked, gaps shown |
 
-Runs standalone with the `change-lite` install profile (Postgres + backend + one page; no Temporal, Kafka or search cluster).
+Runs standalone today as one binary: `simple-change timeline ingest` writes a JSONL state file (`.simple-change/timeline.jsonl`), and `simple-change serve` serves the Unexplained changes page and its API from it. No database, Temporal, Kafka or search cluster. The planned `change-lite` install profile adds a Postgres store (T021, T025; not built yet).
 
 <a id="contract"></a>
 ## 🔌 Contract
 
 | | Topic / interface | What |
 |---|---|---|
-| ⬅️ In | CloudTrail `LookupEvents` / S3 org trail | M1 backfill through a read-only role |
-| ⬅️ In | Files or stdin | CloudTrail JSONL, JSON documents or gzip of either (`--in path`, `--in -`) |
+| ⬅️ In | Files or stdin | CloudTrail as JSON lines, a JSON document (a CloudTrail log file or a LookupEvents response) or EventBridge events, plain or gzip (`--in path`, `--in -`) |
+| ⬅️ In | CloudTrail `LookupEvents` / S3 org trail | Planned: backfill through a read-only role (T020, T022, T023); not built yet |
 | ⬅️ In | `sec.events.v1` | Later, only if several modules read the same live feed ([ADR-0003](#)) |
-| ⬅️ In | Terraform state (read-only) | Which resources are managed in code |
-| ➡️ Out | `sec.change.v1` | Attributed changes with confidence and ClickOps flag |
-| ➡️ Out | Unexplained changes page | Grouped by resource: what, who, how sure, when, what it touches |
+| ⬅️ In | Terraform state (read-only) | Which resources are managed in code: local files or `s3://` (GetObject only), listed in `.simple-change/config.json` ([docs/config.md](docs/config.md)) |
+| ➡️ Out | Unexplained changes page and API | `simple-change serve`: the page at `/unexplained`, the API under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). Grouped by resource: what, who, how sure, when, why it is unexplained |
+| ➡️ Out | JSON lines | `timeline attribute` (who, path, confidence, evidence, ClickOps and planned-in-code flags per event), `timeline export` (SimpleEvents predictions format) |
+| ➡️ Out | `sec.change.v1` | Planned: attributed changes with confidence and ClickOps flag; not built yet |
 
 <a id="scope"></a>
 ## 🎯 Scope
@@ -176,7 +218,7 @@ Runs standalone with the `change-lite` install profile (Postgres + backend + one
 - **M1 · Who changed what on day one**
 - **M2 · Backbone carries real events**
 
-**17 tasks** are tracked on the [Simplified Security Roadmap](#).
+**17 tasks** are tracked on the [Simplified Security Roadmap](#). The list below names them only; the status of each (todo, doing, done) is kept on the hub [task board](#), which is private for now.
 
 <details>
 <summary><b>All SimpleChange tasks</b></summary>
@@ -267,4 +309,4 @@ State lives in `.simple-change/timeline.jsonl`. An ingest holds an exclusive loc
 - Significant choices get an ADR in [`docs/adr/`](#).
 - Synthetic fixtures only: `@example.com`, AWS account `111111111111`.
 
-📐 [Design v1](#) · 📋 [Brief](#) · 🗂️ [Task board](#)
+📐 [Design v1](#) · 📋 [Brief](#) · 🗂️ [Task board](#) (hub repo, private for now; to be published later)
