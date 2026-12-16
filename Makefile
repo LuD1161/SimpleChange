@@ -1,5 +1,5 @@
-# One-command entry points. CI runs the same gates through the shared
-# go-module-ci workflow; `make check` runs them locally.
+# One-command entry points. CI runs the same gates; `make check` runs them
+# locally.
 
 GOLANGCI_LINT ?= golangci-lint
 SIMPLE_EVENTS_BIN ?=

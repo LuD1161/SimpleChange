@@ -209,7 +209,7 @@ func TestCoverageGapAndLateBackfill(t *testing.T) {
 	}
 }
 
-// ADR-0002 v3.1: an unknown-start id moves when a backfill brings an earlier
+// docs/adr/0003: an unknown-start id moves when a backfill brings an earlier
 // row, so links use (subject, occurred_at of a row) and resolve to whichever
 // lifetime holds that row now.
 func TestLinksSurviveBackfillMovingUnknownStart(t *testing.T) {
@@ -317,7 +317,7 @@ func TestOpsAndWholeEntity(t *testing.T) {
 		from  string
 	}{
 		"x0": {"attachedPolicies", false, ""},  // unknown-start collection: unknown
-		"x1": {"attachedPolicies", true, "x0"}, // the previous row that wrote the path (ADR-0002)
+		"x1": {"attachedPolicies", true, "x0"}, // the previous row that wrote the path (docs/adr/0003)
 		"x2": {"attachedPolicies", true, "c1"}, // a create starts every path known
 		"x3": {"attachedPolicies", true, "x2"}, // known + known add
 		"x4": {"assumeRolePolicyDocument", true, "c1"},
@@ -675,8 +675,8 @@ func member(op, m string) opt {
 // Adds on one collection commute whatever members they name: a set add is
 // idempotent, so the same member twice, or a member the log does not name,
 // gives the same collection in any order. Each keeps the before of the row
-// order, which is the previous row that wrote the collection (ADR-0002,
-// "What changed"), also when that row was an add to a collection whose
+// order, which is the previous row that wrote the collection (docs/adr/0003,
+// "The value before a change"), also when that row was an add to a collection whose
 // earlier content is unknown. The rows are still flagged.
 func TestAddsCommuteWhateverTheMembers(t *testing.T) {
 	const col = "attachedPolicies"

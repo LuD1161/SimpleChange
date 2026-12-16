@@ -161,7 +161,7 @@ type AttribLine struct {
 
 // TestAttributionTruth scores attribution against SimpleEvents' labels:
 // per rule precision, per truth kind recall, the unattributed rate, and
-// the ClickOps and planned-in-code flags. "Before" is the M1 identity
+// the ClickOps and planned-in-code flags. "Before" is the plain identity
 // resolution (view.Resolve), the only answer to "who" SimpleChange gave
 // before the engine. Gated: no event the truth leaves unattributed is
 // attributed (no guessing), nothing is attributed to the wrong actor, and
@@ -292,7 +292,7 @@ func TestAttributionTruth(t *testing.T) {
 			examples = append(examples, fmt.Sprintf("%s %s %s: got %s %q %s (%s %s), want %s %q %s", l.Scenario, ev.SourceAction, ev.SourceEventID,
 				r.ActorKind, r.Actor(), r.Confidence, r.Rule, r.Unattributed, l.Attribution.Kind, wantValue, l.Attribution.Confidence))
 		}
-		// Before: what the M1 identity resolution said about the same actor.
+		// Before: what the plain identity resolution said about the same actor.
 		a := actors[ev.SourceEventID]
 		bKind, bValue, bConf := m1Resolve(&a)
 		if bKind != attrib.KindUnknown {
@@ -394,7 +394,7 @@ func sum(m map[string]*tally) int {
 	return n
 }
 
-// m1Resolve is what the M1 identity resolution (view.Resolve, the only
+// m1Resolve is what the plain identity resolution (view.Resolve, the only
 // answer to "who" before the engine) said about an actor: a person key for
 // an Identity Center session with onBehalfOf (no email), a low suggestion
 // from a session name, the root user, an AWS service, or nobody.

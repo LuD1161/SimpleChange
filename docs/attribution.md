@@ -1,12 +1,12 @@
 # Attribution: who made a change, through which path, and was it planned in code
 
-Status: accepted, board tasks T026, T027, T028, T029 and T030. The rule table, generated from the code, is in [attribution-rules.md](attribution-rules.md).
+Status: accepted. The rule table, generated from the code, is in [attribution-rules.md](attribution-rules.md).
 
 ## Context
 
 A timeline row says what changed. A reviewer also needs to know who made the change, whether it came through the console, the API, CI or an AWS service, and whether code planned it. CloudTrail gives a caller identity. That identity is often a role session whose name the caller chose, and that name proves nothing.
 
-ADR-0002 keeps rows as facts. People are resolved only when the timeline is read. Attribution follows the same rule: it is a read-time engine (`internal/attrib`) over stored rows and stored STS sessions. Nothing it decides is written back.
+The timeline keeps rows as facts, and people are resolved only when the timeline is read ([ADR-0003](adr/0003-entity-change-timeline.md)). Attribution follows the same rule: it is a read-time engine (`internal/attrib`) over stored rows and stored STS sessions. Nothing it decides is written back.
 
 ## Options
 
@@ -39,7 +39,7 @@ A session counts as Identity Center at high confidence only in two cases:
 - its issuer role is under the reserved path `/aws-reserved/sso.amazonaws.com/` with an `AWSReservedSSO_` name. Only Identity Center can create roles there, and Identity Center sets the session name to the user name.
 - `onBehalfOf.userId` and `identityStoreArn` are present. They prove the user directly.
 
-A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing and is unattributed. This rule names the person for the reader. ADR-0002's person resolution decides something different: whether two identities may be *merged* into one person. Merging still needs `onBehalfOf`. The reserved path is confirmed against real IAM (T035, [real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)); the session-name assumption is still to be checked on a real Identity Center sign-in.
+A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing and is unattributed. This rule names the person for the reader. The timeline's person resolution ([ADR-0003](adr/0003-entity-change-timeline.md)) decides something different: whether two identities may be *merged* into one person. Merging still needs `onBehalfOf`. The reserved path is confirmed against real IAM ([real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)); the session-name assumption is still to be checked on a real Identity Center sign-in.
 
 ### GitHub Actions
 
@@ -67,7 +67,7 @@ The states to read are listed in the config file ([config.md](config.md)): local
 - precision per rule and recall per truth kind;
 - the unattributed rate;
 - ClickOps and planned-in-code precision and recall;
-- the same actors scored with M1 identity resolution, as the "before" baseline.
+- the same actors scored with the plain identity resolution (`view.Resolve`), as the "before" baseline.
 
 Per-rule counters, session joins and misses, and chain hops go to the run's telemetry summary under `attribution`. The state index's counters (states read, instances indexed, lookups, hits, misses and unknowns, fetch and parse time) go under `terraform_state`, and each state's source, serial and lineage under `terraform_states` (see [telemetry.md](telemetry.md)). `make bench` compares the engine, and state lookups, with telemetry on and off.
 

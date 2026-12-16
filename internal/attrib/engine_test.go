@@ -116,7 +116,7 @@ func (s setIndex) Lookup(_, arn string) Managed {
 }
 
 // TestFixtureSidecars grades the engine on every expected-attribution
-// sidecar (board task T005), with the context the sidecars assume: the
+// sidecar (fixtures/README.md), with the context the sidecars assume: the
 // records that issued two of the fixtures' sessions (testdata/context.jsonl),
 // the owner tag of IAM user deploy-legacy, the platform's remediation role,
 // and the managed resources the generator's Terraform state lists.
@@ -188,7 +188,7 @@ func TestFixtureSidecars(t *testing.T) {
 }
 
 // TestFixturesAlone: without the records that issued their sessions, the
-// two fixtures that need them fall back as design-v1 says, never to a
+// two fixtures that need them fall back to weaker evidence, never to a
 // guess: the CI write names only the CI role (medium), and the chained
 // write is unattributed.
 func TestFixturesAlone(t *testing.T) {

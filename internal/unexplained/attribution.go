@@ -51,7 +51,7 @@ func ValidConfidence(c string) bool {
 }
 
 // Tri-state answers for managed_in_code and planned_in_code. Unknown is the
-// honest answer until a Terraform state index (board task T028) is loaded.
+// honest answer until a Terraform state index is loaded.
 const (
 	Yes     = "yes"
 	No      = "no"
@@ -70,12 +70,12 @@ const (
 )
 
 // Attribution is who made one change and how sure we are. Its fields mirror
-// the attribution engine's result type (attrib.Result, board task T030)
-// field for field, so the engine plugs in through a one-line adapter: actor
-// kind and id, repository ref and commit, person key, confidence, the rule
-// that decided, the path, the role hops walked, human-readable evidence, why
-// nothing could be attributed, the ClickOps flag (T029), and whether the
-// resource is managed and the change planned in code (T028).
+// the attribution engine's result type (attrib.Result) field
+// for field, so the engine plugs in through a one-line adapter: actor kind
+// and id, repository ref and commit, person key, confidence, the rule that
+// decided, the path, the role hops walked, human-readable evidence, why
+// nothing could be attributed, the ClickOps flag, and whether the resource
+// is managed and the change planned in code.
 type Attribution struct {
 	ActorKind          string   `json:"actor_kind"`
 	ActorID            string   `json:"actor_id,omitempty"`

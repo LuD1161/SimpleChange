@@ -6,18 +6,18 @@
 #
 # The real logs and the answer key are never part of this repository: the
 # script only points at them. Settings (environment):
-#   SANDBOX_RAW       CloudTrail tree of the run (default below)
-#   SANDBOX_DIR       folder with score.py, score2.py and logs/answer-key.jsonl
+#   SANDBOX_RAW       CloudTrail tree of the run (required)
+#   SANDBOX_DIR       folder with score.py, score2.py and logs/answer-key.jsonl (required)
 #   SANDBOX_KEY       answer key (default $SANDBOX_DIR/logs/answer-key.jsonl)
 #   SANDBOX_PYTHON    Python for the scorers (default $SANDBOX_DIR/.venv/bin/python, else python3)
-#   SANDBOX_MIN_FOUND recorded recall: changes found, out of the key's (default 119)
+#   SANDBOX_MIN_FOUND recorded recall: changes found, out of the key's (default 131)
 #   SANDBOX_WINDOW    "from to" of the run, for the windowed replay (default the 2026-12-12 run)
 #   SANDBOX_OUT       output folder (default a new temporary folder)
-# Usage: scripts/replay-sandbox.sh
+# Usage: SANDBOX_RAW=/path/to/raw SANDBOX_DIR=/path/to/run scripts/replay-sandbox.sh
 set -euo pipefail
 
-RAW=${SANDBOX_RAW:-/path/to/golden/simplechange-sandbox-2026-12-12/raw}
-DIR=${SANDBOX_DIR:-/path/to/tmp/sandbox-run}
+RAW=${SANDBOX_RAW:?set SANDBOX_RAW to the CloudTrail tree of the run}
+DIR=${SANDBOX_DIR:?set SANDBOX_DIR to the folder with the scorers and answer key}
 KEY=${SANDBOX_KEY:-$DIR/logs/answer-key.jsonl}
 PY=${SANDBOX_PYTHON:-}
 if [[ -z $PY ]]; then

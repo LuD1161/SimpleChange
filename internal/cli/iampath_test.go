@@ -16,7 +16,7 @@ func iamRec(id, ts, name, extra string) string {
 		`","awsRegion":"us-east-1","recipientAccountId":"111111111111","userIdentity":{"type":"AssumedRole","arn":"arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_0123/ana@example.com","sessionContext":{"sessionIssuer":{"type":"Role","arn":"arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_0123"}}},` + extra + `}`
 }
 
-// TestIAMPathLifetimes covers board task T085: an IAM role created under
+// TestIAMPathLifetimes covers IAM paths: an IAM role created under
 // a path has one timeline, reachable by the full ARN its sessions carry in
 // sessionIssuer.arn; a role deleted and recreated under another path has
 // two lifetimes, each with its own ARN; a role whose create was not read

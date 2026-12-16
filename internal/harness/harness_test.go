@@ -1,5 +1,5 @@
 // Package harness scores SimpleChange's timeline against SimpleEvents'
-// planted ground truth (ADR-0002 "Test harness and data").
+// planted ground truth (the rules in docs/adr/0003-entity-change-timeline.md).
 //
 // It needs a simple-events binary with `generate --timeline-truth` and
 // `score-timeline` (SimpleEvents v0.2.0 or later). Point SIMPLE_EVENTS_BIN at
@@ -84,12 +84,12 @@ func withScenarios(t *testing.T, bin string, args []string, extra []string) []st
 	return args
 }
 
-// m1Source is the one source M1 reads. Truth rows of other sources are out
+// m1Source is the one source SimpleChange reads. Truth rows of other sources are out
 // of scope: reported per story as not covered, never scored as misses.
 const m1Source = "aws.cloudtrail"
 
 // The run is scored once, against AWS truth with its actor links, and every
-// gate is exact: the corpus is fixed-seed and the M1 rule set covers every
+// gate is exact: the corpus is fixed-seed and the rule set covers every
 // AWS call the stories plant, so any miss, extra row, wrong merge or split,
 // wrong lifetime or wrong before value is a regression, not noise. That is
 // why recall and precision are gated at 1.0 rather than at a softer
@@ -98,8 +98,8 @@ const m1Source = "aws.cloudtrail"
 // Actor links are gated exactly too: no wrong link, no self-asserted link
 // and no missing link. From SimpleEvents 70b2a5f the truth derives every AWS
 // actor link from the record's Identity Center user context
-// (onBehalfOf.userId and identityStoreArn), the evidence ADR-0002 v3 requires
-// for a high-confidence link, so every truth link is one M1 must make, and a
+// (onBehalfOf.userId and identityStoreArn), the evidence docs/adr/0003 requires
+// for a high-confidence link, so every truth link is one SimpleChange must make, and a
 // role merely named AWSReservedSSO_ must link to no one.
 var (
 	structuralOver = []string{
@@ -227,7 +227,7 @@ func TestTimelineTruth(t *testing.T) {
 		t.Error("reversed input gave different predictions: the timeline depends on arrival order")
 	}
 
-	// Scope the truth to M1's source.
+	// Scope the truth to the source SimpleChange reads.
 	scoped := filepath.Join(dir, "truth-aws.jsonl")
 	awsRows, notCovered := splitTruth(t, truth, scoped)
 	truthRows, truthRaw, err := readRows(scoped)
@@ -301,7 +301,7 @@ func TestTimelineTruth(t *testing.T) {
 		t.Logf("  %-36s %s", st, compact(res.Report.ByScenario[st]))
 	}
 	for _, st := range sortedKeys(notCovered) {
-		t.Logf("  %-36s not covered in M1: %d truth rows from other sources", st, notCovered[st])
+		t.Logf("  %-36s not read by SimpleChange: %d truth rows from other sources", st, notCovered[st])
 	}
 	for _, m := range append(res.Report.Merges, res.Report.Splits...) {
 		t.Log("  ", m)
@@ -354,7 +354,7 @@ func compact(raw json.RawMessage) string {
 	return b.String()
 }
 
-// splitTruth keeps the truth rows of M1's source and counts the others per
+// splitTruth keeps the truth rows of the source SimpleChange reads and counts the others per
 // story.
 func splitTruth(t *testing.T, truth, scoped string) (int, map[string]int) {
 	t.Helper()

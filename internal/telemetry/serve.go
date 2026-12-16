@@ -80,7 +80,7 @@ type RouteSummary struct {
 	ResponseBytes uint64            `json:"response_bytes"`
 }
 
-// OrgSummary is one org's headline numbers at exit (board task T033): the
+// OrgSummary is one org's headline numbers at exit: the
 // share of changes that are unexplained is a first-class metric.
 type OrgSummary struct {
 	Changes          int      `json:"changes"`
@@ -142,7 +142,7 @@ const (
 	EventFirstUnexplainedShown = "first_unexplained_shown"
 )
 
-// OnboardingLine is one line of the onboarding log (board task T033): when an
+// OnboardingLine is one line of the onboarding log: when an
 // org connected, and how long it took until it first saw an unexplained
 // change, the time-to-first-insight metric.
 type OnboardingLine struct {
@@ -171,7 +171,7 @@ func OnboardingFields() [][2]string {
 		{"at", "When the event happened (UTC)."},
 		{"run", "The run that wrote the line: run_id, command, args, version, machine, as in the summary line."},
 		{"connected_at", "On first_unexplained_shown: the org's connected time."},
-		{"time_to_first_insight_ms", "On first_unexplained_shown: milliseconds from connected_at to at. The M1 target is under 30 minutes. Absent when the org has no connected line."},
+		{"time_to_first_insight_ms", "On first_unexplained_shown: milliseconds from connected_at to at. The target is under 30 minutes. Absent when the org has no connected line."},
 		{"via", "On first_unexplained_shown: page or api, whichever showed it."},
 		{"changes", "On first_unexplained_shown: successful changes stored for the org at that moment."},
 		{"unexplained", "On first_unexplained_shown: of those, unexplained."},

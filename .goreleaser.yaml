@@ -1,0 +1,75 @@
+# GoReleaser v2 configuration. Releases are cut by .github/workflows/release.yml on a `v*` tag.
+# The GitHub release is created as a DRAFT; the owner publishes it by hand.
+version: 2
+
+project_name: simple-change
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: simple-change
+    main: ./cmd/simple-change
+    binary: simple-change
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      # internal/telemetry.Version is a plain string (no leading "v"), which is what {{.Version}} yields.
+      - -s -w -X github.com/LuD1161/SimpleChange/internal/telemetry.Version={{.Version}}
+    # Reproducible: file times come from the commit, not from the build clock.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    ids: [simple-change]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - id: archives
+    artifacts: archive
+    cmd: syft
+    args: ["$artifact", "--output", "spdx-json=$document"]
+    documents:
+      - "${artifact}.spdx.json"
+
+signs:
+  - id: cosign-keyless
+    cmd: cosign
+    artifacts: checksum
+    certificate: "${artifact}.pem"
+    signature: "${artifact}.sig"
+    args:
+      - sign-blob
+      - "--output-certificate=${certificate}"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+      - "--yes"
+    output: true
+
+# Release notes come from the CHANGELOG section for the tag, passed with --release-notes.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: LuD1161
+    name: SimpleChange
+  draft: true
+  prerelease: auto

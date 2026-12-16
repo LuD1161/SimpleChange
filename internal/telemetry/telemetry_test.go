@@ -126,3 +126,12 @@ func TestVersionFrom(t *testing.T) {
 		t.Errorf("dirty: %s", v)
 	}
 }
+
+func TestBuildVersionPrefersReleaseVersion(t *testing.T) {
+	old := Version
+	t.Cleanup(func() { Version = old })
+	Version = "0.1.0"
+	if v := BuildVersion(); v != "0.1.0" {
+		t.Errorf("release build: %s", v)
+	}
+}

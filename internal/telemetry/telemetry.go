@@ -1,4 +1,4 @@
-// Package telemetry keeps the timeline's counters (ADR-0002 "Telemetry").
+// Package telemetry keeps the timeline's counters (docs/telemetry.md).
 //
 // Every counter is a sync/atomic value held in memory; the hot path does one
 // atomic add per fact and no I/O. A run writes one JSONL summary line at
@@ -51,7 +51,7 @@ type Ingest struct {
 
 	RecordsRead          atomic.Uint64 // input items read
 	RecordsMalformed     atomic.Uint64 // items that are not valid JSON or lack required CloudTrail fields
-	RecordsNotCloudTrail atomic.Uint64 // valid JSON from another source (skipped in M1)
+	RecordsNotCloudTrail atomic.Uint64 // valid JSON from another source (skipped: only CloudTrail is read)
 	EventsRead           atomic.Uint64 // CloudTrail records read
 	EventsReadOnly       atomic.Uint64 // readOnly calls with no rule: reads are not changes
 	// of those, records with no readOnly flag that the rule set's read name
@@ -198,9 +198,17 @@ func NewRun(id, command string, args []string, started time.Time) Run {
 	}
 }
 
-// BuildVersion is the VCS revision the binary was built from, with a
-// "+dirty" suffix for a modified tree, or "devel" when unknown.
+// Version is the release version (for example "0.1.0"), set at link time by
+// the release build (.goreleaser.yaml). Empty in any other build.
+var Version string
+
+// BuildVersion is the release version for a release build. Otherwise it is
+// the VCS revision the binary was built from, with a "+dirty" suffix for a
+// modified tree, or "devel" when unknown.
 func BuildVersion() string {
+	if Version != "" {
+		return Version
+	}
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "devel"
@@ -263,7 +271,7 @@ func Fields() [][2]string {
 	return [][2]string{
 		{"ingest.records_read", "Input items read (lines of JSONL, or elements of a JSON document)."},
 		{"ingest.records_malformed", "Items that are not valid JSON or lack eventID, eventSource, eventName or eventTime."},
-		{"ingest.records_not_cloudtrail", "Valid JSON from another source; skipped in M1 (AWS only)."},
+		{"ingest.records_not_cloudtrail", "Valid JSON from another source; skipped, since only CloudTrail is read."},
 		{"ingest.events_read", "CloudTrail records read."},
 		{"ingest.events_read_only", "Calls with readOnly=true and no rule, and calls with no readOnly flag whose name starts with a read prefix of the rule set (Describe, Get, List, ...): reads are not changes."},
 		{"ingest.trail_evidence", "Intervals recorded at the end of a run as evidence that an account was still recorded while one of its trails was stopped: events strictly inside a stop window, or the latest event before the stopped trail was created."},
@@ -316,10 +324,10 @@ func Fields() [][2]string {
 		{"serve.routes.<route>.response_bytes", "serve: response body bytes written."},
 		{"serve.orgs.<org>.changes", "serve: successful changes stored for the org at exit."},
 		{"serve.orgs.<org>.unexplained", "serve: of those, unexplained (unattributed, below the minimum confidence, or ClickOps)."},
-		{"serve.orgs.<org>.unexplained_share", "serve: unexplained / changes, the M1 \"% unexplained\" metric; null with no changes."},
+		{"serve.orgs.<org>.unexplained_share", "serve: unexplained / changes, the \"% unexplained\" metric; null with no changes."},
 		{"serve.orgs.<org>.backfill_read_share", "serve: mean share of the backfill window read over the org's accounts and regions, from coverage."},
 		{"error", "Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success."},
-		{"not_applicable", "Counters the ADR lists that this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, T022)."},
+		{"not_applicable", "Counters this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, not built yet)."},
 	}
 }
 

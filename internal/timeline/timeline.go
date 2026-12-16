@@ -1,5 +1,5 @@
 // Package timeline defines the stored facts of the entity change timeline
-// (ADR-0002 v3.1): one Row per entity changed by one source event, and the
+// (docs/adr/0003-entity-change-timeline.md): one Row per entity changed by one source event, and the
 // coverage intervals that say which streams were read for which time span.
 //
 // A Row holds only what the source record says. Everything a later event can
@@ -38,7 +38,7 @@ const (
 	ModeLive     Mode = "live"
 )
 
-// Actions are the normalized verbs of ADR-0002.
+// Actions are the normalized verbs a row may carry (docs/adr/0003).
 var Actions = []string{"create", "update", "delete", "grant", "revoke", "add_member", "remove_member", "enable", "disable", "rename"}
 
 // Path ops. An absent op means OpSet.
@@ -61,7 +61,7 @@ type EventKey struct {
 	EventID string
 }
 
-// Key is the row key (ADR-0002 v3.1): (org_id, source, source_tenant,
+// Key is the row key (docs/adr/0003): (org_id, source, source_tenant,
 // source_event_id, subject). The tenant guards against two tenants of one
 // source reusing an event id.
 type Key struct {
@@ -214,7 +214,7 @@ func (r *Row) EventKey() EventKey {
 // Succeeded reports whether the row is a change.
 func (r *Row) Succeeded() bool { return r.Outcome == OutcomeSuccess }
 
-// Compare is the total order inside one source (ADR-0002 "Ordering"):
+// Compare is the total order inside one source (docs/adr/0003, "Ordering"):
 // (occurred_at, source, source_event_id), then tenant and subject so that
 // the order is total even across tenants.
 func Compare(a, b *Row) int {
@@ -232,7 +232,7 @@ func Compare(a, b *Row) int {
 // CoverageStatus is the state of one coverage interval.
 type CoverageStatus string
 
-// Coverage statuses (ADR-0002 "Backfill, live and coverage").
+// Coverage statuses (docs/adr/0003, "Coverage").
 const (
 	CoverageBackfilled    CoverageStatus = "backfilled"
 	CoverageNotBackfilled CoverageStatus = "not_backfilled"

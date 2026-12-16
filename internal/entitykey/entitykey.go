@@ -8,9 +8,8 @@
 // always matches ^(aws|person):\S+$, and building a key from the same resource
 // always gives the same string.
 //
-// The format follows the entity_key convention in the project design
-// (docs/design-v1.md §2 in the hub repo), so other tools that read these keys
-// can join on them.
+// The format is stable and documented here, so other tools that read these
+// keys can join on them.
 package entitykey
 
 import (
@@ -46,7 +45,7 @@ func ok(key string) (string, error) {
 	return key, nil
 }
 
-// Person returns person:<uuid>. id is the platform's person id, a UUID; the
+// Person returns person:<uuid>. id is a person id, a UUID; the
 // key uses the lowercase canonical form, since RFC 9562 says UUID text is
 // case-insensitive on input and lowercase on output.
 func Person(id string) (string, error) {

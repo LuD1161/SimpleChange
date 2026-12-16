@@ -10,7 +10,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
-// Link confidences (ADR-0002 "Confidence of a link").
+// Link confidences (docs/adr/0003, "Who the actor is").
 const (
 	ConfidenceHigh = "high"
 	ConfidenceLow  = "low"
@@ -28,10 +28,10 @@ type Resolution struct {
 	Reason     string `json:"reason"`
 }
 
-// Resolve links an actor to a person. M1 has no alias table (the first
-// linker ships in SimpleIAM with the second source), so the only link it
-// makes is the one the record itself proves: an IAM Identity Center session
-// that carries onBehalfOf.userId and the identityStoreArn. An AWSReservedSSO_
+// Resolve links an actor to a person. SimpleChange keeps no alias table
+// linking several identities to one person, so the only link it makes is
+// the one the record itself proves: an IAM Identity Center session that
+// carries onBehalfOf.userId and the identityStoreArn. An AWSReservedSSO_
 // role name alone is not proof, since anyone allowed to create roles can
 // name one that way, and a session name is set by the caller.
 func Resolve(a *timeline.Actor) Resolution {
@@ -55,16 +55,15 @@ func Resolve(a *timeline.Actor) Resolution {
 		return Resolution{Kind: "person_suggestion", Confidence: ConfidenceLow, Suggestion: a.AssertedIdentity, Reason: reason}
 	}
 	if a.Type == "IAMUser" {
-		return Resolution{Kind: "iam_user", Confidence: ConfidenceNone, Reason: "an IAM user; no alias links it to a person in M1"}
+		return Resolution{Kind: "iam_user", Confidence: ConfidenceNone, Reason: "an IAM user; no alias links it to a person"}
 	}
 	return Resolution{Kind: "unknown", Confidence: ConfidenceNone, Reason: "no linkable actor"}
 }
 
-// PersonKey is the person key for an IAM Identity Center user. Until
-// SimpleIAM owns person ids, the key is derived from (identity store,
-// user id) as an RFC 9562 version 8 UUID over SHA-256, so one user always
-// gets one key and two stores never share one. It is a read-time value and
-// never stored in a row.
+// PersonKey is the person key for an IAM Identity Center user. The key is
+// derived from (identity store, user id) as an RFC 9562 version 8 UUID over
+// SHA-256, so one user always gets one key and two stores never share one.
+// It is a read-time value and never stored in a row.
 func PersonKey(identityStoreARN, userID string) (string, error) {
 	sum := sha256.Sum256([]byte("aws.identitycenter\x00" + identityStoreARN + "\x00" + userID))
 	u := sum[:16]

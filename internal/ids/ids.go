@@ -1,14 +1,13 @@
-// Package ids generates the identifiers the envelope needs.
+// Package ids generates UUIDv7 identifiers, such as the run id every
+// telemetry summary carries.
 //
-// Go's standard library has no UUID generator (as of Go 1.26), and the
-// envelope needs UUIDv7 specifically: its leading 48 bits are a millisecond
+// Go's standard library has no UUID generator (as of Go 1.26), and UUIDv7
+// is used specifically: its leading 48 bits are a millisecond
 // timestamp, so ids sort by creation time, which keeps database indexes
 // append-mostly. This is a small implementation of RFC 9562 section 5.7,
 // so the module does not take a dependency for roughly forty lines.
 //
-// The package is separate from envelope because ids are also needed for
-// things that are not envelopes (correlation ids, case ids) and because it
-// has no dependency on the schema machinery.
+// The package has no dependencies beyond the standard library.
 package ids
 
 import (
@@ -82,7 +81,7 @@ func (g *generator) next() string {
 }
 
 // IsV7 reports whether s is a canonical (lowercase, hyphenated) UUIDv7 with
-// the RFC 9562 variant bits. It matches the envelope schema's id pattern.
+// the RFC 9562 variant bits. It is the form New returns.
 func IsV7(s string) bool {
 	if len(s) != 36 {
 		return false

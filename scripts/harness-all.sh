@@ -17,7 +17,7 @@
 #           detects the format and checks those counts exactly.
 #   v0.3.1  current release (8ab9c5a) and later: truth_format
 #           timeline-truth/2, which links AWS actors only from Identity
-#           Center user context (ADR-0002 v3). Every metric must be 1.
+#           Center user context (docs/adr/0003). Every metric must be 1.
 #
 # Each build's score line goes to out/harness-all/<name>.jsonl and its log to
 # out/harness-all/<name>.log. Exit status is non-zero if any build fails.

@@ -246,7 +246,7 @@ func (e *Engine) awsService(a *timeline.Actor) Result {
 // ssoReserved is the IAM path IAM Identity Center creates its roles under.
 // IAM reserves /aws-reserved/ for AWS, so a customer cannot create a role
 // there; that, not the AWSReservedSSO_ name, is what makes the session name
-// trustworthy (to be confirmed on a real trail, board task T035).
+// trustworthy (confirmed on a real trail; see docs/real-cloudtrail-shapes.md).
 const ssoReserved = ":role/aws-reserved/sso.amazonaws.com/"
 
 func ssoSession(a *timeline.Actor) (Result, bool) {

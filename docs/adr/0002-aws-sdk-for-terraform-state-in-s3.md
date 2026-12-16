@@ -6,7 +6,7 @@ accepted (2026-12-14)
 
 ## Context
 
-The Terraform state index (board task T028, `internal/tfstate`) says whether a changed AWS resource is declared in Terraform. Most teams keep state in an S3 backend, so SimpleChange must read `s3://bucket/key` objects, read-only, with the credentials the operator already has. Until now SimpleChange had one module dependency (a JSON Schema validator) and made no AWS calls.
+The Terraform state index (`internal/tfstate`) says whether a changed AWS resource is declared in Terraform. Most teams keep state in an S3 backend, so SimpleChange must read `s3://bucket/key` objects, read-only, with the credentials the operator already has. Until now SimpleChange had one module dependency (a JSON Schema validator) and made no AWS calls.
 
 The credentials must come from the standard AWS chain: environment variables, the shared config and credentials files with profiles, IAM Identity Center (SSO) sessions, web identity tokens (CI), and container and instance roles. Operators expect any AWS tool to honour that chain the same way the AWS CLI does.
 

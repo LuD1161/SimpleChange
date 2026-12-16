@@ -1,0 +1,68 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write   # create the draft release and upload assets
+  id-token: write   # keyless cosign signing
+  actions: read     # look up earlier CI runs for the tagged commit
+jobs:
+  green:
+    # A tag usually points at a main commit whose CI already passed. Re-running the same suite on the same
+    # commit only adds minutes (and a second chance for a flaky test), so the release reuses that result.
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.check.outputs.passed }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=${{ github.sha }}&event=push&status=success" --jq '.total_count')
+          echo "successful push CI runs for ${{ github.sha }}: $n"
+          if [ "${n:-0}" -gt 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; else echo "passed=false" >> "$GITHUB_OUTPUT"; fi
+  ci:
+    # This repo's full CI (format, lint, race tests, coverage gate, generated docs), resolved at the tagged commit.
+    # Runs only when no successful CI run exists for this commit.
+    needs: green
+    if: needs.green.outputs.passed != 'true'
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: [green, ci]
+    if: ${{ !cancelled() && needs.green.result == 'success' && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: anchore/sbom-action/download-syft@v0
+      - uses: sigstore/cosign-installer@v3
+      - name: Extract the CHANGELOG section for this tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v tag="$TAG" '
+            /^## (v[0-9]|Unreleased)/ { if (found) exit; if ($2 == tag) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          if [ ! -s "$RUNNER_TEMP/release-notes.md" ]; then
+            echo "CHANGELOG.md has no '## $TAG - date' section; add it before tagging" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/release-notes.md"
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "v2.20.2" # pinned: the version the config was validated with
+          args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set the release notes on the draft
+        # .goreleaser.yaml disables GoReleaser's own changelog, which also drops the --release-notes file from the
+        # release body, so the CHANGELOG section is set here instead.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"

@@ -1,5 +1,5 @@
 // Package rules holds the reviewed rule set that decides which CloudTrail
-// calls are changes (ADR-0002 "Which calls are changes"). The rules are data
+// calls are changes (docs/adr/0003-entity-change-timeline.md, "Which calls are changes"). The rules are data
 // (aws_cloudtrail.json, reviewed like code); this package only loads,
 // validates and evaluates them.
 //

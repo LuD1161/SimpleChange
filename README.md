@@ -11,20 +11,41 @@
 
 ### Who changed what, and was it planned?
 
-**The wedge.** Connect an AWS account and see unexplained changes within 30 minutes.
+Point it at your CloudTrail and see which changes nobody can explain.
 
-![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![milestone](https://img.shields.io/badge/milestone-M1-6366f1?style=for-the-badge) ![input](https://img.shields.io/badge/input-AWS%20CloudTrail-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge) ![part of](https://img.shields.io/badge/part%20of-Simplified%20Security-111827?style=for-the-badge)
+![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![input](https://img.shields.io/badge/input-AWS%20CloudTrail-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge)
 
-[What it does](#what-it-does) · [Where it fits](#where-it-fits) · [Architecture](#architecture) · [Contract](#contract) · [Roadmap](#roadmap) · [Contributing](#contributing)
+[Install](#install) · [What it does](#what-it-does) · [Architecture](#architecture) · [Contract](#contract) · [Contributing](#contributing)
 
 </div>
 
 ---
 
 > [!NOTE]
-> **Pre-alpha, AWS only.** The `simple-change` binary works today on CloudTrail records you already have: it builds an entity change timeline, says who made each change and how sure it is, flags console changes (ClickOps), reads Terraform state to say which resources are managed in code, and serves the Unexplained changes page and its API. Not built yet: connecting an AWS account (a read-only role and a LookupEvents backfill through it), reading an S3 organization trail, a Postgres store, and publishing `sec.change.v1`.
->
-> The design, decisions and task board live in the hub repo [SimpleSecurity](#). The hub is private for now and will be published later, so its links (design, ADRs, board) return 404 to public readers until then.
+> **Pre-alpha, AWS only.** The `simple-change` binary works on CloudTrail records you already have: it builds an entity change timeline, says who made each change and how sure it is, flags console changes (ClickOps), reads Terraform state to say which resources are managed in code, and serves the Unexplained changes page and its API. It does not connect to an AWS account or read an S3 trail by itself: you give it the records, as files or on stdin.
+
+<a id="install"></a>
+## 📦 Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LuD1161/SimpleChange/main/install.sh | sh
+```
+
+The script downloads the release archive for your OS and CPU from GitHub Releases, checks it against the release's `checksums.txt`, and installs `simple-change` into `/usr/local/bin` when that folder is writable, else `~/.local/bin`. It never runs sudo. Set `SIMPLE_CHANGE_INSTALL_DIR` to choose the folder, and `SIMPLE_CHANGE_VERSION=0.1.0` to pin a version. `checksums.txt` is signed with cosign (keyless), and each archive comes with an SBOM. To check the signature yourself:
+
+```bash
+cosign verify-blob checksums.txt --certificate checksums.txt.pem --signature checksums.txt.sig \
+  --certificate-identity-regexp '^https://github.com/LuD1161/SimpleChange/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+With Go 1.27 or later you can also build from source:
+
+```bash
+go install github.com/LuD1161/SimpleChange/cmd/simple-change@latest
+```
+
+Then: `simple-change timeline ingest --in cloudtrail.jsonl` and `simple-change serve`. Changes per release: [CHANGELOG.md](CHANGELOG.md).
 
 <a id="what-it-does"></a>
 ## ✨ What it does
@@ -34,53 +55,11 @@
 - **Attribution with confidence:** an ordered list of rules where the first match decides. An IAM Identity Center session names a person and a GitHub Actions OIDC session names a repo and ref, both at high confidence; weaker evidence gives medium or low. Every result lists its evidence.
 - **ClickOps and planned in code:** every write that carries a console signal is flagged as ClickOps. With Terraform states configured, a console write to a resource in state is ClickOps on code, and a CI write to one is planned in code.
 - **Unattributed is a first-class result**, never hidden, and always carries a reason. `simple-change serve` shows `% unexplained` as the headline number, coverage per account and region, and the time to the first unexplained change.
-- **Planned:** a 90-day backfill through CloudTrail `LookupEvents` across every region (T022), so a newly connected account shows results within minutes.
-
-<a id="where-it-fits"></a>
-## 🧭 Where it fits
-
-SimpleChange is one of five modules of **Simplified Security**, an event-driven security platform: SimpleIAM, SimpleChange, SimpleCloudSecurity, SimpleDetect and SimpleRespond. Each module is useful on its own; together they turn every change in cloud, identity and code into context, detection and response. Modules talk **only** through `sec.*` topics and the shared envelope package (`packages/sec-envelope` in the design), never through each other's code or stores.
-
-Each module reads its own inputs ([ADR-0003](#)): SimpleChange reads CloudTrail itself and depends on no other module. A shared live feed, `sec.events.v1`, is added only once two or more modules read the same source. Solid lines below exist today; dotted lines are planned.
-
-```mermaid
-flowchart LR
-  ct["🌐 AWS CloudTrail<br/>files · stdin · gzip"]
-  tfs["📝 Terraform state<br/>read-only"]
-  own["🌐 Each module's own sources"]
-  bus[["sec.events.v1<br/>later, for a shared live feed"]]
-  iam["🔑 SimpleIAM"]
-  chg["🔁 SimpleChange"]
-  cld["☁️ SimpleCloudSecurity"]
-  det["🎯 SimpleDetect"]
-  rsp["🛡️ SimpleRespond"]
-  act[["sec.actions.v1"]]
-  ct --> chg
-  tfs --> chg
-  own -.-> iam & cld
-  bus -.-> chg
-  iam -.->|"sec.access.v1"| det
-  chg -.->|"sec.change.v1"| det
-  cld -.->|"sec.findings.v1"| det
-  det -.->|"sec.alerts.v1"| rsp
-  rsp -.-> act
-  classDef mod fill:#eef2ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1px
-  classDef hi fill:#6366f1,stroke:#312e81,color:#ffffff,stroke-width:3px
-  classDef topic fill:#ecfeff,stroke:#0891b2,color:#083344
-  classDef store fill:#f0fdf4,stroke:#16a34a,color:#052e16
-  classDef src fill:#fff7ed,stroke:#ea580c,color:#431407
-  classDef gate fill:#fef2f2,stroke:#dc2626,color:#450a0a
-  classDef ui fill:#fdf4ff,stroke:#c026d3,color:#4a044e
-  class ct,tfs,own src
-  class bus,act topic
-  class iam,cld,det,rsp mod
-  class chg hi
-```
 
 <a id="architecture"></a>
 ## 🏗️ Architecture
 
-One binary, `simple-change`, with its code in `internal/`. Ingest writes facts to a snapshot file; everything else (lifetimes, before values, attribution, the Unexplained index) is derived when the state is read. Dotted boxes and lines are planned and not built yet.
+One binary, `simple-change`, with its code in `internal/`. Ingest writes facts to a snapshot file; everything else (lifetimes, before values, attribution, the Unexplained index) is derived when the state is read.
 
 ```mermaid
 flowchart LR
@@ -95,10 +74,6 @@ flowchart LR
   cli["⌨️ timeline show · attribute · find"]
   exp["📤 timeline export<br/>SimpleEvents predictions"]
   tel[("📊 telemetry.jsonl<br/>one line per run")]
-  role["🔐 Read-only role +<br/>LookupEvents backfill"]
-  s3["🪣 S3 org trail"]
-  pg[("Postgres store")]
-  out[["sec.change.v1"]]
   inp --> ing --> st
   st --> tl --> cli
   tl --> exp
@@ -107,17 +82,11 @@ flowchart LR
   attr --> cli
   attr --> ux --> srv
   ing --> tel
-  role -.-> ing
-  s3 -.-> ing
-  st -.-> pg
-  attr -.-> out
   class inp src
   class ing,attr hi
   class tl,ux,cli,exp mod
   class st,tf,tel store
   class srv ui
-  class role,s3,pg,out plan
-  classDef plan fill:#f9fafb,stroke:#9ca3af,color:#374151,stroke-dasharray:4 3
   classDef mod fill:#eef2ff,stroke:#6366f1,color:#1e1b4b,stroke-width:1px
   classDef hi fill:#6366f1,stroke:#312e81,color:#ffffff,stroke-width:3px
   classDef topic fill:#ecfeff,stroke:#0891b2,color:#083344
@@ -169,16 +138,7 @@ flowchart TD
 
 The engine decides only from the records it has read. A role session whose only identity is the session name the caller chose is unattributed (`self_asserted_session_name`), never a low-confidence guess.
 
-### Day-one success metrics
-
-| Metric | Target |
-|---|---|
-| Time from connecting an account to the first unexplained change on screen | **< 30 min** |
-| Write events attributed at medium confidence or better | tracked |
-| % unexplained (ClickOps, unattributed, or attributed below the minimum confidence, medium by default) | tracked, shown on the page |
-| Coverage per account and region, against the backfill window | tracked, gaps shown |
-
-Runs standalone today as one binary: `simple-change timeline ingest` writes a JSONL state file (`.simple-change/timeline.jsonl`), and `simple-change serve` serves the Unexplained changes page and its API from it. No database, Temporal, Kafka or search cluster. The planned `change-lite` install profile adds a Postgres store (T021, T025; not built yet).
+Runs as one binary: `simple-change timeline ingest` writes a JSONL state file (`.simple-change/timeline.jsonl`), and `simple-change serve` serves the Unexplained changes page and its API from it. No database, queue or search cluster.
 
 <a id="contract"></a>
 ## 🔌 Contract
@@ -186,12 +146,9 @@ Runs standalone today as one binary: `simple-change timeline ingest` writes a JS
 | | Topic / interface | What |
 |---|---|---|
 | ⬅️ In | Files or stdin | CloudTrail as JSON lines, a JSON document (a CloudTrail log file or a LookupEvents response) or EventBridge events, plain or gzip (`--in path`, `--in -`) |
-| ⬅️ In | CloudTrail `LookupEvents` / S3 org trail | Planned: backfill through a read-only role (T020, T022, T023); not built yet |
-| ⬅️ In | `sec.events.v1` | Later, only if several modules read the same live feed ([ADR-0003](#)) |
 | ⬅️ In | Terraform state (read-only) | Which resources are managed in code: local files or `s3://` (GetObject only), listed in `.simple-change/config.json` ([docs/config.md](docs/config.md)) |
 | ➡️ Out | Unexplained changes page and API | `simple-change serve`: the page at `/unexplained`, the API under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). Grouped by resource: what, who, how sure, when, why it is unexplained |
 | ➡️ Out | JSON lines | `timeline attribute` (who, path, confidence, evidence, ClickOps and planned-in-code flags per event), `timeline export` (SimpleEvents predictions format) |
-| ➡️ Out | `sec.change.v1` | Planned: attributed changes with confidence and ClickOps flag; not built yet |
 
 <a id="scope"></a>
 ## 🎯 Scope
@@ -206,49 +163,16 @@ Runs standalone today as one binary: `simple-change timeline ingest` writes a JS
 
 </td><td valign="top">
 
-- 🚫 Judge posture (SimpleCloudSecurity)
-- 🚫 Decide alerts (SimpleDetect)
+- 🚫 Judge posture (whether a setting is secure)
+- 🚫 Raise alerts
 
 </td></tr>
 </table>
 
-<a id="roadmap"></a>
-## 🗺️ Roadmap
-
-- **M1 · Who changed what on day one**
-- **M2 · Backbone carries real events**
-
-**17 tasks** are tracked on the [Simplified Security Roadmap](#). The list below names them only; the status of each (todo, doing, done) is kept on the hub [task board](#), which is private for now.
-
-<details>
-<summary><b>All SimpleChange tasks</b></summary>
-
-| | Task | Milestone | Size |
-|---|---|---|---|
-| [T020](#) | Read-only AWS onboarding role (CloudFormation + Terraform) | M1 | M |
-| [T021](#) | Postgres schema: connected accounts, regions, ingest cursors | M1 | S |
-| [T022](#) | CloudTrail LookupEvents backfill (90 days, newest first) | M1 | L |
-| [T023](#) | Alternative: read CloudTrail from S3 org trail | M1 | M |
-| [T024](#) | Normalizer: CloudTrail → OCSF API Activity (6003) envelope | M1 | M |
-| [T025](#) | Change store with idempotent upsert | M1 | M |
-| [T026](#) | Attribution rule: IAM Identity Center (SSO) session → person (high) | M1 | S |
-| [T027](#) | Attribution rule: GitHub Actions OIDC → repo/ref (high) | M1 | M |
-| [T028](#) | Terraform state index: resource ARN → module/address (planned in code) | M1 | L |
-| [T029](#) | ClickOps flag | M1 | S |
-| [T030](#) | Attribution engine: combine rules, confidence, unattributed | M1 | M |
-| [T031](#) | API: unexplained changes | M1 | M |
-| [T032](#) | Frontend: 'Unexplained changes' page | M1 | M |
-| [T033](#) | Onboarding progress + time-to-first-insight metric | M1 | S |
-| [T034](#) | E2E: fake AWS API → backfill → attribution → API | M1 | M |
-| [T035](#) | Validate SSO and GitHub OIDC attribution on a real CloudTrail | M1 | S |
-| [T043](#) | SimpleChange consumes sec.events.v1 | M2 | S |
-
-</details>
-
 <a id="timeline"></a>
-## 🕰️ Entity change timeline (M1 code)
+## 🕰️ Entity change timeline
 
-The first code implements the timeline of [ADR-0002](#) for AWS CloudTrail: rows store facts only, and lifetimes (incarnations), before values and the person behind an actor are derived when reading.
+The timeline follows [ADR-0003](docs/adr/0003-entity-change-timeline.md): rows store facts only, and lifetimes (incarnations), before values and the person behind an actor are derived when reading.
 
 ```bash
 go run ./cmd/simple-change timeline ingest --in events.jsonl     # CloudTrail JSONL, as SimpleEvents writes it
@@ -297,16 +221,15 @@ State lives in `.simple-change/timeline.jsonl`. An ingest holds an exclusive loc
 
 **Checks.** `make check` runs every CI gate (gofmt, vet, golangci-lint, `go test -race -cover`, generated docs up to date); the fixtures in `fixtures/cloudtrail` drive a golden end-to-end test. `make bench` compares ingest with telemetry on and off.
 
-**Ground-truth harness.** `make harness SIMPLE_EVENTS_BIN=/path/to/simple-events` generates a fixed-seed corpus with every SimpleEvents change story, runs ingest and export (in file order and in reverse), scores the result with `simple-events score-timeline`, and fails on any wrong merge, wrong lifetime, wrong before value or missed row, and on any wrong, self-asserted or missing actor link. It needs a SimpleEvents build with `score-timeline` (v0.2.0 or later) and is skipped without one; a `SIMPLE_EVENTS_BIN` that does not run is an error. SimpleEvents writes no version into its truth, so the harness detects the format. The v0.2.0 truth has three known defects: it links an AWS actor to a person from an `AWSReservedSSO_` role and session name with no `userIdentity.onBehalfOf` in the record, names a lifetime whose create is not in the stream `pre-window` instead of `unknown-start:<first row>`, and gives a known before to two policy writes in one CloudTrail second. On that format the harness counts the differences those defects explain, requires the scorer's counts to equal them exactly, and gates everything else as usual; truth that already follows ADR-0002 v3 is gated in full. A truth field the harness does not know fails the run with a message that names it. `make harness-all` (`scripts/harness-all.sh`) builds the releases it must pass on from a SimpleEvents checkout (`SIMPLE_EVENTS_SRC`) and runs the harness on each, plus any built binaries in `SIMPLE_EVENTS_BINS`, with one PASS/FAIL line per build. Only AWS truth rows are scored in M1; other sources' rows are reported per story as not covered. Each run appends one line to `out/timeline-score.jsonl` (override with `TIMELINE_SCORE_OUT`).
+**Ground-truth harness.** `make harness SIMPLE_EVENTS_BIN=/path/to/simple-events` generates a fixed-seed corpus with every SimpleEvents change story, runs ingest and export (in file order and in reverse), scores the result with `simple-events score-timeline`, and fails on any wrong merge, wrong lifetime, wrong before value or missed row, and on any wrong, self-asserted or missing actor link. It needs a SimpleEvents build with `score-timeline` (v0.2.0 or later) and is skipped without one; a `SIMPLE_EVENTS_BIN` that does not run is an error. SimpleEvents writes no version into its truth, so the harness detects the format. The v0.2.0 truth has three known defects: it links an AWS actor to a person from an `AWSReservedSSO_` role and session name with no `userIdentity.onBehalfOf` in the record, names a lifetime whose create is not in the stream `pre-window` instead of `unknown-start:<first row>`, and gives a known before to two policy writes in one CloudTrail second. On that format the harness counts the differences those defects explain, requires the scorer's counts to equal them exactly, and gates everything else as usual; truth in the current format ([ADR-0003](docs/adr/0003-entity-change-timeline.md)) is gated in full. A truth field the harness does not know fails the run with a message that names it. `make harness-all` (`scripts/harness-all.sh`) builds the releases it must pass on from a SimpleEvents checkout (`SIMPLE_EVENTS_SRC`) and runs the harness on each, plus any built binaries in `SIMPLE_EVENTS_BINS`, with one PASS/FAIL line per build. Only AWS truth rows are scored; other sources' rows are reported per story as not covered. Each run appends one line to `out/timeline-score.jsonl` (override with `TIMELINE_SCORE_OUT`).
 
-**Real-log replay.** `scripts/replay-sandbox.sh` replays a saved real-AWS sandbox run (CloudTrail files from a lab account, plus the run's answer key and scorers) through this checkout, and fails when recall drops below the recorded value or any before or order flag is wrong. The real logs are never committed here: the script only points at them, through `SANDBOX_RAW` and `SANDBOX_DIR` (see the script header).
+**Real-log replay.** `scripts/replay-sandbox.sh` replays a saved real-AWS sandbox run (CloudTrail files from a lab account, plus the run's answer key and scorers) through this checkout, and fails when recall drops below the recorded value or any before or order flag is wrong. The real logs are never committed here: the script only points at them, through `SANDBOX_RAW` and `SANDBOX_DIR`, both required (see the script header).
 
 <a id="contributing"></a>
 ## 🤝 Contributing
 
 - Read [AGENTS.md](AGENTS.md) first; the house rules apply to every file, commit and issue.
-- Pick a task from the [roadmap board](#): assign yourself and move it to **In Progress**.
-- Significant choices get an ADR in [`docs/adr/`](#).
+- Significant choices get an ADR in [`docs/adr/`](docs/adr/).
+- Every user-visible change adds a line under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md); CI checks it on pull requests.
 - Synthetic fixtures only: `@example.com`, AWS account `111111111111`.
-
-📐 [Design v1](#) · 📋 [Brief](#) · 🗂️ [Task board](#) (hub repo, private for now; to be published later)
+- Security issues: see [SECURITY.md](SECURITY.md), not a public issue.

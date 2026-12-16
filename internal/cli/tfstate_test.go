@@ -48,7 +48,7 @@ func attributeWith(t *testing.T, state, tel string, extra ...string) (map[string
 	return got, r
 }
 
-// Board task T029's acceptance: a console change on a Terraform-managed
+// TestManagedInCodeFromState: a console change on a Terraform-managed
 // bucket is ClickOps on code, with the code address; a CI change is not
 // ClickOps and is planned in code; a change outside state is not in code.
 func TestManagedInCodeFromState(t *testing.T) {

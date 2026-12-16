@@ -1,5 +1,5 @@
 // Package view derives the interpretations of the timeline when it is read
-// (ADR-0002 v3.1): incarnations of a reused name, the before value of each
+// (docs/adr/0003-entity-change-timeline.md): incarnations of a reused name, the before value of each
 // change, the order_ambiguous flag, and who the actor is. None of these is
 // stored, so a late backfill page or a later identity link corrects the
 // timeline without rewriting a row.
@@ -125,7 +125,7 @@ var (
 // IncarnationAt resolves a link to the incarnation that holds the row at
 // occurredAt. Links point at (subject, occurred_at of a row), never at an
 // incarnation id, because an unknown-start id moves when a backfill brings an
-// earlier row (ADR-0002 v3.1). eventID, when not empty, picks the row by its
+// earlier row (docs/adr/0003). eventID, when not empty, picks the row by its
 // source_event_id; it is needed only when rows of one second fall into
 // different lifetimes (a delete and a create of the name in one second).
 func (e *Entity) IncarnationAt(occurredAt time.Time, eventID string) (*Incarnation, error) {
@@ -549,8 +549,8 @@ func (b *builder) add(r *timeline.Row) {
 		}
 		countBefore(tel, c.Before)
 		// The before of the next write is this row: the previous row that
-		// wrote the path (ADR-0002, "What changed"), for a collection add or
-		// remove too. Known when this row carries its value.
+		// wrote the path (docs/adr/0003, "The value before a change"), for a
+		// collection add or remove too. Known when this row carries its value.
 		next := pathState{from: r.SourceEventID, at: r.OccurredAt, known: c.AfterKnown, reason: reasonFor(c.AfterKnown)}
 		if c.Path == timeline.AnyPath {
 			// The whole entity changed in a way the log does not show:

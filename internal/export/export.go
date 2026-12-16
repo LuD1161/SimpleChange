@@ -71,7 +71,7 @@ func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
 				}
 				continue
 			}
-			// Incarnation ids are the ADR-0002 ids as derived: the create's
+			// Incarnation ids are derived as docs/adr/0003 says: the create's
 			// occurred_at, or unknown-start:<first row occurred_at> when the
 			// create is not in the log (before the oldest log, or after a
 			// delete with no create seen).

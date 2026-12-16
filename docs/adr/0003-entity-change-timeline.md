@@ -1,0 +1,122 @@
+# ADR-0003 (SimpleChange): the entity change timeline stores facts and derives the rest when read
+
+## Status
+
+accepted (2026-12-10)
+
+## Context
+
+SimpleChange shows a **change timeline for each AWS entity** it sees in CloudTrail. Each row says when the change happened, which source reported it, who made it and what changed. For example: an S3 bucket is created, its policy is updated, a lifecycle rule is set, the policy is updated again, then the bucket is deleted.
+
+The timeline is filled in two ways: **backfill** from log files the operator already has, and **live** from a stream of new events. Events arrive late, out of order and more than once. A backfill can bring in history that is older than rows already stored. The design must give the same answer whichever order the events arrive in.
+
+## Options
+
+- **A. Store each change with everything worked out at ingest:** the person behind it, which lifetime of a reused name it belongs to, and the value before the change. Reads are simple. But a late backfill page can make any of those answers wrong, and fixing them means rewriting stored rows.
+- **B. Store only what the source record says, and work out everything a later event can change when the timeline is read.** Reads do more work. Stored rows are never wrong, and a late event fixes the view without a rewrite.
+- **C. Store a full state snapshot of each entity per change.** This answers "what did it look like at time T" directly. But CloudTrail records actions, not full state, so most snapshots would be guesses.
+
+## Decision
+
+**Option B: store facts, derive interpretations.** A row stores only what the source record says. These are worked out when the timeline is read, never frozen at ingest:
+
+- which lifetime of a reused name a row belongs to (incarnations);
+- what the value was before a change;
+- who the actor is, as a person or as a suggestion.
+
+Full state snapshots (option C) are not built.
+
+### The row
+
+One row per entity changed by one source event (`internal/timeline`). Its main fields:
+
+| Field | Meaning |
+| --- | --- |
+| `subject` | The entity that changed, as the source names it, such as an ARN. |
+| `occurred_at` | Event time from the source. The timeline sorts on this. |
+| `observed_at` | When SimpleChange read the event. |
+| `source`, `source_tenant`, `source_event_id` | For example `aws.cloudtrail`, account `111111111111`, and the CloudTrail `eventID`. |
+| row key | `(org_id, source, source_tenant, source_event_id, subject)`. One event can change several entities, and each gets its own row. The tenant guards against two accounts reusing an event ID. |
+| `outcome` | `success` or `failure`. Failed calls are stored, because a run of denied attempts is worth seeing. They never move a value or start or end a lifetime. |
+| `action` | A normalized verb such as `create`, `update` or `delete` (see "Actions"). |
+| `source_action` | The source's own name for the call, such as `PutBucketPolicy`. |
+| `changed` | A list of `{path, op, after, after_known}`. **No before value is stored.** `after_known` is false when the record does not carry the new value. |
+| `actor` | Who made the call, exactly as the record states it: the source identity, any name the caller chose (such as an `AssumeRole` session name), and the record fields that support a link. **No person is stored.** |
+| `related` | Other entities the change touches, such as the group a user was added to. |
+| `normalizer_version` | The version of the rule set that wrote the row. Normalizing an event again replaces all of its rows at once. |
+| `ingest_mode` | `backfill` or `live`. Both use one write path; the mode is kept only so the two can be measured apart. |
+
+### Which calls are changes
+
+A rule set in the repository (`internal/rules/aws_cloudtrail.json`, rendered in [aws-cloudtrail-rules.md](../aws-cloudtrail-rules.md)) says for each CloudTrail call whether it is a change, its action, and which fields give the subject, the related entities and the new values. Reads and logins are not changes. A write the rule set does not list is counted as unclassified in telemetry and never written, so a gap shows up as a number, not as a wrong row.
+
+### Actions
+
+Every row is a sentence: the `subject` is the entity, and `action` says what happened to it. **Decision:** the action is one of three verbs, `create`, `update` and `delete`. What changed is carried by the row's paths (for example `attachedPolicies + <arn>` or `members - <user>`), not by a richer verb. There is no `read` verb, because reads change nothing.
+
+**Not built yet:** the code still accepts a longer closed list (`timeline.Actions`): `create`, `update`, `delete`, `grant`, `revoke`, `add_member`, `remove_member`, `enable`, `disable` and `rename`. The extra seven will be mapped to `update` in the rule set and then removed from that list. Until then, the rule set is checked against the longer list when it loads.
+
+- A setting of an entity, such as a bucket policy, a role's attached policies or a security group's rules, is a path on that entity, not an entity of its own.
+- Only `create` and `delete` drive lifetimes, so they must mean exactly "this entity began" and "this entity ended". A `create` on the wrong entity would split that entity's history in two.
+- A call that links two entities, such as adding a user to a group, writes a row on each, each listing the other in `related`.
+
+### Entity keys and IAM paths
+
+An entity's key is `aws:` followed by its ARN, normalised so that every spelling of one resource gives one key (`internal/entitykey`). Two spellings that gave two keys would split one history in two. An IAM role, user or group is one entity per name per account, so **the IAM path is not part of the key**: the key is built from the name-only ARN, such as `arn:aws:iam::111111111111:role/<name>`. Only the `CreateRole`, `CreateUser` and `CreateGroup` responses carry the path; later calls name the role, user or group alone. The create row records the path as a fact (`subject_path`). When reading, each lifetime gets its full ARN from its own create. A role deleted and recreated under another path is one entity with two lifetimes, each with its own ARN. A lifetime whose create was not read is marked "path not known".
+
+### Reused names: lifetimes (incarnations)
+
+Some names can be reused after deletion: S3 buckets, and IAM roles, users and groups. Each entity's timeline is split into incarnations, one per lifetime, from a `create` to a `delete`.
+
+- **Worked out when reading, never stored.** A stored sequence number breaks when a backfill lands after live data: a bucket deleted on day 20 and recreated on day 21, read live from day 30, would first be numbered as lifetime 1, and is really lifetime 2.
+- A lifetime's ID is the `occurred_at` of its `create`. A lifetime that started before the oldest log read gets `unknown-start:<first row time>`. That ID moves when a backfill brings an earlier row, so links point at `(subject, time of a row)`, never at a lifetime ID.
+- A successful row after a `delete`, with no `create` in between, starts a new lifetime. The create was missed, so the row is never added to the deleted lifetime.
+- Only successful rows start or end a lifetime.
+
+### Ordering, and rows in the same second
+
+- The order inside one source is `(occurred_at, source, source_event_id)`. Nothing depends on arrival order.
+- **CloudTrail records whole seconds,** and Terraform can write the same bucket twice in one second. The `source_event_id` tie-break is arbitrary, so it is not used for anything that depends on order. Every successful row of one entity that shares a second with another is flagged `order_ambiguous`.
+- Inside such a second, creates and deletes alternate, starting with a delete when a lifetime is open. That is the only possible order, because a name cannot be created while it exists or deleted while it does not.
+- When two rows write one path in the same second, neither before value names a single row. Each before is reported as unknown, and the timeline export lists the possible earlier rows (`before_candidates`). Adds to one collection in one second commute, and so do removes, so they keep their before values; they are still flagged.
+
+### The value before a change
+
+- CloudTrail write events often carry the new value (`PutBucketPolicy` carries the policy). That is stored as `after`.
+- **The before value is never stored.** It is derived when reading from the previous successful row in the same lifetime that wrote the same path, and only if the entity's streams are covered with no gap between the two rows. Across a gap the before value is unknown, with the reason `coverage_gap`, because a change inside the gap may have been missed. In a lifetime that began before the log, it is unknown with the reason `lifetime_start`.
+- When the record only says that something changed, the row has `changed: [{path: "*", after_known: false}]`.
+
+### Coverage: what the logs read can claim
+
+- Coverage is tracked as intervals per stream: source, account, region and event class (management or data events). Each interval is backfilled, not backfilled yet, or failed, with a reason.
+- **Coverage is never claimed across a real gap.** Without a known window, a file claims each stream from its earliest to its latest event. Files read together join into one claim only when the next file starts no later than the previous one ends, allowing for the widest gap between events that the files already span inside. An October file and a December file say nothing about November. When the operator knows the window an export covers, they state it (`--window-from`, `--window-to`), and that window is claimed instead.
+- **A stopped trail is a gap unless something shows the account was still recorded.** A stop window runs from a `StopLogging` or `DeleteTrail` to the next `StartLogging`, or stays open. The log does not say which trail feeds the store, so the window is a gap for every entity in the account unless:
+  - another trail of the account was logging over the whole window; or
+  - the stream delivered events of the account strictly inside the window (events in the stop's or the restart's own second do not count); or
+  - the stopped trail's `CreateTrail` is in the log, and the stream delivered events of the account before that creation, so another trail fed it.
+
+  When SimpleChange cannot tell, it warns: the window stays a gap. The evidence is stored as `events_seen` intervals, which claim no coverage themselves.
+
+### Who the actor is
+
+- **The record is the only proof.** SimpleChange links an actor to a person at high confidence only when an IAM Identity Center session carries both `onBehalfOf.userId` and the `identityStoreArn`. The person key is derived from those two values when reading, and is never stored in a row.
+- **A role name is not proof.** Anyone allowed to create roles can name one `AWSReservedSSO_...`.
+- **A self-asserted name never becomes a person.** An `AssumeRole` session name is chosen by the caller (`--role-session-name alice@example.com`). It is shown as a low-confidence suggestion labelled "self-asserted", and it is never merged with anything.
+- Linking several identities (aliases) to one person is not done here.
+
+Attribution (who made a change, through which path, and whether code planned it) builds on this with its own rules; see [attribution.md](../attribution.md).
+
+### Secret values
+
+A change whose value is a secret stores a hint (length, a few edge characters, and a keyed fingerprint), never the value. See [secret-hints.md](../secret-hints.md).
+
+## Consequences
+
+- **Easy:** a late backfill page or a late event fixes lifetimes and before values without rewriting a row. Backfill and live cannot drift apart, because they share one write path. The "Unexplained changes" page is a filter over the same rows.
+- **Hard:** reads do more work: lifetime grouping, before values and coverage checks. That cost is measured by the benchmarks and the read telemetry.
+- **Known limits:**
+  - Coverage is only as good as the declared streams. If an entity type misses a stream that can write one of its paths, a before value can look continuous when it is not.
+  - Rows in the same second cannot be ordered from the log; they are flagged, never silently ordered.
+  - A stop window shorter than two seconds can only be cleared by the other-trail or trail-creation evidence. If the other trail that fed the stream stops without that stop being in the log, a window can be cleared wrongly.
+  - CloudFormation calls that accept a bare stack name (`SetStackPolicy`, `DeleteStack`) do not carry the stack ID, so their rows name the stack without its ID.
+- **Revisit if** users mostly ask "what did this look like at time T" (then add state snapshots), or read-time work cannot keep reads fast (then cache derived views and keep the stored rows as they are).

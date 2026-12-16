@@ -1,6 +1,6 @@
 # Secret hints: what the timeline keeps of a secret value
 
-Status: accepted for SimpleChange M1. Scope: how a row records the value of a secret field.
+Status: accepted. Scope: how a row records the value of a secret field.
 
 ## Context
 

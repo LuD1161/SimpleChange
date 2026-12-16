@@ -16,7 +16,7 @@ import (
 // truth file, so the harness tells them apart by what the rows say.
 const (
 	// formatRelease020 is the truth of SimpleEvents v0.2.0 (d80d8c2) and the
-	// builds before it. It differs from ADR-0002 v3 in three ways, each a
+	// builds before it. It differs from docs/adr/0003 in three ways, each a
 	// truth defect rather than a SimpleChange one (see legacyExplain):
 	//   - an AWS actor links to a person from an AWSReservedSSO_ role name
 	//     and session name alone, though the record carries no
@@ -27,7 +27,7 @@ const (
 	//     before value, picked by sorting random event ids, although the log
 	//     cannot order them.
 	formatRelease020 = "simple-events-v0.2.0"
-	// formatIdentityContext is the truth ADR-0002 v3 is written against: links
+	// formatIdentityContext is the truth docs/adr/0003 is written against: links
 	// only from Identity Center user context, unknown-start incarnations, and
 	// before_candidates on same-second ties. No SimpleEvents release writes
 	// it yet; unreleased builds do.

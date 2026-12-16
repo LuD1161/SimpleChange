@@ -1,0 +1,21 @@
+name: changelog
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+jobs:
+  changelog:
+    # Add the `skip-changelog` label for changes users cannot see (CI, refactors, test-only).
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'skip-changelog') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: CHANGELOG.md must be touched
+        run: |
+          if ! git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qx 'CHANGELOG.md'; then
+            echo "This PR does not touch CHANGELOG.md. Add a line under '## Unreleased', or add the 'skip-changelog' label." >&2
+            exit 1
+          fi

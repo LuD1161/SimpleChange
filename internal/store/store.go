@@ -1,8 +1,8 @@
 // Package store keeps timeline rows and coverage intervals.
 //
 // Store is the interface every backend implements; Memory is the in-memory
-// one used in M1 and by tests. The SQL store (T025) implements the same
-// interface, indexed on (org_id, subject, occurred_at) as ADR-0002 says.
+// one the CLI and tests use. Another backend must keep the same interface
+// and answer one entity over a time range by (org_id, subject, occurred_at).
 package store
 
 import (

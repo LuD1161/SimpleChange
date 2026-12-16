@@ -77,7 +77,7 @@ type Result struct {
 	OwnerID string `json:"owner_id,omitempty"`
 	RepoID  string `json:"repo_id,omitempty"`
 	// PersonKey is set only when the record proves the person in the sense
-	// of ADR-0002 (an IAM Identity Center session carrying
+	// of docs/adr/0003-entity-change-timeline.md (an IAM Identity Center session carrying
 	// onBehalfOf.userId and identityStoreArn): the key person timelines
 	// may merge on. Attribution names people without it; merging needs it.
 	PersonKey  string     `json:"person_key,omitempty"`

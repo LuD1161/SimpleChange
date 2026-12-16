@@ -61,7 +61,7 @@ func TestReplaceEventIdempotent(t *testing.T) {
 	}
 }
 
-// ADR-0002 v3.1: the row key includes source_tenant, so two tenants that
+// docs/adr/0003: the row key includes source_tenant, so two tenants that
 // reuse an event id never overwrite each other.
 func TestRowKeyIncludesTenant(t *testing.T) {
 	m := NewMemory()

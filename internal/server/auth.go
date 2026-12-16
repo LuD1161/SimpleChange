@@ -13,8 +13,8 @@ import (
 // the store is queried with it, so another org's rows are never even looked
 // at, and an id from another org is "not found" exactly like a made-up one.
 //
-// In the separate UI app the org comes from Studio's session; this server has two
-// stand-ins: SingleOrg for a local install, and Tokens for several orgs.
+// There are two kinds: SingleOrg for a local install, and Tokens for
+// several orgs. Neither is a login system.
 type Auth interface {
 	Org(r *http.Request) (string, error)
 }

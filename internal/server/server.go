@@ -3,8 +3,8 @@
 // The API is described in openapi.json (served at /sec/change/openapi.json
 // and copied to docs/openapi.json); a test checks every handler's responses
 // against it. The page is plain HTML from html/template with no JavaScript,
-// served by the same binary, because the separate UI app is not runnable in this
-// workspace yet (see docs/adr/0001-unexplained-page-served-by-simplechange.md).
+// served by the same binary, so there is no separate frontend to build or
+// run (see docs/adr/0001-unexplained-page-served-by-simplechange.md).
 package server
 
 import (
@@ -269,7 +269,7 @@ type Onboarding struct {
 	TargetMS             int64      `json:"target_ms"`
 }
 
-// TargetTimeToFirstInsight is the M1 objective: useful within 30 minutes.
+// TargetTimeToFirstInsight is the target: useful within 30 minutes.
 const TargetTimeToFirstInsight = 30 * time.Minute
 
 // Progress is the progress block of the API and page.
