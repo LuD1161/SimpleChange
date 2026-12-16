@@ -61,7 +61,7 @@ type label struct {
 // truthKind maps SimpleEvents' attribution kinds onto the engine's.
 var truthKind = map[string]attrib.ActorKind{
 	"person": attrib.KindPerson, "repo": attrib.KindRepo, "aws_service": attrib.KindAutomation,
-	"platform": attrib.KindAutomation, "root": attrib.KindRoot, "none": attrib.KindUnknown,
+	"platform": attrib.KindAutomation, "ci_role": attrib.KindAutomation, "root": attrib.KindRoot, "none": attrib.KindUnknown,
 }
 
 // loadWorld reads the generator's world: IAM user owner tags, the platform
