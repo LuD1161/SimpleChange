@@ -32,6 +32,9 @@ func TestIAMPathLifetimes(t *testing.T) {
 		iamRec("r4", "2026-10-26T00:00:00Z", "DeleteRole", `"requestParameters":{"roleName":"app"}`),
 		iamRec("r5", "2026-10-26T00:01:00Z", "CreateRole", `"requestParameters":{"roleName":"app","path":"/batch/","assumeRolePolicyDocument":"{}"},"responseElements":{"role":{"path":"/batch/","roleName":"app","roleId":"AROAEXAMPLEAPP2","arn":"arn:aws:iam::111111111111:role/batch/app"}}`),
 		iamRec("r6", "2026-10-26T00:02:00Z", "PutRolePolicy", `"requestParameters":{"roleName":"legacy","policyName":"p","policyDocument":"{}"}`),
+		// A group has a path too, given only by CreateGroup's response.
+		iamRec("g1", "2026-10-26T00:03:00Z", "CreateGroup", `"requestParameters":{"groupName":"devs","path":"/teams/"},"responseElements":{"group":{"path":"/teams/","groupName":"devs","groupId":"AGPAEXAMPLEDEVS1","arn":"arn:aws:iam::111111111111:group/teams/devs"}}`),
+		iamRec("g2", "2026-10-26T00:04:00Z", "PutGroupPolicy", `"requestParameters":{"groupName":"devs","policyName":"p","policyDocument":"{}"}`),
 	}
 	if err := os.WriteFile(in, []byte(strings.Join(recs, "\n")), 0o644); err != nil {
 		t.Fatal(err)
@@ -69,9 +72,58 @@ func TestIAMPathLifetimes(t *testing.T) {
 	if legacy.code != 0 || !strings.Contains(legacy.stdout, "IAM path not known") || !strings.Contains(legacy.stderr, "is known to have the path /ops/") {
 		t.Errorf("legacy:\n%s%s", legacy.stdout, legacy.stderr)
 	}
-	// Export keeps the name-only subject: the key is one entity per name.
+	// Export and attribute name each row by its lifetime's full ARN, as
+	// SimpleEvents' truth does; the entity key stays name-only, so both
+	// lifetimes are still one entity.
 	exp := sc(t, "timeline", "export", "--state", state, "--telemetry", "off")
-	if strings.Contains(exp.stdout, "role/service/app") || !strings.Contains(exp.stdout, `"subject":"arn:aws:iam::111111111111:role/app"`) {
-		t.Errorf("export:\n%s", exp.stdout)
+	wantSubject := map[string]string{
+		"r1": "arn:aws:iam::111111111111:role/service/app", "r2": "arn:aws:iam::111111111111:role/service/app",
+		"r3": "arn:aws:iam::111111111111:role/service/app", "r4": "arn:aws:iam::111111111111:role/service/app",
+		"r5": "arn:aws:iam::111111111111:role/batch/app",
+		"r6": "arn:aws:iam::111111111111:role/legacy", // its create was not read: the path is not known
+		"g1": "arn:aws:iam::111111111111:group/teams/devs", "g2": "arn:aws:iam::111111111111:group/teams/devs",
+	}
+	got := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(exp.stdout), "\n") {
+		var row struct {
+			ID        string `json:"source_event_id"`
+			Subject   string `json:"subject"`
+			EntityKey string `json:"entity_key"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		got[row.ID] = row.Subject
+		if strings.Contains(row.EntityKey, "/service/") || strings.Contains(row.EntityKey, "/batch/") || strings.Contains(row.EntityKey, "/teams/") {
+			t.Errorf("%s: entity key %s carries the path", row.ID, row.EntityKey)
+		}
+	}
+	if len(got) != len(wantSubject) {
+		t.Errorf("export rows %v", got)
+	}
+	for id, want := range wantSubject {
+		if got[id] != want {
+			t.Errorf("export %s: subject %s, want %s", id, got[id], want)
+		}
+	}
+	out := filepath.Join(dir, "attr.jsonl")
+	if r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
+		t.Fatalf("attribute: %s", r.stderr)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var ev struct {
+			ID       string   `json:"source_event_id"`
+			Subjects []string `json:"subjects"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if len(ev.Subjects) != 1 || ev.Subjects[0] != wantSubject[ev.ID] {
+			t.Errorf("attribute %s: subjects %v, want %s", ev.ID, ev.Subjects, wantSubject[ev.ID])
+		}
 	}
 }

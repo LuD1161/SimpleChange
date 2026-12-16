@@ -76,8 +76,12 @@ func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
 			// create is not in the log (before the oldest log, or after a
 			// delete with no create seen).
 			inc := rv.Incarnation
+			// The subject is the lifetime's full ARN: an IAM role, user or
+			// group is keyed by name, but its ARN carries the path its
+			// create gave, and a role re-created under another path is
+			// another ARN (timeline show prints the same).
 			out = append(out, Row{
-				Source: r.Source, SourceEventID: r.SourceEventID, Subject: r.Subject, EntityKey: r.EntityKey,
+				Source: r.Source, SourceEventID: r.SourceEventID, Subject: e.ARNOf(inc), EntityKey: r.EntityKey,
 				OccurredAt: view.FormatTime(r.OccurredAt), Action: r.Action, SourceAction: r.SourceAction,
 				Incarnation: inc, Changed: changed(rv), Flags: rv.Flags,
 				Actor: Actor{RawIdentity: r.Actor.SourceIdentity, EntityKey: rv.Actor.PersonKey},

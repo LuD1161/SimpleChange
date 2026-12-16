@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 9. Rows carry `normalizer_version` = `aws.cloudtrail/v9+d72b32fc287d`.
+Source `aws.cloudtrail`, version 10. Rows carry `normalizer_version` = `aws.cloudtrail/v10+d8b8cda5a56b`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -81,7 +81,7 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `iam.amazonaws.com` | `AttachRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `AttachUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `CreateAccessKey` | yes | grant | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys` (add, `responseElements.accessKey.accessKeyId`) | Without userName the key is for the caller itself (an IAM user or the root user). |
-| `iam.amazonaws.com` | `CreateGroup` | yes | create | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` |  |  |
+| `iam.amazonaws.com` | `CreateGroup` | yes | create | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` |  | The subject is group/<name>, as every later call names it; the response's path is kept so the lifetime gets its full ARN when read. |
 | `iam.amazonaws.com` | `CreateLoginProfile` | yes | grant | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile` (set, `true`); `passwordResetRequired` (set, `requestParameters.passwordResetRequired`) | Gives the user a console password. The password is never recorded, only that the user now has one. |
 | `iam.amazonaws.com` | `CreatePolicy` | yes | create | iam_policy `{responseElements.policy.arn}` (else `arn:{partition}:iam::{recipientAccountId}:policy/{requestParameters.policyName}`) | `policyDocument` (set, `requestParameters.policyDocument`); `defaultVersionId` (set, `responseElements.policy.defaultVersionId`) | Starts the policy's lifetime. The ARN is in the response; a failed create has none and is named from the policy name (under a path the real ARN would differ, but the call made nothing). |
 | `iam.amazonaws.com` | `CreatePolicyVersion` | yes | update | iam_policy `{requestParameters.policyArn}` | `policyVersions` (add, `responseElements.policyVersion.versionId`); `policyDocument` (set, `requestParameters.policyDocument`, only when `requestParameters.setAsDefault` is `true`); `defaultVersionId` (set, `responseElements.policyVersion.versionId`, only when `requestParameters.setAsDefault` is `true`) | Adds a version. Only a version created with setAsDefault=true changes what the policy grants; otherwise the default version, and so the effective document, stays as it was. Roles the policy is attached to are not in the record; showing the change on their timelines is a read-time join over attachment rows (not built in M1). |

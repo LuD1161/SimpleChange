@@ -189,7 +189,7 @@ type Row struct {
 	Changed      []Changed `json:"changed,omitempty"`
 	Actor        Actor     `json:"actor"`
 	Related      []string  `json:"related,omitempty"`
-	// SubjectPath is the IAM path of an IAM role or user as its create
+	// SubjectPath is the IAM path of an IAM role, user or group as its create
 	// response gives it ("/service/"). The subject itself stays name-only
 	// (role/<name>), because later calls name only the role; the reader
 	// gives each lifetime its full ARN from this.

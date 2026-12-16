@@ -49,6 +49,41 @@ var generateArgs = []string{
 	"--duplicates", "0.01", "--late", "0.02", "--poison", "0.002",
 }
 
+// optionalStories are change stories added to the corpus only when the
+// simple-events build has them, so the harness still runs on the releases
+// scripts/harness-all.sh checks (v0.2.0, v0.3.1), which predate them.
+var optionalStories = []string{"change.iam_role_path_recreated"}
+
+// withScenarios returns args with each of extra that bin lists in
+// `simple-events scenarios` appended to the --scenarios value.
+func withScenarios(t *testing.T, bin string, args []string, extra []string) []string {
+	t.Helper()
+	out, err := exec.Command(bin, "scenarios").Output()
+	if err != nil {
+		t.Fatalf("%s scenarios: %v", bin, err)
+	}
+	have := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) > 0 {
+			have[f[0]] = true
+		}
+	}
+	args = slices.Clone(args)
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "--scenarios" {
+			continue
+		}
+		for _, s := range extra {
+			if have[s] {
+				args[i+1] += "," + s
+			} else {
+				t.Logf("scenario %s: not in this simple-events build, left out", s)
+			}
+		}
+	}
+	return args
+}
+
 // m1Source is the one source M1 reads. Truth rows of other sources are out
 // of scope: reported per story as not covered, never scored as misses.
 const m1Source = "aws.cloudtrail"
@@ -166,7 +201,8 @@ func TestTimelineTruth(t *testing.T) {
 	bin := binary(t)
 	dir := t.TempDir()
 	events, truth := filepath.Join(dir, "events.jsonl"), filepath.Join(dir, "truth.jsonl")
-	gen := exec.Command(bin, append(slices.Clone(generateArgs), "-o", events, "--timeline-truth", truth)...)
+	genArgs := withScenarios(t, bin, generateArgs, optionalStories)
+	gen := exec.Command(bin, append(slices.Clone(genArgs), "-o", events, "--timeline-truth", truth)...)
 	if out, err := gen.CombinedOutput(); err != nil {
 		t.Fatalf("generate: %v\n%s", err, out)
 	}
@@ -240,7 +276,7 @@ func TestTimelineTruth(t *testing.T) {
 	line := Line{
 		Schema: "simple-change.timeline-score.v1", RunID: ids.New(), At: time.Now().UTC(),
 		Commit: gitDescribe(moduleRoot(t)), SimpleEvents: strings.TrimSpace(string(seVersion)),
-		Normalizer: rules.MustDefault().NormalizerVersion, GenerateArgs: generateArgs,
+		Normalizer: rules.MustDefault().NormalizerVersion, GenerateArgs: genArgs,
 		Machine:  map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version()},
 		Scope:    "truth rows with source " + m1Source,
 		Gates:    map[string][]string{"fail_over": append(slices.Clone(structuralOver), actorOver...), "fail_under": structuralUnder},

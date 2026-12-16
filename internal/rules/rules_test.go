@@ -12,7 +12,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v9+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v10+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -289,14 +289,15 @@ func TestWhenMatches(t *testing.T) {
 // bump would be invisible to that guard. Change the rules, bump "version"
 // in aws_cloudtrail.json, and add the new pin here.
 var pinned = map[string]string{
-	"aws.cloudtrail/v2": "561e29a2634d",
-	"aws.cloudtrail/v3": "123e409aef0e",
-	"aws.cloudtrail/v4": "1126b06c3f6f",
-	"aws.cloudtrail/v5": "60e29f897f76",
-	"aws.cloudtrail/v6": "9256bcedd95b",
-	"aws.cloudtrail/v7": "4dd8ab8c1535",
-	"aws.cloudtrail/v8": "3ae79527de2e",
-	"aws.cloudtrail/v9": "d72b32fc287d",
+	"aws.cloudtrail/v2":  "561e29a2634d",
+	"aws.cloudtrail/v3":  "123e409aef0e",
+	"aws.cloudtrail/v4":  "1126b06c3f6f",
+	"aws.cloudtrail/v5":  "60e29f897f76",
+	"aws.cloudtrail/v6":  "9256bcedd95b",
+	"aws.cloudtrail/v7":  "4dd8ab8c1535",
+	"aws.cloudtrail/v8":  "3ae79527de2e",
+	"aws.cloudtrail/v9":  "d72b32fc287d",
+	"aws.cloudtrail/v10": "d8b8cda5a56b",
 }
 
 func TestRuleVersionPinned(t *testing.T) {

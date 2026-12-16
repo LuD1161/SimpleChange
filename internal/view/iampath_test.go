@@ -32,6 +32,14 @@ func TestIAMPathIncarnations(t *testing.T) {
 	if inc, exact := e.IncarnationOfARN("arn:aws:iam::111111111111:role/other/app"); exact || inc.ID != e.Incarnations[0].ID {
 		t.Errorf("other: %+v %v", inc, exact)
 	}
+	for i, want := range []string{role, "arn:aws:iam::111111111111:role/service/app", "arn:aws:iam::111111111111:role/batch/app"} {
+		if got := e.ARNOf(e.Incarnations[i].ID); got != want {
+			t.Errorf("ARNOf(%s) = %s, want %s", e.Incarnations[i].ID, got, want)
+		}
+	}
+	if got := e.ARNOf(""); got != role {
+		t.Errorf("ARNOf outside any lifetime = %s", got)
+	}
 	known := Build("o", role, rows[2:], NewCoverage(nil), nil, nil)
 	if inc, _ := known.IncarnationOfARN("arn:aws:iam::111111111111:role/other/app"); inc != nil {
 		t.Errorf("no lifetime can be that ARN: %+v", inc)

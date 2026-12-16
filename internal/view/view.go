@@ -88,7 +88,7 @@ type Incarnation struct {
 	StartKnown bool       `json:"start_known"`
 	Start      time.Time  `json:"start"`
 	Ended      *time.Time `json:"ended,omitempty"`
-	// ARN is the lifetime's full ARN. For an IAM role or user it carries the
+	// ARN is the lifetime's full ARN. For an IAM role, user or group it carries the
 	// path its create response gave (role/<path>/<name>), so it matches the
 	// sessionIssuer.arn of the role's sessions; PathUnknown is set when no
 	// create of this lifetime was read, and ARN is then name-only.
@@ -170,6 +170,22 @@ func (e *Entity) IncarnationOfARN(arn string) (inc *Incarnation, exact bool) {
 		}
 	}
 	return nil, false
+}
+
+// ARNOf returns the full ARN of the lifetime with id incID: for an IAM role,
+// user or group, the ARN with the path its create gave (role/<path>/<name>),
+// which is what a reader of one lifetime means by the subject. With no such
+// lifetime (a failed call outside any), or a path not known, it returns the
+// subject, which is name-only for those kinds.
+func (e *Entity) ARNOf(incID string) string {
+	if incID != "" {
+		for i := range e.Incarnations {
+			if e.Incarnations[i].ID == incID && e.Incarnations[i].ARN != "" {
+				return e.Incarnations[i].ARN
+			}
+		}
+	}
+	return e.Subject
 }
 
 // Current returns the latest incarnation, or nil.
@@ -464,7 +480,7 @@ func (b *builder) newIncarnation(id string, r *timeline.Row, startKnown bool) {
 	inc := Incarnation{ID: id, StartKnown: startKnown, Start: r.OccurredAt, ARN: r.Subject}
 	if _, _, iam := entitykey.SplitIAMPath(r.Subject); iam {
 		// The path is known only from the create response (CreateRole,
-		// CreateUser); every later call names the role or user alone.
+		// CreateUser, CreateGroup); every later call names the name alone.
 		if r.Action == "create" && r.SubjectPath != "" {
 			inc.ARN = entitykey.WithIAMPath(r.Subject, r.SubjectPath)
 		} else {

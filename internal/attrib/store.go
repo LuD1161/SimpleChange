@@ -7,8 +7,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
+	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
 // EventSchema names the JSON form of Event.
@@ -66,6 +68,9 @@ func AttributeStore(ctx context.Context, st store.Store, org string, eng *Engine
 		if err != nil {
 			return nil, fmt.Errorf("attrib: %w", err)
 		}
+		if _, _, iam := entitykey.SplitIAMPath(s); iam {
+			setLifetimeARNs(org, s, rows)
+		}
 		for i := range rows {
 			k := rows[i].EventKey()
 			byEvent[k] = append(byEvent[k], rows[i])
@@ -87,4 +92,22 @@ func AttributeStore(ctx context.Context, st store.Store, org string, eng *Engine
 		return cmp.Or(a.OccurredAt.Compare(b.OccurredAt), cmp.Compare(a.SourceEventID, b.SourceEventID), cmp.Compare(a.SourceTenant, b.SourceTenant))
 	})
 	return out, nil
+}
+
+// setLifetimeARNs gives each row of an IAM role, user or group the full ARN
+// of the lifetime it falls in (role/<path>/<name>, from the create that
+// started it), as timeline show and export name it. The rows are keyed by
+// name; only the derived view knows the lifetimes.
+func setLifetimeARNs(org, subject string, rows []timeline.Row) {
+	ent := view.Build(org, subject, rows, view.NewCoverage(nil), nil, nil)
+	arn := make(map[timeline.EventKey]string, len(ent.Rows))
+	for i := range ent.Rows {
+		rv := &ent.Rows[i]
+		arn[rv.Row.EventKey()] = ent.ARNOf(rv.Incarnation)
+	}
+	for i := range rows {
+		if a, ok := arn[rows[i].EventKey()]; ok {
+			rows[i].Subject = a
+		}
+	}
 }

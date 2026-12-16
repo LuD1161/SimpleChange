@@ -210,3 +210,32 @@ func TestCoverageGapBefore(t *testing.T) {
 	}
 	validate(t, buf.Bytes())
 }
+
+// TestIAMPathSubject: a role keyed by name is exported under each
+// lifetime's full ARN (path included), the entity key staying name-only;
+// a lifetime whose create was not read keeps the name-only ARN.
+func TestIAMPathSubject(t *testing.T) {
+	const role = "arn:aws:iam::111111111111:role/app"
+	row := func(id string, m int, action, path string) timeline.Row {
+		r := mk(id, m, action, timeline.Changed{Path: "p", AfterKnown: true})
+		r.Subject, r.EntityKey, r.EntityType, r.SubjectPath = role, "aws:"+role, "iam_role", path
+		return r
+	}
+	rows := []timeline.Row{row("u0", 0, "update", ""), row("d0", 1, "delete", ""), row("c1", 2, "create", "/service/"),
+		row("u1", 3, "update", ""), row("d1", 4, "delete", ""), row("c2", 5, "create", "/app/")}
+	got := map[string]string{}
+	for _, r := range Rows([]*view.Entity{view.Build("o", role, rows, view.NewCoverage(nil), nil, nil)}, nil) {
+		got[r.SourceEventID] = r.Subject
+		if r.EntityKey != "aws:"+role {
+			t.Errorf("%s: entity key %s", r.SourceEventID, r.EntityKey)
+		}
+	}
+	want := map[string]string{"u0": role, "d0": role,
+		"c1": "arn:aws:iam::111111111111:role/service/app", "u1": "arn:aws:iam::111111111111:role/service/app", "d1": "arn:aws:iam::111111111111:role/service/app",
+		"c2": "arn:aws:iam::111111111111:role/app/app"}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("%s: subject %s, want %s", id, got[id], w)
+		}
+	}
+}

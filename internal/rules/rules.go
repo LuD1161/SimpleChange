@@ -131,7 +131,7 @@ type Subject struct {
 	ArnField string `json:"arn_field,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
 	// IAMPath names a record field holding the IAM path of the subject
-	// (a create response's role.path or user.path). The subject stays
+	// (a create response's role.path, user.path or group.path). The subject stays
 	// name-only, as every later call names it; the path is kept on the row
 	// so the reader can give the lifetime its full ARN.
 	IAMPath string `json:"iam_path,omitempty"`

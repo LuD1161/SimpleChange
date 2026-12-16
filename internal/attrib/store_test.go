@@ -125,3 +125,29 @@ type noSessions struct{ *store.Memory }
 func (noSessions) Sessions(context.Context, string) ([]timeline.Session, error) {
 	return nil, errors.New("down")
 }
+
+// TestStoreIAMPathSubjects: an attributed event names the role by its
+// lifetime's full ARN, as export does; a role re-created under another
+// path gets the new ARN.
+func TestStoreIAMPathSubjects(t *testing.T) {
+	m := store.NewMemory()
+	role := func(id, action, path string, sec int) timeline.Row {
+		r := userRow(id, "x", action, "", sec)
+		r.Subject, r.EntityKey, r.SubjectPath = "arn:aws:iam::111111111111:role/app", "aws:arn:aws:iam::111111111111:role/app", path
+		return r
+	}
+	put(t, m, role("c1", "create", "/service/", 1), role("u1", "update", "", 2), role("d1", "delete", "", 3), role("c2", "create", "/app/", 4))
+	evs, err := AttributeStore(ctx, m, "o", New(Options{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"c1": "role/service/app", "u1": "role/service/app", "d1": "role/service/app", "c2": "role/app/app"}
+	if len(evs) != len(want) {
+		t.Fatalf("%d events", len(evs))
+	}
+	for _, ev := range evs {
+		if len(ev.Subjects) != 1 || ev.Subjects[0] != "arn:aws:iam::111111111111:"+want[ev.SourceEventID] {
+			t.Errorf("%s: %v", ev.SourceEventID, ev.Subjects)
+		}
+	}
+}
