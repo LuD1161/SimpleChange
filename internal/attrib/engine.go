@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -86,9 +87,14 @@ type Options struct {
 	Sessions []timeline.Session
 	Managed  ManagedIndex // nil means NoState
 	Owners   Owners       // nil means no IAM user has an owner
-	// PlatformRoles are role names of the platform's own automation.
-	PlatformRoles []string
-	Tel           *Telemetry // nil switches telemetry off
+	// PlatformRoleARNs are the registered ARNs of the roles the platform's
+	// own remediation automation uses (design-v1 §6, "No fighting itself"):
+	// arn:aws:iam::<account>:role/<path><name>, one per account. A session
+	// matches only when its issuer is one of these ARNs; a role of the same
+	// name in another account, or under another path, is not the platform.
+	// Use PlatformRoleKey to check one.
+	PlatformRoleARNs []string
+	Tel              *Telemetry // nil switches telemetry off
 }
 
 // New builds an engine.
@@ -101,8 +107,10 @@ func New(o Options) *Engine {
 	if e.owners == nil {
 		e.owners = OwnerMap(nil)
 	}
-	for _, r := range o.PlatformRoles {
-		e.platform[r] = true
+	for _, arn := range o.PlatformRoleARNs {
+		if k, err := PlatformRoleKey(arn); err == nil {
+			e.platform[k] = true
+		}
 	}
 	e.byKey = make([]int32, len(o.Sessions))
 	for i := range o.Sessions {
@@ -204,9 +212,9 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		acct := accountOf(a.SourceIdentity)
 		return Result{ActorKind: KindRoot, ActorID: acct, Confidence: High, Rule: RuleRoot,
 			Evidence: []string{"the account root user of " + acct + " made the call; root is a shared credential, so the person is not known"}}
-	case a.IssuerARN != "" && e.platform[roleName(a.IssuerARN)]:
-		return Result{ActorKind: KindAutomation, ActorID: roleName(a.IssuerARN), Confidence: High, Rule: RulePlatformRole,
-			Evidence: []string{"a session of " + a.IssuerARN + ", configured as the platform's own automation role"}}
+	case e.isPlatform(a.IssuerARN):
+		return Result{ActorKind: KindAutomation, ActorID: roleName(a.IssuerARN), Confidence: High, Rule: RulePlatformRole, ActorIsPlatform: true,
+			Evidence: []string{"a session of " + a.IssuerARN + ", the registered ARN of the platform's own remediation role"}}
 	}
 	if r, ok := ssoSession(a); ok {
 		return r
@@ -246,6 +254,29 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		return unattributed(ReasonNoIdentity, "the record carries no identity type")
 	}
 	return unattributed(ReasonNoRule, "no rule covers identity type "+a.Type+" ("+a.SourceIdentity+")")
+}
+
+// PlatformRoleKey checks that arn is an IAM role ARN and returns the key the
+// engine matches session issuers on (the normalised ARN, path included).
+func PlatformRoleKey(arn string) (string, error) {
+	k, err := entitykey.AWS(arn)
+	if err != nil {
+		return "", fmt.Errorf("platform role %q: %w", arn, err)
+	}
+	if !strings.HasPrefix(k, "aws:arn:") || !strings.Contains(k, ":iam::") || !strings.Contains(k, ":role/") {
+		return "", fmt.Errorf("platform role %q is not an IAM role ARN (arn:aws:iam::<account>:role/<name>)", arn)
+	}
+	return k, nil
+}
+
+// isPlatform reports whether a session's issuer is a registered platform
+// role ARN.
+func (e *Engine) isPlatform(issuer string) bool {
+	if issuer == "" || len(e.platform) == 0 {
+		return false
+	}
+	k, err := entitykey.AWS(issuer)
+	return err == nil && e.platform[k]
 }
 
 func (e *Engine) awsService(a *timeline.Actor) Result {

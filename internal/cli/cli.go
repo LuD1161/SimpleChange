@@ -111,7 +111,7 @@ type attribFlags struct {
 }
 
 func (a *attribFlags) registerAttrib(fs *flag.FlagSet) {
-	fs.Var(&a.platformRoles, "platform-role", "name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several")
+	fs.Var(&a.platformRoles, "platform-role", "ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account")
 	fs.StringVar(&a.owners, "owners", "", "JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it")
 	fs.StringVar(&a.config, "config", config.Default, "config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config")
 }
@@ -148,11 +148,16 @@ func (a *attribFlags) engine(e *env, st store.Store, org string) (*attrib.Engine
 			return nil, err
 		}
 	}
+	for _, arn := range a.platformRoles {
+		if _, err := attrib.PlatformRoleKey(arn); err != nil {
+			return nil, usageError{"--platform-role: " + err.Error()}
+		}
+	}
 	managed, err := a.managed(e)
 	if err != nil {
 		return nil, err
 	}
-	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Managed: managed, Owners: owners, PlatformRoles: a.platformRoles, Tel: e.attribTel})
+	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Managed: managed, Owners: owners, PlatformRoleARNs: a.platformRoles, Tel: e.attribTel})
 }
 
 type attributeOpts struct {
@@ -232,7 +237,7 @@ func Commands() []*Command {
 			Name: "timeline attribute",
 			Summary: "Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags. " +
 				"An event no rule can attribute says so, with the reason. Rules and confidence: docs/attribution.md.",
-			Example: "simple-change timeline attribute --platform-role remediation-bot --out attribution.jsonl",
+			Example: "simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/remediation-bot --out attribution.jsonl",
 			flags: func(fs *flag.FlagSet) any {
 				o := &attributeOpts{}
 				o.register(fs)

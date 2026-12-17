@@ -31,7 +31,7 @@ func FromResult(r *attrib.Result) Attribution {
 		ActorKind: string(r.ActorKind), ActorID: r.ActorID, Ref: r.Ref, Commit: r.Commit, PersonKey: r.PersonKey,
 		Confidence: string(r.Confidence), Rule: r.Rule, Path: r.Path, Via: r.Via, Evidence: r.Evidence,
 		UnattributedReason: r.Unattributed, ClickOps: r.ClickOps, ManagedInCode: string(r.ManagedInCode),
-		PlannedInCode: string(r.PlannedInCode), CodeAddress: r.CodeAddress, Engine: EngineAttrib,
+		PlannedInCode: string(r.PlannedInCode), CodeAddress: r.CodeAddress, ActorIsPlatform: r.ActorIsPlatform, Engine: EngineAttrib,
 	}
 	if a.Evidence == nil {
 		a.Evidence = []string{}

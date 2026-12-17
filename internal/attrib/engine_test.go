@@ -142,7 +142,7 @@ func TestFixtureSidecars(t *testing.T) {
 		}
 	}
 	tel := &Telemetry{}
-	eng := New(Options{Sessions: sessions, Managed: managed, PlatformRoles: []string{"remediation-bot"}, Tel: tel,
+	eng := New(Options{Sessions: sessions, Managed: managed, PlatformRoleARNs: []string{"arn:aws:iam::111111111111:role/remediation-bot"}, Tel: tel,
 		Owners: OwnerMap{"arn:aws:iam::111111111111:user/deploy-legacy": "priya.sharma@example.com"}})
 	for _, f := range fs {
 		t.Run(f.name, func(t *testing.T) {

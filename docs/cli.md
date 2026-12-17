@@ -80,7 +80,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -owners string
     	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
   -platform-role value
-    	name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several
+    	ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
@@ -116,7 +116,7 @@ simple-change timeline export --out pred.jsonl
 Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags. An event no rule can attribute says so, with the reason. Rules and confidence: docs/attribution.md.
 
 ```bash
-simple-change timeline attribute --platform-role remediation-bot --out attribution.jsonl
+simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/remediation-bot --out attribution.jsonl
 ```
 
 ```text
@@ -131,7 +131,7 @@ simple-change timeline attribute --platform-role remediation-bot --out attributi
   -owners string
     	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
   -platform-role value
-    	name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several
+    	ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
@@ -183,7 +183,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
   -owners string
     	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
   -platform-role value
-    	name of a role the platform's own automation uses; its changes are attributed to it. Repeat for several
+    	ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -reload duration
     	how often to check the state file for new rows (default 2s)
   -state string

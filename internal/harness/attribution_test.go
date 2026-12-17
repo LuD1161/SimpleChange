@@ -67,7 +67,7 @@ var truthKind = map[string]attrib.ActorKind{
 // loadWorld reads the generator's world: IAM user owner tags, the platform
 // role, and its Terraform states through the same index the CLI uses
 // (accounts derived from the ARNs in each state).
-func loadWorld(t *testing.T, dir string, tel *tfstate.Telemetry) (*tfstate.Index, attrib.OwnerMap, string) {
+func loadWorld(t *testing.T, dir string, tel *tfstate.Telemetry) (*tfstate.Index, attrib.OwnerMap, []string) {
 	t.Helper()
 	var w struct {
 		RemediationRole string `json:"remediation_role"`
@@ -101,7 +101,14 @@ func loadWorld(t *testing.T, dir string, tel *tfstate.Telemetry) (*tfstate.Index
 	if err != nil {
 		t.Fatal(err)
 	}
-	return idx, owners, w.RemediationRole
+	// The platform role is registered by ARN, one per account of the world
+	// (design-v1 §6).
+	var platform []string
+	for a := range w.Accounts {
+		platform = append(platform, "arn:aws:iam::"+a+":role/"+w.RemediationRole)
+	}
+	slices.Sort(platform)
+	return idx, owners, platform
 }
 
 // tally counts one class of results.
@@ -177,7 +184,7 @@ func TestAttributionTruth(t *testing.T) {
 		t.Fatalf("world: %v\n%s", err, out)
 	}
 	tfTel := &tfstate.Telemetry{}
-	idx, owners, platformRole := loadWorld(t, world, tfTel)
+	idx, owners, platformRoles := loadWorld(t, world, tfTel)
 
 	actors := map[string]timeline.Actor{}
 	attribute := func(in, state string) ([]attrib.Event, map[string]map[string]uint64) {
@@ -199,7 +206,7 @@ func TestAttributionTruth(t *testing.T) {
 			}
 		}
 		tel := &attrib.Telemetry{}
-		eng, err := attrib.NewForStore(context.Background(), m, "local", attrib.Options{Managed: idx, Owners: owners, PlatformRoles: []string{platformRole}, Tel: tel})
+		eng, err := attrib.NewForStore(context.Background(), m, "local", attrib.Options{Managed: idx, Owners: owners, PlatformRoleARNs: platformRoles, Tel: tel})
 		if err != nil {
 			t.Fatal(err)
 		}

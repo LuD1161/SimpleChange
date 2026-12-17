@@ -24,7 +24,7 @@ func TestAttribute(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "out", "attr.jsonl")
-	r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", tel, "--platform-role", "remediation-bot", "--owners", owners, "--out", out)
+	r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", tel, "--platform-role", "arn:aws:iam::111111111111:role/remediation-bot", "--owners", owners, "--out", out)
 	if r.code != 0 || !strings.Contains(r.stderr, "attributed 16 events: 2 unattributed, 2 ClickOps") {
 		t.Fatalf("attribute: %d %s", r.code, r.stderr)
 	}

@@ -45,6 +45,10 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 `AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>` or, for repos created, renamed or transferred after 2026-07-15 and for repos that opt in, the immutable `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>`. Both forms give the repo as `owner/repo` and the ref, at high confidence. The immutable form also gives `owner_id` and `repo_id`, which GitHub never reuses, so they tell a re-created repo apart from the old one ([real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)). If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
 
+## The platform's own changes
+
+The platform's remediation role is registered by its ARN (`--platform-role arn:aws:iam::<account>:role/<name>`, once per account), as design-v1 §6 asks. A session whose issuer is a registered ARN is attributed to the platform (rule `platform_role`, high) and the result carries `actor_is_platform: true`, so detection can ignore the platform's own fixes. The match is on the full ARN: a role with the same name in another account, or under another path, is not the platform.
+
 ## Path, ClickOps and planned in code
 
 - **Path:** `aws_service`, `console`, `ci`, or `api`. Console detection uses the top-level `sessionCredentialFromConsole` field. S3 records never carry that field, so on S3 the console's `additionalEventData.referrer` and its user agent (a browser agent in brackets, or the S3 console's own `[S3Console/…]` on older records) are read instead. Otherwise the user agent is used only for records older than event version 1.08, which lack the field. Console user agents are the sign-in and console service names, a browser, and a service console's own product token (`S3Console/…`, `AWS<Service>Console/…`); SDK and CLI agents never match.

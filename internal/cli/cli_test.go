@@ -226,6 +226,8 @@ func TestUsageAndErrors(t *testing.T) {
 		{"timeline", "show", "--state", bad, "--telemetry", "off", "--entity", "x"},
 		{"timeline", "export", "--state", state, "--telemetry", "off", "--out", filepath.Join(bad, "x")},
 		{"timeline", "export", "--state", state, "--telemetry", "off", "--cpuprofile", filepath.Join(dir, "no", "such", "dir", "cpu")},
+		// The platform role is registered by ARN; a bare name would match a role of that name in any account.
+		{"timeline", "attribute", "--state", state, "--telemetry", "off", "--platform-role", "remediation-bot"},
 	} {
 		if r := sc(t, args...); r.code == 0 {
 			t.Errorf("%v succeeded", args)

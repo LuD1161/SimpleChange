@@ -66,7 +66,7 @@ func TestRules(t *testing.T) {
 		{EventID: "loop", Kind: timeline.SessionAssumeRole, AccessKeyID: "ASIALOOP", IssuedAt: t0, RoleARN: "arn:aws:iam::111111111111:role/r",
 			Caller: timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIALOOP", AssertedIdentity: "x"}},
 	}
-	eng := New(Options{Sessions: sessions, Owners: OwnerMap{user: "ana@example.com"}, PlatformRoles: []string{"remediation-bot"}})
+	eng := New(Options{Sessions: sessions, Owners: OwnerMap{user: "ana@example.com"}, PlatformRoleARNs: []string{"arn:aws:iam::111111111111:role/remediation-bot"}})
 	cases := []struct {
 		name   string
 		actor  timeline.Actor
@@ -230,5 +230,41 @@ func TestInputOf(t *testing.T) {
 	}
 	if r := webIdentity(gh, "workflow:x", "how"); r.Rule != RuleWebIdentity {
 		t.Errorf("non-repo GitHub subject: %+v", r)
+	}
+}
+
+// The platform role is matched on its registered ARN (design-v1 §6: "the
+// platform's remediation role ARN is registered; CloudTrail events from it
+// get actor_is_platform=true"). Drift-audit repro D10: a role named
+// remediation-bot in a foreign account wrote to our bucket and was taken for
+// the platform, because only the role name was compared. Synthetic ids.
+func TestPlatformRoleByARN(t *testing.T) {
+	const registered = "arn:aws:iam::111111111111:role/remediation-bot"
+	eng := New(Options{PlatformRoleARNs: []string{registered}})
+	session := func(issuer string) Input {
+		return Input{Tenant: "111111111111", OccurredAt: t0, Write: true, Actor: timeline.Actor{Type: "AssumedRole",
+			SourceIdentity: "arn:aws:sts::" + accountOf(issuer) + ":assumed-role/remediation-bot/fix-1", IssuerARN: issuer, AssertedIdentity: "fix-1"}}
+	}
+	got := eng.Attribute(session(registered))
+	if got.Rule != RulePlatformRole || !got.ActorIsPlatform || got.Confidence != High {
+		t.Errorf("registered ARN: %+v, want the platform", got)
+	}
+	for _, issuer := range []string{
+		"arn:aws:iam::333333333333:role/remediation-bot",     // same name, foreign account
+		"arn:aws:iam::111111111111:role/ops/remediation-bot", // same name, another path
+		"arn:aws:iam::111111111111:role/remediation-bot-2",
+	} {
+		if got := eng.Attribute(session(issuer)); got.Rule == RulePlatformRole || got.ActorIsPlatform {
+			t.Errorf("%s: %+v, want not the platform", issuer, got)
+		}
+	}
+	// No other rule sets the flag.
+	if got := New(Options{}).Attribute(session(registered)); got.ActorIsPlatform {
+		t.Errorf("no platform registered: %+v", got)
+	}
+	for _, bad := range []string{"remediation-bot", "arn:aws:iam::111111111111:user/remediation-bot", "arn:aws:s3:::remediation-bot"} {
+		if _, err := PlatformRoleKey(bad); err == nil {
+			t.Errorf("PlatformRoleKey(%q) accepted a value that is not a role ARN", bad)
+		}
 	}
 }

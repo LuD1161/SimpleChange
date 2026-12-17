@@ -92,6 +92,7 @@ type Attribution struct {
 	ManagedInCode      string   `json:"managed_in_code"`
 	PlannedInCode      string   `json:"planned_in_code"`
 	CodeAddress        string   `json:"code_address,omitempty"`
+	ActorIsPlatform    bool     `json:"actor_is_platform"`
 	// Engine names what produced this attribution, so a reader can tell the
 	// stand-in from the real engine. It is not part of the engine's result.
 	Engine string `json:"engine"`

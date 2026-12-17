@@ -105,6 +105,11 @@ type Result struct {
 	CodeAddress   string `json:"code_address,omitempty"`
 	// PlannedInCode: a change to a resource in Terraform state, made by CI.
 	PlannedInCode Tri `json:"planned_in_code"`
+	// ActorIsPlatform is set when the actor is the platform's own
+	// remediation role: the caller's session was issued by a registered
+	// platform role ARN (design-v1 §2 and §6). Detection ignores such
+	// changes by default, so the platform never reacts to its own fixes.
+	ActorIsPlatform bool `json:"actor_is_platform"`
 }
 
 // Attributed reports whether an actor was named.
@@ -176,7 +181,7 @@ var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCr
 var RuleDocs = map[string][2]string{
 	RuleAWSService:        {"high", "An AWS service: identity type AWSService, or a session of a service-linked role (issuer under /aws-service-role/). Actor: the service principal."},
 	RuleRoot:              {"high", "The account root user. Actor: the account id. The person behind root is not known."},
-	RulePlatformRole:      {"high", "A session of a role named with --platform-role: the platform's own remediation automation."},
+	RulePlatformRole:      {"high", "A session whose issuer is a role ARN registered with --platform-role: the platform's own remediation automation. Matched on the full ARN, so a role of the same name in another account is not the platform. Sets actor_is_platform."},
 	RuleSSOSession:        {"high", "An IAM Identity Center session: the issuer is an AWSReservedSSO_ role under the reserved path /aws-reserved/sso.amazonaws.com/, which only Identity Center can create, and the session name is the user name Identity Center set. Console and CLI alike. A role merely named AWSReservedSSO_ elsewhere does not match."},
 	RuleGitHubOIDC:        {"high", "A GitHub Actions OIDC session: the call's access key was issued by AssumeRoleWithWebIdentity from token.actions.githubusercontent.com, whose token subject repo:<owner>/<repo>:ref:<ref>, or the immutable repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>, names the repo and ref (ids are stripped from the repo name and kept as owner_id and repo_id). The assume call itself matches too."},
 	RuleSAMLSession:       {"high", "A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted."},
