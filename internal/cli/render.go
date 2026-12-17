@@ -25,6 +25,12 @@ func writeJSON(w io.Writer, e *view.Entity, only *view.Incarnation, who map[stri
 	}{*e, who}
 	if only != nil {
 		out.Incarnations = []view.Incarnation{*only}
+		out.RelatedRows = nil
+		for _, rr := range e.RelatedRows {
+			if rr.Lifetime == only.ID {
+				out.RelatedRows = append(out.RelatedRows, rr)
+			}
+		}
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -71,8 +77,17 @@ func render(w io.Writer, e *view.Entity, only *view.Incarnation, o renderOpts) e
 	for i := range e.Rows {
 		r.byID[e.Rows[i].Row.SourceEventID] = &e.Rows[i]
 	}
+	for i := range e.RelatedRows {
+		if id := e.RelatedRows[i].Row.Row.SourceEventID; r.byID[id] == nil {
+			r.byID[id] = &e.RelatedRows[i].Row
+		}
+	}
 	b := &r.b
-	fmt.Fprintf(b, "%s  (%s, %s)\n", e.Subject, e.EntityType, e.EntityKey)
+	if len(e.Rows) == 0 {
+		fmt.Fprintf(b, "%s  (no rows of its own)\n", safe(e.Subject))
+	} else {
+		fmt.Fprintf(b, "%s  (%s, %s)\n", e.Subject, e.EntityType, e.EntityKey)
+	}
 	if e.CoveredFrom != nil {
 		fmt.Fprintf(b, "coverage from %s\n", view.FormatTime(*e.CoveredFrom))
 	}
@@ -107,6 +122,7 @@ func render(w io.Writer, e *view.Entity, only *view.Incarnation, o renderOpts) e
 			fmt.Fprintf(b, "  incarnation id %s\n", inc.ID)
 		}
 		r.rows(e, inc.Rows)
+		r.related(e, inc.ID)
 	}
 	if only == nil {
 		var outside []int
@@ -119,9 +135,33 @@ func render(w io.Writer, e *view.Entity, only *view.Incarnation, o renderOpts) e
 			b.WriteString("\noutside any lifetime\n")
 			r.rows(e, outside)
 		}
+		r.related(e, "")
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// related prints the rows of other entities that name this one in related
+// and fall in the lifetime id ("" for none open), each marked with the
+// entity it is on. They are not this entity's changes.
+func (r *renderer) related(e *view.Entity, id string) {
+	first := true
+	for i := range e.RelatedRows {
+		rr := &e.RelatedRows[i]
+		if rr.Lifetime != id {
+			continue
+		}
+		if first {
+			if id == "" {
+				r.b.WriteString("\nrelated rows outside any lifetime\n")
+			}
+			r.b.WriteString("  related: rows on other entities that name this one (not changes of this entity)\n")
+			first = false
+		}
+		r.lastActor = ""
+		fmt.Fprintf(&r.b, "  %s  via %s %s\n", view.FormatTime(rr.Row.Row.OccurredAt), rr.ViaType, safe(rr.ViaSubject))
+		r.row(&rr.Row, "      ", "        ", true)
+	}
 }
 
 func ambiguous(rv *view.RowView) bool { return slices.Contains(rv.Flags, view.FlagOrderAmbiguous) }

@@ -1,0 +1,15 @@
+arn:aws:iam::111111111111:root  (no rows of its own)
+
+related rows outside any lifetime
+  related: rows on other entities that name this one (not changes of this entity)
+  2026-10-29T14:04:35Z  via iam_access_key AKIAEXAMPLEJDAFGT2L4
+      create   CreateAccessKey
+        by arn:aws:iam::111111111111:root  [root 111111111111, high, ClickOps]
+        attribution: rule root, path console, managed in code unknown, planned in code no
+          - the account root user of 111111111111 made the call; root is a shared credential, so the person is not known
+          - the record says the credentials came from a console session (sessionCredentialFromConsole)
+        identity: type Root; evidence sessionCredentialFromConsole
+        resolution: kind root, confidence none: the account root user, not a person
+        event 08dde14d-aada-4fb6-8758-9eb0dd265540  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+        raw ../../fixtures/cloudtrail/root_create_access_key.json#1
+        related: arn:aws:iam::111111111111:root

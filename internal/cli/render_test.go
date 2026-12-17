@@ -171,7 +171,7 @@ func TestRenderCases(t *testing.T) {
 		t.Errorf("the rule set's secret-field guard: %v", err)
 	}
 	// Without a guard function every path is printable.
-	if got := renderText(t, &view.Entity{}, renderOpts{}); !strings.HasPrefix(got, "  (, )") {
+	if got := renderText(t, &view.Entity{}, renderOpts{}); !strings.HasPrefix(got, "  (no rows of its own)") {
 		t.Errorf("empty entity: %q", got)
 	}
 }

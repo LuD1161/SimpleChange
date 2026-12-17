@@ -50,6 +50,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `read.order_ambiguous` | Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order; and failed rows that share the second of a create or delete of their entity. |
 | `read.failed_order_ambiguous` | Of order_ambiguous, failed rows in the second of a create or delete of their entity: placed in the lifetime that create or delete starts or ends, but the log cannot show whether they ran inside it. |
 | `read.failed_outside_lifetime` | Failed rows that no lifetime covers: no lifetime was open at their time, and none started or ended in their second. |
+| `read.related_rows` | Rows of other entities that `timeline show` listed with an entity because they name it in `related`, such as an access key's rows on its user's timeline. They are not the entity's rows and are not in `read.rows`. |
 | `read.actor_high` | Success rows whose actor resolves to a person at high confidence. |
 | `read.actor_low` | Success rows with only a self-asserted, low-confidence suggestion. |
 | `read.actor_none` | Success rows with no linkable actor. |

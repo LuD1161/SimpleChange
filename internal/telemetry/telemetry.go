@@ -177,6 +177,9 @@ type Read struct {
 	ActorNone             atomic.Uint64 // success rows with no linkable actor
 	ExportedRows          atomic.Uint64 // rows written by export
 	ExportSkippedFail     atomic.Uint64 // failed-outcome rows export leaves out
+	// rows of other entities shown with an entity because they name it in
+	// related (an access key's rows on its user's timeline)
+	RelatedRows atomic.Uint64
 }
 
 // Run describes the run a summary belongs to, so its numbers can be
@@ -319,6 +322,7 @@ func Fields() [][2]string {
 		{"read.order_ambiguous", "Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order; and failed rows that share the second of a create or delete of their entity."},
 		{"read.failed_order_ambiguous", "Of order_ambiguous, failed rows in the second of a create or delete of their entity: placed in the lifetime that create or delete starts or ends, but the log cannot show whether they ran inside it."},
 		{"read.failed_outside_lifetime", "Failed rows that no lifetime covers: no lifetime was open at their time, and none started or ended in their second."},
+		{"read.related_rows", "Rows of other entities that `timeline show` listed with an entity because they name it in `related`, such as an access key's rows on its user's timeline. They are not the entity's rows and are not in `read.rows`."},
 		{"read.actor_high", "Success rows whose actor resolves to a person at high confidence."},
 		{"read.actor_low", "Success rows with only a self-asserted, low-confidence suggestion."},
 		{"read.actor_none", "Success rows with no linkable actor."},
@@ -396,7 +400,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"trail_stops": rd.TrailStops.Load(), "trail_stops_recorded": rd.TrailStopsRecorded.Load(),
 			"order_ambiguous": rd.OrderAmbiguous.Load(), "failed_order_ambiguous": rd.FailedOrderAmbiguous.Load(), "failed_outside_lifetime": rd.FailedOutsideLifetime.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
 			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(),
-			"export_skipped_failed": rd.ExportSkippedFail.Load(),
+			"export_skipped_failed": rd.ExportSkippedFail.Load(), "related_rows": rd.RelatedRows.Load(),
 		}
 		b := rd.Befores.Load()
 		s.Shares["before_unknown"] = share(b-rd.BeforeKnown.Load(), b)

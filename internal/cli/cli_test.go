@@ -92,7 +92,8 @@ func TestGoldenFixtures(t *testing.T) {
 	golden(t, "fixtures.pred.jsonl", r.stdout)
 	for _, entity := range []string{
 		"arn:aws:s3:::example-prod-scratch",
-		"AKIAEXAMPLEJDAFGT2L4", // the root user's access key: its own entity, root in related
+		"AKIAEXAMPLEJDAFGT2L4",           // the root user's access key: its own entity, root in related
+		"arn:aws:iam::111111111111:root", // lists that key's row, marked related
 		"arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
 	} {
 		r = sc(t, "timeline", "show", "--state", state, "--telemetry", tel, "--entity", entity)
@@ -113,8 +114,27 @@ func TestGoldenFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 6 {
-		t.Fatalf("%d telemetry lines, want 6", len(lines))
+	if len(lines) != 7 {
+		t.Fatalf("%d telemetry lines, want 7", len(lines))
+	}
+	// The root user's show lists its key's row as related, and counts it.
+	related := 0
+	for _, l := range lines {
+		var show struct {
+			Read map[string]uint64 `json:"read"`
+		}
+		if err := json.Unmarshal([]byte(l), &show); err != nil {
+			t.Fatal(err)
+		}
+		if n := show.Read["related_rows"]; n > 0 {
+			related++
+			if n != 1 || show.Read["rows"] != 0 {
+				t.Errorf("root show telemetry %v", show.Read)
+			}
+		}
+	}
+	if related != 1 {
+		t.Errorf("%d shows counted related rows, want 1 (the root user's)", related)
 	}
 	var first struct {
 		Ingest map[string]uint64 `json:"ingest"`

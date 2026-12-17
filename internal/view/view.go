@@ -6,6 +6,7 @@
 package view
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,6 +115,14 @@ type Entity struct {
 	EntityType   string        `json:"entity_type"`
 	Rows         []RowView     `json:"rows"`
 	Incarnations []Incarnation `json:"incarnations"`
+	// RelatedRows are rows of other entities that name this one in related,
+	// such as an access key's create, update and delete for its user (hub
+	// ADR-0002: the owner of a nested noun goes in related, "so the user's
+	// timeline still lists the key"). They are shown with the entity, but
+	// are not its rows: they never start or end its lifetimes, never give
+	// its before values, and export and attribution never read them. Only
+	// Reader.WithRelated fills them.
+	RelatedRows []RelatedRow `json:"related_rows,omitempty"`
 	// CoveredFrom is the start of the earliest coverage of the entity's
 	// streams; nothing before it was read.
 	CoveredFrom *time.Time `json:"covered_from,omitempty"`
@@ -864,6 +873,89 @@ func (rd *Reader) coverage(ctx context.Context, org string) (*Coverage, []string
 		rd.Tel.TrailStopsRecorded.Add(uint64(windows - gaps))
 	}
 	return cov, subjects, nil
+}
+
+// RelatedRow is a row of another entity that names this one in related.
+type RelatedRow struct {
+	// Via names the entity the row is on: its entity type and subject.
+	ViaType    string `json:"via_entity_type"`
+	ViaSubject string `json:"via_subject"`
+	// Lifetime is the id of this entity's lifetime the row falls in, by
+	// time, or "" when none was open then.
+	Lifetime string `json:"lifetime,omitempty"`
+	// Row is the row as its own entity's timeline shows it, with before
+	// values from that entity's rows.
+	Row RowView `json:"row"`
+}
+
+// WithRelated fills e.RelatedRows from every other subject's rows that name
+// e.Subject in related and whose event wrote no row on e itself (a group
+// membership writes a row on each side already). An IAM name in related is
+// compared name-only, as subjects are. It changes nothing else of e.
+func (rd *Reader) WithRelated(ctx context.Context, org string, e *Entity) error {
+	cov, subjects, err := rd.coverage(ctx, org)
+	if err != nil {
+		return err
+	}
+	own := make(map[string]bool, len(e.Rows))
+	for i := range e.Rows {
+		own[e.Rows[i].Row.SourceEventID] = true
+	}
+	e.RelatedRows = nil
+	for _, s := range subjects {
+		if s == e.Subject {
+			continue
+		}
+		rows, err := rd.Store.EntityRows(ctx, org, s)
+		if err != nil {
+			return fmt.Errorf("view: rows of %s: %w", s, err)
+		}
+		if !slices.ContainsFunc(rows, func(r timeline.Row) bool { return !own[r.SourceEventID] && names(r.Related, e.Subject) }) {
+			continue
+		}
+		other := Build(org, s, rows, cov, rd.Rules, nil) // nil: the other entity is not counted as read
+		for i := range other.Rows {
+			rv := &other.Rows[i]
+			if own[rv.Row.SourceEventID] || !names(rv.Row.Related, e.Subject) {
+				continue
+			}
+			e.RelatedRows = append(e.RelatedRows, RelatedRow{ViaType: other.EntityType, ViaSubject: s, Lifetime: e.lifetimeAt(rv.Row.OccurredAt), Row: *rv})
+		}
+	}
+	slices.SortStableFunc(e.RelatedRows, func(a, b RelatedRow) int {
+		return cmp.Or(a.Row.Row.OccurredAt.Compare(b.Row.Row.OccurredAt), cmp.Compare(a.ViaSubject, b.ViaSubject), cmp.Compare(a.Row.Row.SourceEventID, b.Row.Row.SourceEventID))
+	})
+	if rd.Tel != nil {
+		rd.Tel.RelatedRows.Add(uint64(len(e.RelatedRows)))
+	}
+	return nil
+}
+
+// names reports whether related names subject; IAM names are compared
+// name-only.
+func names(related []string, subject string) bool {
+	for _, r := range related {
+		if n, _, iam := entitykey.SplitIAMPath(r); iam {
+			r = n
+		}
+		if r == subject {
+			return true
+		}
+	}
+	return false
+}
+
+// lifetimeAt is the id of the latest lifetime open at t: started at or
+// before t and not ended before t. "" when none is.
+func (e *Entity) lifetimeAt(t time.Time) string {
+	id := ""
+	for i := range e.Incarnations {
+		inc := &e.Incarnations[i]
+		if !inc.Start.After(t) && (inc.Ended == nil || !inc.Ended.Before(t)) {
+			id = inc.ID
+		}
+	}
+	return id
 }
 
 // Entity builds one subject's timeline.

@@ -1,0 +1,8 @@
+arn:aws:iam::111111111111:root  (no rows of its own)
+
+related rows outside any lifetime
+  related: rows on other entities that name this one (not changes of this entity)
+  2026-10-29T14:04:35Z  via iam_access_key AKIAEXAMPLEJDAFGT2L4
+      create   CreateAccessKey
+        by arn:aws:iam::111111111111:root  [root 111111111111, high, ClickOps]
+        related: arn:aws:iam::111111111111:root

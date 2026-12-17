@@ -659,7 +659,13 @@ func runShow(e *env, o any) (err error) {
 	if err != nil {
 		return err
 	}
-	if len(ent.Rows) == 0 {
+	// Rows of other entities that name this one in related (an access key's
+	// rows for its user) are listed with it, marked; they change nothing of
+	// its own timeline.
+	if err := rd.WithRelated(e.ctx, opts.org, ent); err != nil {
+		return err
+	}
+	if len(ent.Rows) == 0 && len(ent.RelatedRows) == 0 {
 		return fmt.Errorf("no rows for %s", opts.entity)
 	}
 	var only *view.Incarnation
@@ -799,8 +805,14 @@ func runAttribute(e *env, o any) (err error) {
 // keyed by source_event_id. Managed-in-code is judged on this entity.
 func attributeEntity(eng *attrib.Engine, ent *view.Entity) map[string]attrib.Result {
 	out := map[string]attrib.Result{}
+	rows := make([]*timeline.Row, 0, len(ent.Rows)+len(ent.RelatedRows))
 	for i := range ent.Rows {
-		row := &ent.Rows[i].Row
+		rows = append(rows, &ent.Rows[i].Row)
+	}
+	for i := range ent.RelatedRows {
+		rows = append(rows, &ent.RelatedRows[i].Row.Row)
+	}
+	for _, row := range rows {
 		if _, ok := out[row.SourceEventID]; !ok {
 			out[row.SourceEventID] = eng.Attribute(attrib.InputOf([]timeline.Row{*row}))
 		}
