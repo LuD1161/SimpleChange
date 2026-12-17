@@ -102,6 +102,12 @@ func TestCheckKnownFields(t *testing.T) {
 	if f := checkKnownFields(raws); f != "" {
 		t.Errorf("known rows flagged: %s", f)
 	}
+	// related (ADR-0002 rule 4: an access key's user) and changed[].after (a key's new status) are known fields
+	_, raws = mustRows(t, strings.Replace(tPre, `"action"`, `"related":["aws:user/example"],"action"`, 1),
+		strings.Replace(tTieA, `"path":`, `"after":"Inactive","path":`, 1))
+	if f := checkKnownFields(raws); f != "" {
+		t.Errorf("related or after flagged: %s", f)
+	}
 	for _, c := range []struct{ row, want string }{
 		{strings.Replace(tPre, `"action"`, `"confidence":"high","action"`, 1), `field "confidence"`},
 		{strings.Replace(tTieA, `"known":true`, `"known":true,"before_hint":"x"`, 1), "changed[].before_hint"},

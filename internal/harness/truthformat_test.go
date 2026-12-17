@@ -48,8 +48,8 @@ var declaredFormats = map[string]string{
 // knows. A field outside them means SimpleEvents changed the format, and the
 // harness says so instead of failing on counts it can no longer interpret.
 var (
-	knownRowFields     = []string{"source", "source_event_id", "subject", "entity_key", "occurred_at", "action", "source_action", "incarnation", "changed", "actor", "flags", "scenario", "incident", "truth_format", "cause", "pre_window", "fact"}
-	knownChangedFields = []string{"path", "known", "op", "before_known", "before_from", "before_candidates", "before_reason"}
+	knownRowFields     = []string{"source", "source_event_id", "subject", "entity_key", "occurred_at", "action", "source_action", "incarnation", "changed", "actor", "flags", "scenario", "incident", "truth_format", "cause", "pre_window", "fact", "related"}
+	knownChangedFields = []string{"path", "known", "op", "after", "before_known", "before_from", "before_candidates", "before_reason"}
 	knownActorFields   = []string{"raw_identity", "entity_key", "must_not_link"}
 )
 
