@@ -305,7 +305,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v9":  "d72b32fc287d",
 	"aws.cloudtrail/v10": "d8b8cda5a56b",
 	"aws.cloudtrail/v11": "c6b7bf968e28",
-	"aws.cloudtrail/v12": "c0a8bbdbc8ca",
+	"aws.cloudtrail/v12": "29802fec8099",
 }
 
 func TestRuleVersionPinned(t *testing.T) {

@@ -125,3 +125,34 @@ type failingStore struct{ *store.Memory }
 func (failingStore) EntityRows(context.Context, string, string) ([]timeline.Row, error) {
 	return nil, errors.New("down")
 }
+
+// A failed access-key call with no key id is a failed update of the user's
+// accessKeys. It moves nothing: no lifetime starts or ends at it, and the
+// before of the user's next write of that path still comes from the last
+// successful one.
+func TestFailedKeyRowMovesNothing(t *testing.T) {
+	keys := func(r *timeline.Row) {
+		r.Changed = append(r.Changed, timeline.Changed{Path: "accessKeys"})
+	}
+	base := []timeline.Row{
+		mk("c", 1, "create", pathAfter("accessKeys", "", `[]`)),
+		mk("w", 5, "update", pathAfter("accessKeys", "", `["AKIAEXAMPLEDAVE00001"]`)),
+	}
+	with := []timeline.Row{
+		mk("f0", 0, "update", keys, failed), // before any lifetime
+		base[0],
+		mk("f1", 2, "update", keys, failed),
+		base[1],
+		mk("f2", 6, "update", keys, failed),
+	}
+	plain, got := Build("o", subject, base, all, rs, nil), Build("o", subject, with, all, rs, nil)
+	if len(got.Incarnations) != 1 || got.Incarnations[0].ID != plain.Incarnations[0].ID || got.Incarnations[0].Ended != nil {
+		t.Errorf("lifetimes %+v, want %+v", got.Incarnations, plain.Incarnations)
+	}
+	if b := before(t, got, "w", "accessKeys"); !b.Known || b.From != "c" {
+		t.Errorf("before of w %+v, want from the create", b)
+	}
+	if incOf(got, "f0") != "" || incOf(got, "f1") != plain.Incarnations[0].ID {
+		t.Errorf("failed rows placed %q and %q", incOf(got, "f0"), incOf(got, "f1"))
+	}
+}

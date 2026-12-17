@@ -367,7 +367,7 @@ func (e *Event) Build(rec *cloudtrail.Record, h *secret.Hinter) ([]Built, []erro
 	var out []Built
 	var errs []error
 	for _, r := range e.Rows {
-		if r.When != nil && !r.When.matches(r.When.field.Values(rec)) {
+		if (r.When != nil && !r.When.matches(r.When.field.Values(rec))) || (r.FailedOnly && rec.ErrorCode == "") {
 			continue
 		}
 		action := e.Action
@@ -445,7 +445,7 @@ func (sb *Subject) render(rec *cloudtrail.Record) ([]string, error) {
 func (e *Event) BuildForResource(rec *cloudtrail.Record, arn string, h *secret.Hinter) []Built {
 	var out []Built
 	for _, r := range e.Rows {
-		if r.When != nil && !r.When.matches(r.When.field.Values(rec)) {
+		if (r.When != nil && !r.When.matches(r.When.field.Values(rec))) || (r.FailedOnly && rec.ErrorCode == "") {
 			continue
 		}
 		if !r.Subject.tmpl.Match(rec, arn) && (r.Subject.fallback == nil || !r.Subject.fallback.Match(rec, arn)) {

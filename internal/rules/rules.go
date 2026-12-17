@@ -140,6 +140,11 @@ type Row struct {
 	// qualifier deletes one version, not the function).
 	When   *When  `json:"when,omitempty"`
 	Action string `json:"action,omitempty"`
+	// FailedOnly limits the row to failed calls (the record has an
+	// errorCode). A failed call changes nothing, so such a row only records
+	// the attempt where the call's own noun cannot be named: a failed access
+	// key call with no key id is recorded on the key's user.
+	FailedOnly bool `json:"failed_only,omitempty"`
 }
 
 // Subject builds an ARN from a template. ArnField names a record field that

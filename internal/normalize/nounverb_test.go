@@ -50,11 +50,33 @@ func TestAccessKeyIsItsOwnEntity(t *testing.T) {
 				c.name, r.Subject, r.EntityKey, r.EntityType, r.Action, paths, r.Related, c.action, c.paths)
 		}
 	}
-	// A failed create has no key id in its response: nothing was created,
-	// so there is no row.
-	rows, _ := n.Normalize(parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"LimitExceeded",`+admin+`,"requestParameters":{"userName":"carol"},"responseElements":null}`), "ref", observed)
+	// A failed call with no key id (a failed create has no response, a
+	// denied record no request parameters) cannot name the key. It is kept
+	// as a failed update of the user's accessKeys, value not in the log; a
+	// failed call that names its key stays on the key.
+	for _, c := range []struct {
+		name, rec, subject, typ string
+	}{
+		{"failed create", `"eventName":"CreateAccessKey","errorCode":"LimitExceeded",` + admin + `,"requestParameters":{"userName":"carol"},"responseElements":null`, carol, "iam_user"},
+		{"failed create for the caller", `"eventName":"CreateAccessKey","errorCode":"LimitExceeded",` + admin + `,"requestParameters":{},"responseElements":null`, "arn:aws:iam::111111111111:user/alice-admin", "iam_user"},
+		{"failed delete without a key id", `"eventName":"DeleteAccessKey","errorCode":"ValidationError",` + admin + `,"requestParameters":{"userName":"carol"}`, carol, "iam_user"},
+		{"denied update", `"eventName":"UpdateAccessKey","errorCode":"AccessDenied","errorMessage":"User: arn:aws:iam::111111111111:user/alice-admin is not authorized to perform: iam:UpdateAccessKey on resource: user carol",` + admin + `,"requestParameters":null`, carol, "iam_user"},
+		{"denied delete", `"eventName":"DeleteAccessKey","errorCode":"AccessDenied","errorMessage":"User: arn:aws:iam::111111111111:user/alice-admin is not authorized to perform: iam:DeleteAccessKey on resource: user carol",` + admin + `,"requestParameters":null`, carol, "iam_user"},
+		{"failed update of a named key", `"eventName":"UpdateAccessKey","errorCode":"NoSuchEntity",` + admin + `,"requestParameters":{"userName":"carol","accessKeyId":"` + key + `","status":"Inactive"}`, key, "iam_access_key"},
+	} {
+		rows, _ := n.Normalize(parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com",`+c.rec+`}`), "ref", observed)
+		if len(rows) != 1 || rows[0].Succeeded() || rows[0].Subject != c.subject || rows[0].EntityType != c.typ || rows[0].Action != "update" {
+			t.Errorf("%s: %+v", c.name, rows)
+			continue
+		}
+		if c.typ == "iam_user" && (len(rows[0].Changed) != 1 || rows[0].Changed[0].Path != "accessKeys" || rows[0].Changed[0].AfterKnown) {
+			t.Errorf("%s: changed %+v, want accessKeys, value not in the log", c.name, rows[0].Changed)
+		}
+	}
+	// A successful call never writes the user row.
+	rows, _ := n.Normalize(parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"DeleteAccessKey",`+admin+`,"requestParameters":{"userName":"carol"}}`), "ref", observed)
 	if len(rows) != 0 {
-		t.Errorf("failed CreateAccessKey made %d rows", len(rows))
+		t.Errorf("a successful DeleteAccessKey with no key id made rows %+v", rows)
 	}
 }
 

@@ -134,6 +134,9 @@ func Rules(rs *rules.Set) string {
 			if r.When != nil {
 				s += " " + whenText(r.When)
 			}
+			if r.FailedOnly {
+				s += " (failed calls only)"
+			}
 			if r.Action != "" {
 				s += fmt.Sprintf(" (action %s)", r.Action)
 			}
