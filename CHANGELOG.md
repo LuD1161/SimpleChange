@@ -28,3 +28,7 @@ Found by checking timelines by hand against the public flaws.cloud CloudTrail da
 - **A parent write sets the paths under it.** An `UpdateLoginProfile` after `CreateLoginProfile` now shows its before as set by that row, value not in the log, instead of "none (not set at create)". The same holds for an access key's status after the key's create.
 - **Failed calls in the second of a delete or create** are placed in that lifetime and flagged `order_ambiguous`, instead of shown outside any lifetime.
 - **Denied calls keep their target.** An `AccessDenied` record has no `requestParameters`; the resource in its standard authorization error now names the subject (`subject_from: errorMessage`), instead of the row being dropped or, for `CreateAccessKey` and `DeleteAccessKey`, put on the caller's own timeline.
+
+### Changed
+
+- **Access keys are their own entity** (rule set v12): `CreateAccessKey` is `create` on the key, `UpdateAccessKey` is `update` with path `status`, `DeleteAccessKey` is `delete`, and the user goes in `related`. The key's subject is its access key id and its entity key `aws:<access key id>`. Before, these were `grant`/`update`/`revoke` rows on the user, so a key had no timeline of its own. A denied key call, whose record carries no key id, now leaves no row (it was put on the user its error names).

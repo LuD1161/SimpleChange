@@ -12,7 +12,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v11+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v12+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -91,6 +91,7 @@ func TestLoadRejects(t *testing.T) {
 		"row action":      base(row(`,"action":"poke"`)),
 		"suffix pattern":  strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":["s"],"pattern":"("},`, 1),
 		"suffix sources":  strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":[],"pattern":"[0-9]+"},`, 1),
+		"bad key kind":    `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"key":"uuid"}},"events":[]}`,
 		"dup arn type":    `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"arn_resource":"ec2:i"},"c":{"streams":["m"],"arn_resource":"ec2:i"}},"events":[]}`,
 	}
 	for name, in := range cases {
@@ -163,11 +164,12 @@ func TestBuild(t *testing.T) {
 	if built[0].Subject != "arn:aws:cloudtrail:us-east-1:222222222222:trail/t" || string(built[0].Changes[0].After) != "false" {
 		t.Errorf("StopLogging: %+v", built[0])
 	}
-	// Fallback: CreateAccessKey without userName is for the caller.
-	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","recipientAccountId":"222222222222","userIdentity":{"type":"Root","arn":"arn:aws:iam::222222222222:root"},"responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLE"}}}`)
+	// The access key is the noun; without userName the key is for the
+	// caller, who goes in related.
+	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","recipientAccountId":"222222222222","userIdentity":{"type":"Root","arn":"arn:aws:iam::222222222222:root"},"responseElements":{"accessKey":{"accessKeyId":"AKIAEXAMPLEROOT00001"}}}`)
 	built, _ = s.Lookup("iam.amazonaws.com", "CreateAccessKey").Build(r, nil)
-	if built[0].Subject != "arn:aws:iam::222222222222:root" {
-		t.Errorf("CreateAccessKey fallback subject %q", built[0].Subject)
+	if built[0].Subject != "AKIAEXAMPLEROOT00001" || built[0].EntityType != "iam_access_key" || len(built[0].Related) != 1 || built[0].Related[0] != "arn:aws:iam::222222222222:root" {
+		t.Errorf("CreateAccessKey for the caller: %+v", built[0])
 	}
 	// Missing subject field: an error, no row.
 	r = rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"PutBucketPolicy","requestParameters":{}}`)
@@ -299,6 +301,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v9":  "d72b32fc287d",
 	"aws.cloudtrail/v10": "d8b8cda5a56b",
 	"aws.cloudtrail/v11": "c6b7bf968e28",
+	"aws.cloudtrail/v12": "bcb9cc361112",
 }
 
 func TestRuleVersionPinned(t *testing.T) {

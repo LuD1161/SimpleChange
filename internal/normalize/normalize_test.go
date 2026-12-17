@@ -55,7 +55,7 @@ func TestFixturesWriteMatchesRows(t *testing.T) {
 		}
 		for _, r := range rows {
 			if r.Source != timeline.SourceCloudTrail || r.SourceTenant != rec.RecipientAccountID || r.SourceEventID != rec.EventID ||
-				r.NormalizerVersion == "" || !strings.HasPrefix(r.EntityKey, "aws:arn:") || r.Actor.SourceIdentity == "" {
+				r.NormalizerVersion == "" || !keyed(r) || r.Actor.SourceIdentity == "" {
 				t.Errorf("%s: incomplete row %+v", filepath.Base(p), r)
 			}
 		}
@@ -63,6 +63,15 @@ func TestFixturesWriteMatchesRows(t *testing.T) {
 	if n != 24 {
 		t.Errorf("read %d fixtures, want 24", n)
 	}
+}
+
+// keyed reports whether a row's entity key fits its subject: aws:<ARN>, or
+// aws:<access key id> for an access key, which has no ARN.
+func keyed(r timeline.Row) bool {
+	if r.EntityType == "iam_access_key" {
+		return r.EntityKey == "aws:"+r.Subject
+	}
+	return strings.HasPrefix(r.EntityKey, "aws:arn:")
 }
 
 func mustRecord(t *testing.T, path string) *cloudtrail.Record {
@@ -334,8 +343,8 @@ func TestMoreCalls(t *testing.T) {
 		{"iam", "UpdateLoginProfile", `"requestParameters":{"userName":"example-user","password":"` + secret + `"}`,
 			[]want{{user, "iam_user", "update", `loginProfile/credential::?`}}},
 		{"iam", "DeleteLoginProfile", `"requestParameters":{"userName":"example-user"}`, []want{{user, "iam_user", "revoke", `loginProfile::false`}}},
-		{"iam", "UpdateAccessKey", `"requestParameters":{"userName":"example-user","accessKeyId":"AKIAEXAMPLE","status":"Inactive"}`,
-			[]want{{user, "iam_user", "update", `accessKeys/AKIAEXAMPLE/status::"Inactive"`}}},
+		{"iam", "UpdateAccessKey", `"requestParameters":{"userName":"example-user","accessKeyId":"AKIAEXAMPLEUSER00001","status":"Inactive"}`,
+			[]want{{"AKIAEXAMPLEUSER00001", "iam_access_key", "update", `status::"Inactive"`}}},
 		{"iam", "CreateVirtualMFADevice", `"requestParameters":{"virtualMFADeviceName":"example-user"},"responseElements":{"virtualMFADevice":{"serialNumber":"` + mfa + `","base32StringSeed":"` + secret + `"}}`,
 			[]want{{mfa, "iam_mfa_device", "create", ""}}},
 		{"iam", "DeleteVirtualMFADevice", `"requestParameters":{"serialNumber":"` + mfa + `"}`, []want{{mfa, "iam_mfa_device", "delete", ""}}},
@@ -559,8 +568,13 @@ func TestDeniedSubjectFromErrorMessage(t *testing.T) {
 		paths                    string
 	}{
 		{"IAM short form", "iam.amazonaws.com", "UpdateLoginProfile", caller + "iam:UpdateLoginProfile on resource: user example-user", user, "loginProfile/credential"},
-		{"IAM short form, newer suffix", "iam.amazonaws.com", "CreateAccessKey",
-			caller + "iam:CreateAccessKey on resource: user example-user because no identity-based policy allows the iam:CreateAccessKey action", user, "accessKeys"},
+		{"IAM short form, newer suffix", "iam.amazonaws.com", "UpdateLoginProfile",
+			caller + "iam:UpdateLoginProfile on resource: user example-user because no identity-based policy allows the iam:UpdateLoginProfile action", user, "loginProfile/credential"},
+		// An access key is its own entity, named by its key id; a denied
+		// record carries no key id, and the user it names is only the key's
+		// owner, so there is no subject to put the row on.
+		{"denied access key call", "iam.amazonaws.com", "CreateAccessKey",
+			caller + "iam:CreateAccessKey on resource: user example-user because no identity-based policy allows the iam:CreateAccessKey action", "", ""},
 		{"ARN form", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: arn:aws:iam::111111111111:user/example-user", user, "*"},
 		{"ARN with an IAM path is name-only", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: arn:aws:iam::111111111111:user/team/example-user", user, "*"},
 		{"bucket ARN", "s3.amazonaws.com", "DeleteBucket", caller + "s3:DeleteBucket on resource: arn:aws:s3:::example-bucket", "arn:aws:s3:::example-bucket", ""},
@@ -618,21 +632,19 @@ func strconvQuote(s string) string {
 	return string(b)
 }
 
-// CreateAccessKey without userName is for the caller, but a denied record
-// has no requestParameters at all, so the fallback cannot tell. The error
-// names the user the call was for.
-func TestDeniedSubjectOverridesCallerFallback(t *testing.T) {
+// A denied CreateAccessKey names the user in its error, but the key is the
+// row's subject and a denied call made none, so it leaves no row: not on
+// the user the error names, and not on the caller through the related
+// fallback. A row on the user would bring back what rule set v12 removed,
+// key calls written as the user's rows.
+func TestDeniedAccessKeyCallHasNoRow(t *testing.T) {
 	msg := "User: arn:aws:iam::111111111111:user/example-attacker is not authorized to perform: iam:CreateAccessKey on resource: user example-user"
-	r := parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"AccessDenied","errorMessage":"`+msg+
-		`","requestParameters":null,"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-attacker"}}`)
-	rows, _ := newN(nil).Normalize(r, "ref", observed)
-	if len(rows) != 1 || rows[0].Subject != "arn:aws:iam::111111111111:user/example-user" || rows[0].SubjectFrom != timeline.SubjectFromErrorMessage {
-		t.Errorf("rows %+v", rows)
-	}
-	// Without a message to read, the rule's fallback stands.
-	r = parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"AccessDenied","errorMessage":"Access Denied",`+
-		`"requestParameters":null,"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-attacker"}}`)
-	if rows, _ := newN(nil).Normalize(r, "ref", observed); len(rows) != 1 || rows[0].Subject != "arn:aws:iam::111111111111:user/example-attacker" || rows[0].SubjectFrom != "" {
-		t.Errorf("fallback rows %+v", rows)
+	for _, m := range []string{msg, "Access Denied"} {
+		r := parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"AccessDenied","errorMessage":"`+m+
+			`","requestParameters":null,"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-attacker"}}`)
+		tel := telemetry.NewIngest(observed)
+		if rows, res := newN(tel).Normalize(r, "ref", observed); res != Change || len(rows) != 0 || tel.EventsFailedNoSubject.Load() != 1 {
+			t.Errorf("%q: %v rows %+v", m, res, rows)
+		}
 	}
 }

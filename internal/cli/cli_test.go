@@ -92,7 +92,7 @@ func TestGoldenFixtures(t *testing.T) {
 	golden(t, "fixtures.pred.jsonl", r.stdout)
 	for _, entity := range []string{
 		"arn:aws:s3:::example-prod-scratch",
-		"arn:aws:iam::111111111111:root",
+		"AKIAEXAMPLEJDAFGT2L4", // the root user's access key: its own entity, root in related
 		"arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
 	} {
 		r = sc(t, "timeline", "show", "--state", state, "--telemetry", tel, "--entity", entity)
@@ -204,7 +204,7 @@ func TestUsageAndErrors(t *testing.T) {
 	if r := sc(t, "help"); r.code != 0 {
 		t.Errorf("help: %+v", r)
 	}
-	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v11+") {
+	if r := sc(t, "version"); r.code != 0 || !strings.Contains(r.stdout, "rules aws.cloudtrail/v12+") {
 		t.Errorf("version: %+v", r)
 	}
 	if r := sc(t, "timeline", "ingest", "-h"); r.code != 0 || !strings.Contains(r.stderr, "-window-from") {

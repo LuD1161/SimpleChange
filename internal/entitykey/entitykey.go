@@ -1,5 +1,6 @@
 // Package entitykey builds the canonical keys SimpleChange stores for the
-// resources and people in a timeline: aws:<normalised ARN> and person:<uuid>.
+// resources and people in a timeline: aws:<normalised ARN>, aws:<access key
+// id> for an IAM access key (which has no ARN), and person:<uuid>.
 // Two spellings of one resource must give one key, or its history splits in
 // two. Every key is built here, never by string concatenation.
 //

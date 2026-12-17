@@ -9,9 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/LuD1161/SimpleChange/internal/entitykey"
-
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -92,7 +91,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 	rows := make([]timeline.Row, 0, len(built))
 	seen := make(map[string]bool, len(built))
 	for _, b := range built {
-		key, err := entitykey.AWS(b.Subject)
+		key, err := n.Rules.EntityKey(b.EntityType, b.Subject)
 		if err != nil {
 			errs = append(errs, err)
 			continue

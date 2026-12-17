@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 11. Rows carry `normalizer_version` = `aws.cloudtrail/v11+c6b7bf968e28`.
+Source `aws.cloudtrail`, version 12. Rows carry `normalizer_version` = `aws.cloudtrail/v12+bcb9cc361112`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -26,6 +26,7 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `ec2_snapshot` | EBS snapshot | management | subjects of resource type `ec2:snapshot` |
 | `ec2_volume` | EBS volume | management | subjects of resource type `ec2:volume` |
 | `ec2_vpc` | VPC | management | subjects of resource type `ec2:vpc` |
+| `iam_access_key` | IAM access key, named by its access key id | management | subjects are access key ids, which have no ARN; the entity key is `aws:<access key id>` |
 | `iam_group` | IAM group | management |  |
 | `iam_mfa_device` | IAM virtual MFA device, named by its serial number ARN | management |  |
 | `iam_policy` | IAM customer-managed policy | management |  |
@@ -80,7 +81,7 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `iam.amazonaws.com` | `AttachGroupPolicy` | yes | update | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `AttachRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
 | `iam.amazonaws.com` | `AttachUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `attachedPolicies` (add, `requestParameters.policyArn`) |  |
-| `iam.amazonaws.com` | `CreateAccessKey` | yes | grant | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys` (add, `responseElements.accessKey.accessKeyId`) | Without userName the key is for the caller itself (an IAM user or the root user). |
+| `iam.amazonaws.com` | `CreateAccessKey` | yes | create | iam_access_key `{responseElements.accessKey.accessKeyId}` |  | An access key has its own ID and lifetime, so it is the noun; its user goes in related. Without userName the key is for the caller itself (an IAM user or the root user). The key id is in the response; a failed create has none and makes no row. |
 | `iam.amazonaws.com` | `CreateGroup` | yes | create | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` |  | The subject is group/<name>, as every later call names it; the response's path is kept so the lifetime gets its full ARN when read. |
 | `iam.amazonaws.com` | `CreateLoginProfile` | yes | grant | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile` (set, `true`); `passwordResetRequired` (set, `requestParameters.passwordResetRequired`) | Gives the user a console password. The password is never recorded, only that the user now has one. |
 | `iam.amazonaws.com` | `CreatePolicy` | yes | create | iam_policy `{responseElements.policy.arn}` (else `arn:{partition}:iam::{recipientAccountId}:policy/{requestParameters.policyName}`) | `policyDocument` (set, `requestParameters.policyDocument`); `defaultVersionId` (set, `responseElements.policy.defaultVersionId`); `policyVersions` (add, `responseElements.policy.defaultVersionId`, only when `responseElements.policy.defaultVersionId` is present) | Starts the policy's lifetime. The ARN is in the response; a failed create has none and is named from the policy name (under a path the real ARN would differ, but the call made nothing). A new policy has one version, its default (v1), so the create also adds that version to policyVersions: a later CreatePolicyVersion or DeletePolicyVersion then starts from a set that holds it. |
@@ -89,7 +90,7 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `iam.amazonaws.com` | `CreateUser` | yes | create | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `tags` (set, `requestParameters.tags`) | The subject is user/<name>, as every later call names it; the response's path is kept so the lifetime gets its full ARN when read. |
 | `iam.amazonaws.com` | `CreateVirtualMFADevice` | yes | create | iam_mfa_device `{responseElements.virtualMFADevice.serialNumber}` |  | The seed is never recorded. The serial number ARN is in the response; a failed create has none and makes no row. |
 | `iam.amazonaws.com` | `DeactivateMFADevice` | yes | disable | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `mfaDevices` (remove, `requestParameters.serialNumber`) |  |
-| `iam.amazonaws.com` | `DeleteAccessKey` | yes | revoke | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys` (remove, `requestParameters.accessKeyId`) |  |
+| `iam.amazonaws.com` | `DeleteAccessKey` | yes | delete | iam_access_key `{requestParameters.accessKeyId}` |  | Ends the key's lifetime. Without userName the key is the caller's own. |
 | `iam.amazonaws.com` | `DeleteGroup` | yes | delete | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` |  |  |
 | `iam.amazonaws.com` | `DeleteGroupPolicy` | yes | update | iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `inlinePolicies/{requestParameters.policyName}` (set, cleared) |  |
 | `iam.amazonaws.com` | `DeleteLoginProfile` | yes | revoke | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile` (set, `false`) |  |
@@ -109,7 +110,7 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `iam.amazonaws.com` | `PutUserPolicy` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `inlinePolicies/{requestParameters.policyName}` (set, `requestParameters.policyDocument`) |  |
 | `iam.amazonaws.com` | `RemoveUserFromGroup` | yes | remove_member | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}`; iam_group `arn:{partition}:iam::{recipientAccountId}:group/{requestParameters.groupName}` | `groups` (remove, `requestParameters.groupName`); `members` (remove, `requestParameters.userName`) |  |
 | `iam.amazonaws.com` | `SetDefaultPolicyVersion` | yes | update | iam_policy `{requestParameters.policyArn}` | `defaultVersionId` (set, `requestParameters.versionId`); `policyDocument` (set, not in the log) | Makes an existing version the default, which changes what the policy grants. The record names the version but not its document, so the new document is unknown here (it is in the CreatePolicyVersion row of that version). |
-| `iam.amazonaws.com` | `UpdateAccessKey` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` (else `{userIdentity.arn}`) | `accessKeys/{requestParameters.accessKeyId}/status` (set, `requestParameters.status`) | Activates or deactivates a key. Without userName the key is the caller's own. |
+| `iam.amazonaws.com` | `UpdateAccessKey` | yes | update | iam_access_key `{requestParameters.accessKeyId}` | `status` (set, `requestParameters.status`) | Activates or deactivates a key. Without userName the key is the caller's own. |
 | `iam.amazonaws.com` | `UpdateAssumeRolePolicy` | yes | update | iam_role `arn:{partition}:iam::{recipientAccountId}:role/{requestParameters.roleName}` | `assumeRolePolicyDocument` (set, `requestParameters.policyDocument`) |  |
 | `iam.amazonaws.com` | `UpdateLoginProfile` | yes | update | iam_user `arn:{partition}:iam::{recipientAccountId}:user/{requestParameters.userName}` | `loginProfile/credential` (set, not in the log); `passwordResetRequired` (set, `requestParameters.passwordResetRequired`, only when `requestParameters.passwordResetRequired` is present) | Changes the console password (never recorded: the row says only that it changed) or the reset flag. |
 | `lambda.amazonaws.com` | `AddPermission` | yes | update | lambda_function `arn:{partition}:lambda:{awsRegion}:{recipientAccountId}:function:{requestParameters.functionName}` (or the ARN in `requestParameters.functionName`) | `resourcePolicy/{requestParameters.statementId}` (set, `responseElements.statement`) | Adds a statement to the function's resource policy: who may invoke it. |

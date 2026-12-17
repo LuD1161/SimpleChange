@@ -105,6 +105,9 @@ func Rules(rs *rules.Set) string {
 		if et.ArnResource != "" {
 			notes = append(notes, fmt.Sprintf("subjects of resource type `%s`", et.ArnResource))
 		}
+		if et.Key == rules.KeyAccessKeyID {
+			notes = append(notes, "subjects are access key ids, which have no ARN; the entity key is `aws:<access key id>`")
+		}
 		for _, p := range slices.Sorted(maps.Keys(et.CreateDefaults)) {
 			notes = append(notes, fmt.Sprintf("a create leaves `%s` as %s", p, et.CreateDefaults[p]))
 		}

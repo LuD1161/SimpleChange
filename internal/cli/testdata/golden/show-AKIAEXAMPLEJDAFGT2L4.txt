@@ -1,0 +1,7 @@
+AKIAEXAMPLEJDAFGT2L4  (iam_access_key, aws:AKIAEXAMPLEJDAFGT2L4)
+coverage from 2026-10-25T02:36:10Z
+
+lifetime 1 of 1: created 2026-10-29T14:04:35Z
+  2026-10-29T14:04:35Z  create   CreateAccessKey
+      by arn:aws:iam::111111111111:root  [root 111111111111, high, ClickOps]
+      related: arn:aws:iam::111111111111:root

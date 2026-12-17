@@ -25,6 +25,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
@@ -91,6 +92,25 @@ type EntityType struct {
 	// (a new S3 bucket's owner ACL). The before of the next change is still
 	// known from the create, and shown as this default.
 	CreateDefaults map[string]string `json:"create_defaults,omitempty"`
+	// Key says what a subject of this type is, and so how its entity key is
+	// built: an ARN (KeyARN, the default) or an IAM access key id
+	// (KeyAccessKeyID), for a noun that has an ID and a lifetime of its own
+	// but no ARN.
+	Key string `json:"key,omitempty"`
+}
+
+// Subject kinds (EntityType.Key).
+const (
+	KeyARN         = "arn"
+	KeyAccessKeyID = "access_key_id"
+)
+
+// EntityKey builds the entity key of a subject of the given entity type.
+func (s *Set) EntityKey(entityType, subject string) (string, error) {
+	if s.EntityTypes[entityType].Key == KeyAccessKeyID {
+		return entitykey.AccessKey(subject)
+	}
+	return entitykey.AWS(subject)
 }
 
 // Event is the rule for one API call.
@@ -264,6 +284,11 @@ func (s *Set) compile() error {
 	for name, et := range s.EntityTypes {
 		if len(et.Streams) == 0 {
 			return fmt.Errorf("entity type %s declares no streams", name)
+		}
+		switch et.Key {
+		case "", KeyARN, KeyAccessKeyID:
+		default:
+			return fmt.Errorf("entity type %s: key %q is not %s or %s", name, et.Key, KeyARN, KeyAccessKeyID)
 		}
 		if et.ArnResource != "" {
 			if prev, dup := s.byArnResource[et.ArnResource]; dup {
