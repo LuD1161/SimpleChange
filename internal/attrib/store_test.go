@@ -151,3 +151,50 @@ func TestStoreIAMPathSubjects(t *testing.T) {
 		}
 	}
 }
+
+// An IAM user created under a path (user/eng/dave) with an owner tag is
+// attributed to the owner at low confidence, as design-v1 §5 says for an
+// IAM user mapped to a person by tag. The owner map is keyed by the
+// name-only user, as the timeline keys IAM users, while the user's own
+// calls carry the pathed ARN; the lookup used to compare the two as they
+// were and left such a user unattributed (drift-audit repro D25, synthetic).
+func TestPathedIAMUserOwnerTag(t *testing.T) {
+	m := store.NewMemory()
+	dave := userRow("c-dave", "dave", "create", `[{"key":"owner","value":"dave@example.com"}]`, 1)
+	dave.SubjectPath = "/eng/"
+	put(t, m, dave, userRow("c-erin", "erin", "create", `[{"key":"owner","value":"erin@example.com"}]`, 3))
+	eng, err := NewForStore(ctx, m, "o", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := func(arn string) Input {
+		return Input{Tenant: "111111111111", OccurredAt: t0, Write: true,
+			Actor: timeline.Actor{Type: "IAMUser", SourceIdentity: arn, AccessKeyID: "AKIAEXAMPLEDAVE00001"}}
+	}
+	for arn, want := range map[string]string{
+		"arn:aws:iam::111111111111:user/eng/dave": "dave@example.com",
+		"arn:aws:iam::111111111111:user/erin":     "erin@example.com",
+	} {
+		got := eng.Attribute(caller(arn))
+		if got.ActorKind != KindPerson || got.ActorID != want || got.Confidence != Low || got.Rule != RuleIAMUserOwnerTag {
+			t.Errorf("%s: %s %q %s %s (%s), want person %s low iam_user_owner_tag", arn, got.ActorKind, got.ActorID, got.Confidence, got.Rule, got.Unattributed, want)
+		}
+	}
+	// An owners file may name the user with its path; it joins the same user.
+	path := filepath.Join(t.TempDir(), "owners.json")
+	if err := os.WriteFile(path, []byte(`{"arn:aws:iam::111111111111:user/ops/svc-backup":"ops@example.com"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inv := OwnerMap{}
+	if err := inv.LoadOwners(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, arn := range []string{"arn:aws:iam::111111111111:user/ops/svc-backup", "arn:aws:iam::111111111111:user/svc-backup"} {
+		if p, _, ok := inv.Owner(arn); !ok || p != "ops@example.com" {
+			t.Errorf("owners file, %s: %q %v", arn, p, ok)
+		}
+	}
+	if _, _, ok := inv.Owner("arn:aws:iam::222222222222:user/ops/svc-backup"); ok {
+		t.Error("an owner leaked to another account's user of the same name")
+	}
+}

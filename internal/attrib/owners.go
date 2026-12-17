@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/store"
 )
 
@@ -16,12 +17,20 @@ import (
 // unattributed rather than guessed.
 var OwnerTagKeys = []string{"owner", "Owner", "owner_email", "email", "Email"}
 
-// OwnerMap maps IAM user ARNs to the person their tags name.
+// OwnerMap maps IAM user ARNs to the person their tags name. Keys are
+// name-only user ARNs (user/<name>), as the timeline keys IAM users: an IAM
+// user is one entity per name per account, whatever its path.
 type OwnerMap map[string]string
 
-// Owner implements Owners.
+// Owner implements Owners. A caller's ARN carries the user's path
+// (user/eng/dave), so the lookup drops it, as the timeline's key does.
 func (m OwnerMap) Owner(arn string) (string, string, bool) {
 	p, ok := m[arn]
+	if !ok {
+		if nameOnly, _, iam := entitykey.SplitIAMPath(arn); iam {
+			p, ok = m[nameOnly]
+		}
+	}
 	return p, "owner", ok && p != ""
 }
 
@@ -98,6 +107,9 @@ func (m OwnerMap) LoadOwners(path string) error {
 		return fmt.Errorf("attrib: owners %s: %w", path, err)
 	}
 	for k, v := range in {
+		if nameOnly, _, iam := entitykey.SplitIAMPath(k); iam {
+			k = nameOnly
+		}
 		if _, ok := m[k]; !ok && v != "" {
 			m[k] = v
 		}
