@@ -47,8 +47,8 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 ## Path, ClickOps and planned in code
 
-- **Path:** `aws_service`, `console`, `ci`, or `api`. Console detection uses the top-level `sessionCredentialFromConsole` field. The user agent is used only for records older than event version 1.08, which lack that field.
-- **ClickOps:** a successful write made from the console. `ClickOpsManaged` marks the case that matters most: a console write to a resource that code manages.
+- **Path:** `aws_service`, `console`, `ci`, or `api`. Console detection uses the top-level `sessionCredentialFromConsole` field. S3 records never carry that field, so on S3 the console's `additionalEventData.referrer` and its user agent (a browser agent in brackets, or the S3 console's own `[S3Console/…]` on older records) are read instead. Otherwise the user agent is used only for records older than event version 1.08, which lack the field. Console user agents are the sign-in and console service names, a browser, and a service console's own product token (`S3Console/…`, `AWS<Service>Console/…`); SDK and CLI agents never match.
+- **ClickOps:** a successful write made from the console. A failed call from the console has path `console` but is not ClickOps, because it changed nothing; its evidence says so. `ClickOpsManaged` marks the case that matters most: a console write to a resource that code manages.
 - **Managed in code / planned in code:** `yes`, `no` or `unknown`. These read the Terraform state index (`internal/tfstate`, below). A CI write to a resource in state is planned in code; a console write to one is ClickOps on code, with the resource's Terraform address in `code_address` and in the evidence.
 
 ## The Terraform state index

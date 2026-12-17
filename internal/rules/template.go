@@ -284,6 +284,58 @@ func (t *Template) Render(rec *cloudtrail.Record) ([]string, error) {
 	return out, nil
 }
 
+// Match reports whether s is what the template would render from rec if
+// every placeholder whose field rec lacks held some value. Literals and the
+// placeholders rec fills must match exactly; a placeholder rec cannot fill
+// matches one non-empty run with no ':' or '/', so it stands for one ARN
+// field or name, never for several. A template that fans out, a missing
+// placeholder behind a filter, or a template that is one missing
+// placeholder (a whole ARN from a field) never matches: s alone would not
+// say which kind of resource it is.
+func (t *Template) Match(rec *cloudtrail.Record, s string) bool {
+	if t.fan != "" || (len(t.segs) == 1 && t.segs[0].path != nil && len(t.segs[0].path.Values(rec)) == 0) {
+		return false
+	}
+	rest := s
+	for _, sg := range t.segs {
+		if sg.path == nil {
+			var ok bool
+			if rest, ok = strings.CutPrefix(rest, sg.lit); !ok {
+				return false
+			}
+			continue
+		}
+		if vals := sg.path.Values(rec); len(vals) > 0 {
+			str, ok := scalar(vals[0])
+			if !ok || str == "" {
+				return false
+			}
+			if sg.filter != "" {
+				var err error
+				if str, err = filters[sg.filter](str); err != nil {
+					return false
+				}
+			}
+			if rest, ok = strings.CutPrefix(rest, str); !ok {
+				return false
+			}
+			continue
+		}
+		if sg.filter != "" {
+			return false
+		}
+		n := strings.IndexAny(rest, ":/")
+		if n < 0 {
+			n = len(rest)
+		}
+		if n == 0 {
+			return false
+		}
+		rest = rest[n:]
+	}
+	return rest == ""
+}
+
 func scalar(v any) (string, bool) {
 	switch x := v.(type) {
 	case string:
@@ -383,7 +435,43 @@ func (sb *Subject) render(rec *cloudtrail.Record) ([]string, error) {
 	return out, err
 }
 
+// BuildForResource builds the rows of a failed call whose record cannot
+// name its subject (AccessDenied records carry no requestParameters) for
+// the one resource arn its error message names. Only a row rule whose
+// subject template, filled from what the record does carry, fits arn gets
+// a row (Template.Match); its changes are those whose path the record can
+// still fill, with their values unknown. It returns nothing when no row
+// rule fits.
+func (e *Event) BuildForResource(rec *cloudtrail.Record, arn string, h *secret.Hinter) []Built {
+	var out []Built
+	for _, r := range e.Rows {
+		if r.When != nil && !r.When.matches(r.When.field.Values(rec)) {
+			continue
+		}
+		if !r.Subject.tmpl.Match(rec, arn) && (r.Subject.fallback == nil || !r.Subject.fallback.Match(rec, arn)) {
+			continue
+		}
+		action := e.Action
+		if r.Action != "" {
+			action = r.Action
+		}
+		changes, _ := r.changesOf(rec, e.set.SecretHint, h, true) // lenient: never fails
+		et := r.EntityType
+		if r.RefineEntityType {
+			et = e.set.refine(arn, et)
+		}
+		out = append(out, Built{EntityType: et, Action: action, Subject: arn, Changes: changes})
+	}
+	return out
+}
+
 func (r *Row) changes(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hinter) ([]timeline.Changed, error) {
+	return r.changesOf(rec, p, h, false)
+}
+
+// changesOf fills the row's changes. lenient skips a change whose path the
+// record cannot fill, instead of failing the row.
+func (r *Row) changesOf(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hinter, lenient bool) ([]timeline.Changed, error) {
 	if len(r.Changes) == 0 {
 		return nil, nil
 	}
@@ -393,6 +481,9 @@ func (r *Row) changes(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hinter
 			continue
 		}
 		paths, err := c.path.Render(rec)
+		if err != nil && lenient {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

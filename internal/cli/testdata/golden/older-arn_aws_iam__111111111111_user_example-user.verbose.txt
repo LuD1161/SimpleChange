@@ -1,0 +1,82 @@
+arn:aws:iam::111111111111:user/example-user  (iam_user, aws:arn:aws:iam::111111111111:user/example-user)
+coverage from 2017-02-19T00:00:00Z
+
+lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
+  incarnation id 2017-02-20T01:01:00Z
+  2017-02-20T01:01:00Z  create   CreateUser
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L4
+      tags = value not in the log
+  2017-02-20T01:01:01Z  grant    CreateLoginProfile
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L5
+      loginProfile: none (not set at create) -> true
+          before source: from u1 at 2017-02-20T01:01:00Z (reason known)
+      passwordResetRequired: none (not set at create) -> false
+          before source: from u1 at 2017-02-20T01:01:00Z (reason known)
+  2017-02-20T01:01:02Z  update   UpdateLoginProfile
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L6
+      loginProfile/credential: value not in the log -> value not in the log
+          before source: set by u2 at 2017-02-20T01:01:01Z, value not in the log (reason not_in_log)
+  2017-02-20T01:01:03Z  update   UpdateLoginProfile  FAILED AccessDenied (no change)
+      target from the error message: the record has no request parameters
+      by arn:aws:iam::111111111111:user/example-other  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-other has no owner or email tag that names a person
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u4  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L7
+      attempted loginProfile/credential = value not in the log
+  2017-02-20T01:01:04Z  revoke   DeleteLoginProfile
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u5  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L8
+      loginProfile: true -> false
+          before source: from u2 at 2017-02-20T01:01:01Z (reason known)
+  2017-02-20T01:01:05Z  delete   DeleteUser
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u7  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L10
+  2017-02-20T01:01:05Z  revoke   DeleteLoginProfile  FAILED NoSuchEntityException (no change)
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+        - the call failed, so it changed nothing: path console, but not ClickOps
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event u6  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L9
+      attempted loginProfile = false
+      flags: order_ambiguous
+      order unknown: a create or delete of this entity shares its second, so whether this call ran inside this lifetime is not known

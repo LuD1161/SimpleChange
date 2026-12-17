@@ -193,3 +193,55 @@ func TestStatementDiff(t *testing.T) {
 		t.Errorf("invalid JSON: %q", got)
 	}
 }
+
+// Shapes of older CloudTrail (eventVersion 1.05), replayed with synthetic
+// records: the S3 console's own user agent, a managed policy's versions from
+// its create on, a login profile's password changed after the profile was
+// created, a denied call whose record has no request parameters, and a
+// failed call in the second its user was deleted.
+func TestShowOlderRecordShapesGolden(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	in := filepath.Join(dir, "in.jsonl")
+	const admin = `"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-admin","accountId":"111111111111","userName":"example-admin"}`
+	const other = `"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-other","accountId":"111111111111","userName":"example-other"}`
+	const policy = "arn:aws:iam::111111111111:policy/example-policy"
+	acl := func(grantee string) string {
+		return `"AccessControlPolicy":{"AccessControlList":{"Grant":{"Grantee":{"URI":"` + grantee + `"},"Permission":"READ"}}}`
+	}
+	rec := func(id, ts, src, name, ua, body, who string) string {
+		return `{"eventVersion":"1.05","eventID":"` + id + `","eventTime":"2017-02-20T01:` + ts + `Z","eventSource":"` + src + `.amazonaws.com","eventName":"` + name +
+			`","awsRegion":"us-east-1","recipientAccountId":"111111111111","userAgent":"` + ua + `",` + body + `,` + who + `}`
+	}
+	const cli = "aws-cli/1.11.0 Python/2.7.12 Linux/4.4.0 botocore/1.5.0"
+	recs := []string{
+		rec("p1", "00:00", "iam", "CreatePolicy", cli, `"requestParameters":{"policyName":"example-policy","policyDocument":"{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}"},"responseElements":{"policy":{"arn":"`+policy+`","defaultVersionId":"v1"}}`, admin),
+		rec("p2", "00:01", "iam", "CreatePolicyVersion", cli, `"requestParameters":{"policyArn":"`+policy+`","setAsDefault":true,"policyDocument":"{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"*\"}]}"},"responseElements":{"policyVersion":{"versionId":"v2","isDefaultVersion":true}}`, admin),
+		rec("p3", "00:02", "iam", "DeletePolicyVersion", cli, `"requestParameters":{"policyArn":"`+policy+`","versionId":"v1"},"responseElements":null`, admin),
+		rec("u1", "01:00", "iam", "CreateUser", "console.amazonaws.com", `"requestParameters":{"userName":"example-user"},"responseElements":{"user":{"path":"/","userName":"example-user","arn":"arn:aws:iam::111111111111:user/example-user"}}`, admin),
+		rec("u2", "01:01", "iam", "CreateLoginProfile", "console.amazonaws.com", `"requestParameters":{"userName":"example-user","passwordResetRequired":false},"responseElements":null`, admin),
+		rec("u3", "01:02", "iam", "UpdateLoginProfile", "console.amazonaws.com", `"requestParameters":{"userName":"example-user"},"responseElements":null`, admin),
+		rec("u4", "01:03", "iam", "UpdateLoginProfile", cli, `"errorCode":"AccessDenied","errorMessage":"User: arn:aws:iam::111111111111:user/example-other is not authorized to perform: iam:UpdateLoginProfile on resource: user example-user","requestParameters":null,"responseElements":null`, other),
+		rec("u5", "01:04", "iam", "DeleteLoginProfile", "console.amazonaws.com", `"requestParameters":{"userName":"example-user"},"responseElements":null`, admin),
+		rec("u6", "01:05", "iam", "DeleteLoginProfile", "console.amazonaws.com", `"errorCode":"NoSuchEntityException","errorMessage":"Cannot find Login Profile for User example-user","requestParameters":{"userName":"example-user"},"responseElements":null`, admin),
+		rec("u7", "01:05", "iam", "DeleteUser", "console.amazonaws.com", `"requestParameters":{"userName":"example-user"},"responseElements":null`, admin),
+		rec("b1", "02:00", "s3", "CreateBucket", cli, `"requestParameters":{"bucketName":"example-logs"},"responseElements":null`, admin),
+		rec("b2", "02:01", "s3", "PutBucketAcl", "[S3Console/0.4]", `"requestParameters":{"bucketName":"example-logs",`+acl("http://acs.amazonaws.com/groups/s3/LogDelivery")+`},"responseElements":null`, admin),
+		rec("b3", "02:02", "s3", "PutBucketAcl", "[S3Console/0.4, aws-internal/3 aws-sdk-java/1.11.0 Linux/4.9 OpenJDK_64-Bit_Server_VM/25.0 java/1.8.0]", `"requestParameters":{"bucketName":"example-logs",`+acl("http://acs.amazonaws.com/groups/global/AllUsers")+`},"responseElements":null`, admin),
+		rec("b4", "02:03", "s3", "DeleteBucket", "[S3Console/0.4]", `"errorCode":"AccessDenied","errorMessage":"Access Denied","requestParameters":{"bucketName":"example-logs"},"responseElements":null`, other),
+	}
+	if err := os.WriteFile(in, []byte(strings.Join(recs, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := sc(t, "timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in, "--window-from", "2017-02-19T00:00:00Z", "--window-to", "2017-02-21T00:00:00Z"); r.code != 0 {
+		t.Fatalf("ingest %s", r.stderr)
+	}
+	for _, entity := range []string{policy, "arn:aws:iam::111111111111:user/example-user", "arn:aws:s3:::example-logs"} {
+		name := "older-" + strings.NewReplacer(":", "_", "/", "_").Replace(entity)
+		r := sc(t, "timeline", "show", "--state", state, "--telemetry", "off", "--entity", entity, "--all", "-v")
+		if r.code != 0 {
+			t.Fatalf("show %s: %s", entity, r.stderr)
+		}
+		golden(t, name+".verbose.txt", stableRules(t, strings.ReplaceAll(r.stdout, dir, "<tmp>")))
+	}
+}

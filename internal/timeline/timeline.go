@@ -120,10 +120,16 @@ type Actor struct {
 	// eventVersion 1.08 and later), ConsoleReferrer (an S3 record whose
 	// additionalEventData.referrer is the console, since S3 records carry no
 	// sessionCredentialFromConsole) or ConsoleUserAgent (a console or
-	// sign-in user agent on an older record, or a bracketed browser agent on
-	// an S3 record). Empty when none.
+	// sign-in user agent on an older record, or on an S3 record a bracketed
+	// browser agent or the S3 console's own [S3Console/...]). Empty when
+	// none.
 	ConsoleSignal string `json:"console_signal,omitempty"`
 }
+
+// SubjectFromErrorMessage is Row.SubjectFrom for a subject read from the
+// record's errorMessage ("... is not authorized to perform: <action> on
+// resource: <arn>").
+const SubjectFromErrorMessage = "errorMessage"
 
 // Console signals (Actor.ConsoleSignal).
 const (
@@ -194,6 +200,11 @@ type Row struct {
 	// (role/<name>), because later calls name only the role; the reader
 	// gives each lifetime its full ARN from this.
 	SubjectPath string `json:"subject_path,omitempty"`
+	// SubjectFrom says where the subject came from when it is not the
+	// request or response: SubjectFromErrorMessage for a failed call whose
+	// record has no requestParameters, named by the resource ARN in its
+	// standard authorization error. Empty otherwise.
+	SubjectFrom string `json:"subject_from,omitempty"`
 	CausationID string `json:"causation_id,omitempty"`
 	RawRef      string `json:"raw_ref,omitempty"`
 	// NormalizerVersion is the rule-set version that wrote the row.

@@ -7,9 +7,11 @@ package view
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/entitykey"
@@ -29,7 +31,9 @@ const CandidateUnknown = "unknown"
 
 // FlagOrderAmbiguous marks successful rows of one entity and source that
 // share occurred_at, by one actor or several: CloudTrail records whole
-// seconds, so the log cannot order them.
+// seconds, so the log cannot order them. It also marks a failed row that
+// shares the second of a create or delete of its entity: which lifetime it
+// ran in is not certain.
 const FlagOrderAmbiguous = "order_ambiguous"
 
 // Before reasons.
@@ -46,7 +50,10 @@ const (
 type Before struct {
 	Known bool `json:"known"`
 	// From is the source_event_id of the row whose value is the before value
-	// (the create row when the path still has its initial value).
+	// (the create row when the path still has its initial value). When Known
+	// is false, From names the row that set the value without carrying it,
+	// if one did (UpdateLoginProfile's credential, set by
+	// CreateLoginProfile).
 	From   string    `json:"from,omitempty"`
 	FromAt time.Time `json:"from_at,omitzero"`
 	Reason string    `json:"reason"`
@@ -73,7 +80,8 @@ type ChangedView struct {
 type RowView struct {
 	Row timeline.Row `json:"row"`
 	// Incarnation is the id of the lifetime holding the row, or "" for a
-	// failed call outside any lifetime. Ids can move when an earlier row is
+	// failed call outside any lifetime (no lifetime open at its time, and
+	// none started or ended in its second). Ids can move when an earlier row is
 	// backfilled: never store one as a reference (see Entity.IncarnationAt).
 	Incarnation string        `json:"incarnation,omitempty"`
 	Changes     []ChangedView `json:"changes,omitempty"`
@@ -265,6 +273,13 @@ type pathState struct {
 	reason string
 	oneOf  []string // after a same-second tie on the path: the tie's rows
 	dflt   string   // a create's documented default for the path (rules.CreateDefault)
+	// seq orders the writes of one lifetime, so the latest of a path's own
+	// write and its ancestors' writes is its state (builder.state).
+	seq int
+	// coll marks a collection add or remove: it sets only the paths under
+	// the member it names (builder.members), not every path under the
+	// collection.
+	coll bool
 }
 
 // builder carries the state of one Build.
@@ -273,6 +288,11 @@ type builder struct {
 	tel     *telemetry.Read
 	covered func(from, to time.Time) bool // every stream read, and no trail stopped, over the span
 	states  map[string]pathState
+	// members holds, for each collection member a row added or removed
+	// (path/member, accessKeys/<id>), that row's state: it set every path
+	// under the member (accessKeys/<id>/status).
+	members map[string]pathState
+	seq     int
 	initial pathState
 	// createDefault is the documented default a create gives a path it
 	// does not set, when that is not empty.
@@ -488,7 +508,7 @@ func (b *builder) newIncarnation(id string, r *timeline.Row, startKnown bool) {
 		}
 	}
 	b.e.Incarnations = append(b.e.Incarnations, inc)
-	b.states = map[string]pathState{}
+	b.states, b.members = map[string]pathState{}, map[string]pathState{}
 	b.open = true
 }
 
@@ -498,9 +518,16 @@ func (b *builder) add(r *timeline.Row) {
 	idx := len(e.Rows) - 1
 	rv := &e.Rows[idx]
 	if !r.Succeeded() {
-		if b.open {
-			rv.Incarnation = e.Current().ID
-			e.Current().Rows = append(e.Current().Rows, idx)
+		// A failed call goes in the lifetime open at its time, or in the one
+		// a delete of its own second ended: the log cannot order the two
+		// (flag marks it). Outside any lifetime only when neither holds.
+		inc := e.Current()
+		switch {
+		case b.open, inc != nil && inc.Ended != nil && inc.Ended.Equal(r.OccurredAt):
+			rv.Incarnation = inc.ID
+			inc.Rows = append(inc.Rows, idx)
+		case tel != nil:
+			tel.FailedOutsideLifetime.Add(1)
 		}
 		return
 	}
@@ -521,7 +548,7 @@ func (b *builder) add(r *timeline.Row) {
 	inc.Rows = append(inc.Rows, idx)
 	if r.Action == "create" || r.Action == "delete" {
 		for _, c := range r.Changed { // values the create sets
-			b.states[c.Path] = pathState{known: c.AfterKnown, from: r.SourceEventID, at: r.OccurredAt, reason: reasonFor(c.AfterKnown)}
+			b.set(r, c, pathState{known: c.AfterKnown, from: r.SourceEventID, at: r.OccurredAt, reason: reasonFor(c.AfterKnown)})
 		}
 		if r.Action == "delete" {
 			t := r.OccurredAt
@@ -555,22 +582,72 @@ func (b *builder) add(r *timeline.Row) {
 		if c.Path == timeline.AnyPath {
 			// The whole entity changed in a way the log does not show:
 			// every path's value is unknown from here on.
-			b.states = map[string]pathState{}
+			b.states, b.members = map[string]pathState{}, map[string]pathState{}
 			b.initial = pathState{at: r.OccurredAt, reason: BeforeNotInLog}
 		}
-		b.states[c.Path] = next // a tie path is settled after the group (settleTie)
+		b.set(r, c.Changed, next) // a tie path is settled after the group (settleTie)
 	}
+}
+
+// set records the state a row's write of one path leaves. A collection add
+// or remove of a named member also sets every path under that member.
+func (b *builder) set(r *timeline.Row, c timeline.Changed, st pathState) {
+	b.seq++
+	st.seq = b.seq
+	st.coll = c.Op == timeline.OpAdd || c.Op == timeline.OpRemove
+	b.states[c.Path] = st
+	if m, ok := memberOf(c); ok && st.coll {
+		// The member's own paths are not known from this write.
+		b.members[c.Path+"/"+m] = pathState{from: r.SourceEventID, at: r.OccurredAt, reason: BeforeNotInLog, seq: b.seq}
+	}
+}
+
+// memberOf is the member a collection write names, when its value is one
+// string.
+func memberOf(c timeline.Changed) (string, bool) {
+	var m string
+	if !c.AfterKnown || c.Secret || json.Unmarshal(c.After, &m) != nil || m == "" {
+		return "", false
+	}
+	return m, true
 }
 
 // state is a path's state now: what the last row that wrote it left, else
 // the lifetime's initial state. A path a create did not set holds the
 // service's default, which is empty unless the rule set documents another
 // (a new bucket's owner ACL).
+//
+// A write of an ancestor path sets the path too: CreateLoginProfile's
+// loginProfile sets loginProfile/credential, and CreateAccessKey's
+// accessKeys + <id> sets accessKeys/<id>/status. When such a write is later
+// than the path's own, the path's value is the one that write left, and it
+// is not in the log (the ancestor's value does not carry it).
 func (b *builder) state(path string) pathState {
-	if st, ok := b.states[path]; ok {
+	st, own := b.states[path]
+	latest := -1
+	if own {
+		latest = st.seq
+	}
+	for p := path; ; {
+		i := strings.LastIndexByte(p, '/')
+		if i <= 0 {
+			break
+		}
+		p = p[:i]
+		if a, ok := b.states[p]; ok && !a.coll && a.seq > latest {
+			st, latest, own = pathState{from: a.from, at: a.at, reason: BeforeNotInLog, seq: a.seq}, a.seq, true
+			if a.oneOf != nil || a.reason == BeforeOrderAmbiguous {
+				st.from = "" // which of the tie's rows wrote it last is not known
+			}
+		}
+		if a, ok := b.members[p]; ok && a.seq > latest {
+			st, latest, own = a, a.seq, true
+		}
+	}
+	if own {
 		return st
 	}
-	st := b.initial
+	st = b.initial
 	if st.known {
 		st.dflt = b.createDefault(path)
 	}
@@ -584,8 +661,9 @@ func (b *builder) settleTie(at time.Time) {
 	if !b.tieSeen || !b.open {
 		return
 	}
+	b.seq++
 	for p, tp := range b.tiePaths {
-		b.states[p] = pathState{at: at, reason: BeforeOrderAmbiguous, oneOf: candidates(tp.ids)}
+		b.states[p] = pathState{at: at, reason: BeforeOrderAmbiguous, oneOf: candidates(tp.ids), seq: b.seq}
 	}
 }
 
@@ -599,6 +677,10 @@ func (b *builder) before(st pathState, t time.Time) *Before {
 		return &Before{Reason: BeforeOrderAmbiguous, OneOf: st.oneOf}
 	}
 	bf := &Before{Known: st.known, Reason: st.reason}
+	if !st.known && st.from != "" && b.covered(st.at, t) {
+		// A row set the value without carrying it: name that row.
+		bf.From, bf.FromAt = st.from, st.at
+	}
 	if !st.known && !st.at.IsZero() && !b.covered(st.at, t) {
 		// A row set the path without its value, and a later change may be
 		// missing too: the gap is the more useful reason. A lifetime that
@@ -651,27 +733,32 @@ func candidates(vals []string) []string {
 
 // flag marks the successful rows of a same-second group of one entity and
 // source, whenever there are two or more: the log cannot order them, whoever
-// made them and whatever they wrote. Failed calls changed nothing and are
-// not flagged.
+// made them and whatever they wrote. A failed call changed nothing, so its
+// order against updates does not matter; but when its second holds a create
+// or delete of the entity, the log cannot say whether it ran inside the
+// lifetime it was placed in, so it is flagged too.
 func (b *builder) flag(first int, isTie bool) {
 	if !isTie {
 		return
 	}
 	rows := b.e.Rows[first:]
-	n := 0
+	n, boundary := 0, false
 	for _, rv := range rows {
 		if rv.Row.Succeeded() {
 			n++
+			boundary = boundary || rv.Row.Action == "create" || rv.Row.Action == "delete"
 		}
 	}
-	if n < 2 {
-		return
-	}
 	for i := range rows {
-		if rows[i].Row.Succeeded() {
-			rows[i].Flags = append(rows[i].Flags, FlagOrderAmbiguous)
-			if b.tel != nil {
-				b.tel.OrderAmbiguous.Add(1)
+		ok := rows[i].Row.Succeeded()
+		if (ok && n < 2) || (!ok && !boundary) {
+			continue
+		}
+		rows[i].Flags = append(rows[i].Flags, FlagOrderAmbiguous)
+		if b.tel != nil {
+			b.tel.OrderAmbiguous.Add(1)
+			if !ok {
+				b.tel.FailedOrderAmbiguous.Add(1)
 			}
 		}
 	}

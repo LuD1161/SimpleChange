@@ -75,6 +75,19 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 	if rec.ErrorCode != "" {
 		outcome = timeline.OutcomeFailure
 	}
+	subjectFrom := ""
+	if outcome == timeline.OutcomeFailure && rec.RequestParameters == nil {
+		// A denied call's record drops requestParameters; its standard
+		// authorization error still names the resource. It wins over a
+		// subject the rule built without them: a fallback such as
+		// CreateAccessKey's "no userName means the caller" assumes a
+		// request the record no longer shows.
+		if arn, ok := DeniedResource(rec, rule.EventName); ok {
+			if b := rule.BuildForResource(rec, arn, n.Hinter); len(b) > 0 {
+				built, errs, subjectFrom = b, nil, timeline.SubjectFromErrorMessage
+			}
+		}
+	}
 	occurred := rec.EventTime.UTC()
 	rows := make([]timeline.Row, 0, len(built))
 	seen := make(map[string]bool, len(built))
@@ -100,12 +113,14 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			OccurredAt: occurred, ObservedAt: observedAt.UTC(),
 			Outcome: outcome, ErrorCode: rec.ErrorCode,
 			Action: b.Action, SourceAction: rec.EventName,
-			Changed: changed, Actor: actor, Related: b.Related, SubjectPath: b.IAMPath,
+			Changed: changed, Actor: actor, Related: b.Related, SubjectPath: b.IAMPath, SubjectFrom: subjectFrom,
 			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
 		})
 	}
 	if tel != nil {
 		switch {
+		case len(rows) > 0 && subjectFrom != "":
+			tel.EventsFailedSubjectFromError.Add(1)
 		case len(rows) == 0 && outcome == timeline.OutcomeFailure:
 			// A failed call that names its subject only in the response
 			// (a failed create) leaves no row: nothing was created.
@@ -142,6 +157,75 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 		}
 	}
 	return rows, Change
+}
+
+// DeniedResource returns the resource a failed call's error message names,
+// when the message has the standard authorization form
+//
+//	User: <caller ARN> is not authorized to perform: <service>:<action> on resource: <resource>
+//
+// optionally followed by " because ..." or " with ...", and <action> is the
+// call's own (eventName, the rule's name for a versioned one). <resource>
+// is an ARN, or, from IAM, IAM's short form "user <name>", "role <name>" or
+// "group <name>", which is that IAM name in the record's account. An IAM
+// role, user or group ARN is returned name-only, as subjects are. Any other
+// message returns false: free text is never read.
+func DeniedResource(rec *cloudtrail.Record, eventName string) (string, bool) {
+	msg, ok := strings.CutPrefix(rec.ErrorMessage, "User")
+	if !ok {
+		return "", false
+	}
+	msg = strings.TrimPrefix(msg, ":")
+	caller, msg, ok := strings.Cut(strings.TrimPrefix(msg, " "), " is not authorized to perform: ")
+	if !ok || !strings.HasPrefix(caller, "arn:") || strings.ContainsAny(caller, " \t") {
+		return "", false
+	}
+	action, msg, ok := strings.Cut(msg, " on resource: ")
+	if !ok {
+		return "", false
+	}
+	if _, name, ok := strings.Cut(action, ":"); !ok || name != eventName {
+		return "", false
+	}
+	var res string
+	if strings.HasPrefix(msg, "arn:") {
+		res, msg, _ = strings.Cut(msg, " ")
+	} else {
+		kind, rest, ok := strings.Cut(msg, " ")
+		if !ok || rec.EventSource != "iam.amazonaws.com" || (kind != "user" && kind != "role" && kind != "group") {
+			return "", false
+		}
+		var name string
+		name, msg, _ = strings.Cut(rest, " ")
+		if !iamName(name) || rec.RecipientAccountID == "" {
+			return "", false
+		}
+		res = "arn:" + rec.Partition() + ":iam::" + rec.RecipientAccountID + ":" + kind + "/" + name
+	}
+	if msg != "" && !strings.HasPrefix(msg, "because ") && !strings.HasPrefix(msg, "with ") {
+		return "", false
+	}
+	if strings.Count(res, ":") < 5 {
+		return "", false
+	}
+	if nameOnly, _, iam := entitykey.SplitIAMPath(res); iam {
+		res = nameOnly
+	}
+	return res, true
+}
+
+// iamName reports whether s is a valid IAM user, role or group name: 1 to
+// 128 of letters, digits and +=,.@_-.
+func iamName(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if !isAlnum(string(r)) && !strings.ContainsRune("+=,.@_-", r) {
+			return false
+		}
+	}
+	return true
 }
 
 // ActorOf returns the actor facts of a record and its evidence kind.
@@ -196,15 +280,16 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 // S3 records from a console session never carry the field, while calls to
 // other services from the same session do. An S3 record instead names the
 // console in additionalEventData.referrer, and its user agent is the
-// browser's in brackets. Older records lack the field, so a console or
-// sign-in user agent is read instead: a secondary signal, used only there.
+// browser's in brackets (older S3 records: the S3 console's own agent,
+// [S3Console/...]). Older records lack the field, so a console or sign-in
+// user agent is read instead: a secondary signal, used only there.
 func ConsoleSignal(rec *cloudtrail.Record) string {
 	switch {
 	case rec.SessionCredentialFromConsole == "true":
 		return timeline.ConsoleSessionCredential
 	case rec.EventSource == "s3.amazonaws.com" && consoleReferrer(rec.AdditionalEventData):
 		return timeline.ConsoleReferrer
-	case rec.EventSource == "s3.amazonaws.com" && strings.HasPrefix(rec.UserAgent, "[Mozilla/"):
+	case rec.EventSource == "s3.amazonaws.com" && (strings.HasPrefix(rec.UserAgent, "[Mozilla/") || serviceConsoleAgent(rec.UserAgent)):
 		return timeline.ConsoleUserAgent
 	case !hasConsoleField(rec.EventVersion) && ConsoleUserAgent(rec.UserAgent):
 		return timeline.ConsoleUserAgent
@@ -241,16 +326,56 @@ func hasConsoleField(v string) bool {
 }
 
 // ConsoleUserAgent reports whether a user agent is the AWS console's: the
-// console and sign-in service names CloudTrail writes for console calls, or
-// a browser.
+// console and sign-in service names CloudTrail writes for console calls, a
+// browser, or a service console's own agent (serviceConsoleAgent).
 func ConsoleUserAgent(ua string) bool {
 	switch {
 	case ua == "signin.amazonaws.com", ua == "console.amazonaws.com", ua == "AWS Internal":
 		return true
 	case strings.HasPrefix(ua, "console.") && strings.HasSuffix(ua, ".amazonaws.com"):
 		return true
+	case strings.HasPrefix(ua, "Mozilla/"):
+		return true
 	}
-	return strings.HasPrefix(ua, "Mozilla/")
+	return serviceConsoleAgent(ua)
+}
+
+// serviceConsoleAgent reports whether a user agent names a service console
+// as one of its product tokens. Older records show the S3 console as
+// "[S3Console/0.4]", or with the SDK the console used inside the brackets
+// ("[S3Console/0.4, aws-internal/3 aws-sdk-java/...]"), and other consoles
+// as a token such as AWSLambdaConsole/... after aws-internal/3. Only the
+// names S3Console and AWS<Service>Console count: an SDK or CLI agent
+// (aws-sdk-java/..., aws-cli/..., Boto3/...) has neither, so free-form
+// suffixes an application adds are not read as a console.
+func serviceConsoleAgent(ua string) bool {
+	ua = strings.TrimSuffix(strings.TrimPrefix(ua, "["), "]")
+	for _, tok := range strings.FieldsFunc(ua, func(r rune) bool { return r == ' ' || r == ',' }) {
+		name, _, ok := strings.Cut(tok, "/")
+		if !ok {
+			continue
+		}
+		base, ok := strings.CutSuffix(name, "Console")
+		if !ok {
+			continue
+		}
+		if base == "S3" {
+			return true
+		}
+		if svc, ok := strings.CutPrefix(base, "AWS"); ok && svc != "" && isAlnum(svc) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAlnum(s string) bool {
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func firstNonEmpty(s ...string) string {

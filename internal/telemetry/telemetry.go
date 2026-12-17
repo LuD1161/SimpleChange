@@ -67,10 +67,13 @@ type Ingest struct {
 	// failed calls that named no subject: a failed create whose resource id is
 	// only in the (null) response. No row is written; nothing was created.
 	EventsFailedNoSubject atomic.Uint64
-	RowsWritten           atomic.Uint64 // rows inserted or replaced
-	RowsDeduplicated      atomic.Uint64 // rows already stored with the same content (re-delivery)
-	RowsReplaced          atomic.Uint64 // rows rewritten because their event was normalized again
-	RowsRemoved           atomic.Uint64 // stale rows dropped by a re-normalize
+	// failed calls with no requestParameters whose subject was read from
+	// the resource ARN of their standard authorization error
+	EventsFailedSubjectFromError atomic.Uint64
+	RowsWritten                  atomic.Uint64 // rows inserted or replaced
+	RowsDeduplicated             atomic.Uint64 // rows already stored with the same content (re-delivery)
+	RowsReplaced                 atomic.Uint64 // rows rewritten because their event was normalized again
+	RowsRemoved                  atomic.Uint64 // stale rows dropped by a re-normalize
 	// events left as stored because a newer rule set wrote them
 	EventsSkippedOlderRules atomic.Uint64
 	RowsSuccess             atomic.Uint64 // rows with outcome success
@@ -164,11 +167,16 @@ type Read struct {
 	// trail stop windows with evidence another trail kept recording, per read
 	TrailStopsRecorded atomic.Uint64
 	OrderAmbiguous     atomic.Uint64 // rows flagged order_ambiguous
-	ActorHigh          atomic.Uint64 // success rows whose actor resolves to a person at high confidence
-	ActorLow           atomic.Uint64 // success rows with only a self-asserted (low) suggestion
-	ActorNone          atomic.Uint64 // success rows with no linkable actor
-	ExportedRows       atomic.Uint64 // rows written by export
-	ExportSkippedFail  atomic.Uint64 // failed-outcome rows export leaves out
+	// of those, failed rows in the second of a create or delete of their
+	// entity: which lifetime they fell in is not certain
+	FailedOrderAmbiguous atomic.Uint64
+	// failed rows that no lifetime covers
+	FailedOutsideLifetime atomic.Uint64
+	ActorHigh             atomic.Uint64 // success rows whose actor resolves to a person at high confidence
+	ActorLow              atomic.Uint64 // success rows with only a self-asserted (low) suggestion
+	ActorNone             atomic.Uint64 // success rows with no linkable actor
+	ExportedRows          atomic.Uint64 // rows written by export
+	ExportSkippedFail     atomic.Uint64 // failed-outcome rows export leaves out
 }
 
 // Run describes the run a summary belongs to, so its numbers can be
@@ -283,6 +291,7 @@ func Fields() [][2]string {
 		{"ingest.events_classified", "Calls the rule set lists as changes."},
 		{"ingest.events_subject_error", "Successful changes whose subject could not be built from the record (a rule or record problem worth a look)."},
 		{"ingest.events_failed_no_subject", "Failed calls with no subject, so no row: a failed create (RunInstances, CreateSecurityGroup) whose resource id would only be in the response, which is null. Nothing was created."},
+		{"ingest.events_failed_subject_from_error", "Failed calls with no requestParameters (an AccessDenied record drops them) whose subject was read from the resource ARN of the standard authorization error (\"User: <arn> is not authorized to perform: <action> on resource: <arn>\", or IAM's \"user <name>\" form). The row is marked subject_from errorMessage."},
 		{"ingest.rows_written", "Rows inserted or replaced in the store."},
 		{"ingest.rows_deduplicated", "Rows already stored with the same content (a re-delivery)."},
 		{"ingest.rows_replaced", "Rows rewritten because their event was normalized again with different results."},
@@ -307,7 +316,9 @@ func Fields() [][2]string {
 		{"read.trail_stops", "Trail stop windows (StopLogging or DeleteTrail to the next StartLogging, or open) with no evidence that the account was still recorded, counted each time coverage is read. A before across one is a coverage gap."},
 		{"read.trail_stops_recorded", "Trail stop windows that are not gaps: another trail of the account was logging over the whole window, or the stream delivered events of the account inside it."},
 		{"read.before_ambiguous", "Unknown because writes of the path in one second cannot be ordered; the value is one of the rows listed."},
-		{"read.order_ambiguous", "Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order."},
+		{"read.order_ambiguous", "Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order; and failed rows that share the second of a create or delete of their entity."},
+		{"read.failed_order_ambiguous", "Of order_ambiguous, failed rows in the second of a create or delete of their entity: placed in the lifetime that create or delete starts or ends, but the log cannot show whether they ran inside it."},
+		{"read.failed_outside_lifetime", "Failed rows that no lifetime covers: no lifetime was open at their time, and none started or ended in their second."},
 		{"read.actor_high", "Success rows whose actor resolves to a person at high confidence."},
 		{"read.actor_low", "Success rows with only a self-asserted, low-confidence suggestion."},
 		{"read.actor_none", "Success rows with no linkable actor."},
@@ -345,7 +356,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "checkpoints": ing.Checkpoints.Load(), "trail_evidence": ing.TrailEvidence.Load(),
 			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
-			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "rows_written": ing.RowsWritten.Load(),
+			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "events_failed_subject_from_error": ing.EventsFailedSubjectFromError.Load(), "rows_written": ing.RowsWritten.Load(),
 			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
 			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),
 			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),
@@ -383,7 +394,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"unknown_start": rd.UnknownStart.Load(), "befores": rd.Befores.Load(), "before_known": rd.BeforeKnown.Load(),
 			"before_unknown_log": rd.BeforeUnknownLog.Load(), "before_unknown_gap": rd.BeforeUnknownGap.Load(), "before_ambiguous": rd.BeforeAmbiguous.Load(),
 			"trail_stops": rd.TrailStops.Load(), "trail_stops_recorded": rd.TrailStopsRecorded.Load(),
-			"order_ambiguous": rd.OrderAmbiguous.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
+			"order_ambiguous": rd.OrderAmbiguous.Load(), "failed_order_ambiguous": rd.FailedOrderAmbiguous.Load(), "failed_outside_lifetime": rd.FailedOutsideLifetime.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
 			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(),
 			"export_skipped_failed": rd.ExportSkippedFail.Load(),
 		}

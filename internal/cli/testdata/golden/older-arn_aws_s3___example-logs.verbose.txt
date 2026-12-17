@@ -1,0 +1,45 @@
+arn:aws:s3:::example-logs  (s3_bucket, aws:arn:aws:s3:::example-logs)
+coverage from 2017-02-19T00:00:00Z
+
+lifetime 1 of 1: created 2017-02-20T01:02:00Z
+  incarnation id 2017-02-20T01:02:00Z
+  2017-02-20T01:02:00Z  create   CreateBucket
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event b1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L11
+  2017-02-20T01:02:01Z  update   PutBucketAcl
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event b2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L12
+      AccessControlPolicy: the create's default: private, the S3 default for a new bucket: the owner has FULL_CONTROL and no one else has access -> {"AccessControlList":{"Grant":{"Grantee":{"URI":"http://acs.amazonaws.com/groups/s3/LogDelivery"},"Permission":"READ"}}}
+          before source: the default when b1 created it at 2017-02-20T01:02:00Z: private, the S3 default for a new bucket: the owner has FULL_CONTROL and no one else has access (reason known)
+  2017-02-20T01:02:02Z  update   PutBucketAcl
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event b3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L13
+      AccessControlPolicy: {"AccessControlList":{"Grant":{"Grantee":{"URI":"http://acs.amazonaws.com/groups/s3/LogDelivery"},"Permission":"READ"}}} -> {"AccessControlList":{"Grant":{"Grantee":{"URI":"http://acs.amazonaws.com/groups/global/AllUsers"},"Permission":"READ"}}}
+          before source: from b2 at 2017-02-20T01:02:01Z (reason known)
+  2017-02-20T01:02:03Z  delete   DeleteBucket  FAILED AccessDenied (no change)
+      by arn:aws:iam::111111111111:user/example-other  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path console, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-other has no owner or email tag that names a person
+        - console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)
+        - the call failed, so it changed nothing: path console, but not ClickOps
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event b4  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L14

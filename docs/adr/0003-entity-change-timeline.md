@@ -37,7 +37,7 @@ One row per entity changed by one source event (`internal/timeline`). Its main f
 | `observed_at` | When SimpleChange read the event. |
 | `source`, `source_tenant`, `source_event_id` | For example `aws.cloudtrail`, account `111111111111`, and the CloudTrail `eventID`. |
 | row key | `(org_id, source, source_tenant, source_event_id, subject)`. One event can change several entities, and each gets its own row. The tenant guards against two accounts reusing an event ID. |
-| `outcome` | `success` or `failure`. Failed calls are stored, because a run of denied attempts is worth seeing. They never move a value or start or end a lifetime. |
+| `outcome` | `success` or `failure`. Failed calls are stored, because a run of denied attempts is worth seeing. They never move a value or start or end a lifetime. An `AccessDenied` record has no `requestParameters`; when its `errorMessage` has the standard form `User: <arn> is not authorized to perform: <action> on resource: <resource>` for the call's own action, the resource is the subject and the row says so in `subject_from` (`errorMessage`). No other error text is read. |
 | `action` | A normalized verb such as `create`, `update` or `delete` (see "Actions"). |
 | `source_action` | The source's own name for the call, such as `PutBucketPolicy`. |
 | `changed` | A list of `{path, op, after, after_known}`. **No before value is stored.** `after_known` is false when the record does not carry the new value. |
@@ -72,6 +72,7 @@ Some names can be reused after deletion: S3 buckets, and IAM roles, users and gr
 - A lifetime's ID is the `occurred_at` of its `create`. A lifetime that started before the oldest log read gets `unknown-start:<first row time>`. That ID moves when a backfill brings an earlier row, so links point at `(subject, time of a row)`, never at a lifetime ID.
 - A successful row after a `delete`, with no `create` in between, starts a new lifetime. The create was missed, so the row is never added to the deleted lifetime.
 - Only successful rows start or end a lifetime.
+- A failed row belongs to the lifetime open at its time. When it shares its second with a successful create or delete of the entity, it goes in the lifetime that create starts or that delete ends, and it is flagged `order_ambiguous`, because the log cannot say whether it ran inside. A failed row with no lifetime around it is shown outside any lifetime.
 
 ### Ordering, and rows in the same second
 
@@ -84,6 +85,7 @@ Some names can be reused after deletion: S3 buckets, and IAM roles, users and gr
 
 - CloudTrail write events often carry the new value (`PutBucketPolicy` carries the policy). That is stored as `after`.
 - **The before value is never stored.** It is derived when reading from the previous successful row in the same lifetime that wrote the same path, and only if the entity's streams are covered with no gap between the two rows. Across a gap the before value is unknown, with the reason `coverage_gap`, because a change inside the gap may have been missed. In a lifetime that began before the log, it is unknown with the reason `lifetime_start`.
+- A write of a parent path sets the paths under it. `CreateLoginProfile` writes `loginProfile`, so a later `UpdateLoginProfile` of `loginProfile/credential` has that row as its before: set, value not in the log. A collection add or remove of one member sets only that member's paths (`accessKeys + <id>` sets `accessKeys/<id>/status`). The later of the path's own write and its parents' writes wins.
 - When the record only says that something changed, the row has `changed: [{path: "*", after_known: false}]`.
 
 ### Coverage: what the logs read can claim

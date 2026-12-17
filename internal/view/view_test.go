@@ -322,7 +322,7 @@ func TestOpsAndWholeEntity(t *testing.T) {
 		"x3": {"attachedPolicies", true, "x2"}, // known + known add
 		"x4": {"assumeRolePolicyDocument", true, "c1"},
 		"x6": {"assumeRolePolicyDocument", false, ""}, // "*" made everything unknown
-		"x8": {"value", false, ""},                    // the log never carried the value
+		"x8": {"value", false, "x7"},                  // x7 set it, but the log never carried the value
 	}
 	for id, c := range cases {
 		b := before(t, e, id, c.path)
@@ -941,5 +941,94 @@ func TestCreateDefault(t *testing.T) {
 	}
 	if b := before(t, e, "a2", "AccessControlPolicy"); !b.Known || b.From != "a1" || b.Default != "" {
 		t.Errorf("ACL after a1: %+v, want known from a1", b)
+	}
+}
+
+// pathAfter is a write of path whose after value is the JSON v.
+func pathAfter(p, op, v string) opt {
+	return func(r *timeline.Row) {
+		r.Changed = append(r.Changed, timeline.Changed{Path: p, Op: op, After: []byte(v), AfterKnown: true})
+	}
+}
+
+// A write of a parent path sets its children: CreateLoginProfile's
+// loginProfile sets loginProfile/credential, so the password change after
+// it names that row, not the user's create. A collection add of a member
+// sets only that member's paths: the status of key B is set by B's create,
+// not by the later create of key C.
+func TestParentWriteSetsChildBefore(t *testing.T) {
+	rows := []timeline.Row{
+		mk("u1", 0, "create"),
+		mk("u2", 1, "update", path("loginProfile/credential", false)), // no profile yet: as created
+		mk("u3", 2, "grant", pathAfter("loginProfile", "", "true")),
+		mk("u4", 3, "update", path("loginProfile/credential", false)),
+		mk("u5", 4, "update", path("loginProfile/credential", false)),
+		mk("u6", 5, "revoke", pathAfter("loginProfile", "", "false")),
+		mk("u7", 6, "grant", pathAfter("loginProfile", "", "true")),
+		mk("u8", 7, "update", path("loginProfile/credential", false)),
+		mk("k1", 8, "grant", pathAfter("accessKeys", timeline.OpAdd, `"AKIAEXAMPLEB"`)),
+		mk("k2", 9, "grant", pathAfter("accessKeys", timeline.OpAdd, `"AKIAEXAMPLEC"`)),
+		mk("k3", 10, "update", pathAfter("accessKeys/AKIAEXAMPLEB/status", "", `"Inactive"`)),
+		mk("k4", 11, "update", pathAfter("accessKeys/AKIAEXAMPLEC/status", "", `"Inactive"`)),
+		mk("k5", 12, "update", pathAfter("accessKeys/AKIAEXAMPLEB/status", "", `"Active"`)),
+		mk("k6", 13, "update", pathAfter("accessKeys/AKIAEXAMPLED/status", "", `"Active"`)),
+	}
+	e := Build("o", subject, rows, all, rs, nil)
+	cases := []struct {
+		id, path string
+		known    bool
+		from     string
+	}{
+		{"u2", "loginProfile/credential", true, "u1"},
+		{"u4", "loginProfile/credential", false, "u3"}, // set by the profile's create, value not in the log
+		{"u5", "loginProfile/credential", false, "u4"}, // its own earlier write
+		{"u8", "loginProfile/credential", false, "u7"}, // a new profile replaced the old password
+		{"k3", "accessKeys/AKIAEXAMPLEB/status", false, "k1"},
+		{"k4", "accessKeys/AKIAEXAMPLEC/status", false, "k2"},
+		{"k5", "accessKeys/AKIAEXAMPLEB/status", true, "k3"},
+		{"k6", "accessKeys/AKIAEXAMPLED/status", true, "u1"}, // no row added D: the create's initial state
+	}
+	for _, c := range cases {
+		b := before(t, e, c.id, c.path)
+		if b.Known != c.known || b.From != c.from {
+			t.Errorf("%s %s: before %+v, want known=%v from=%q", c.id, c.path, b, c.known, c.from)
+		}
+	}
+}
+
+// A failed call in the second its entity was deleted or created is placed
+// in that lifetime and flagged: the log cannot say whether it ran inside
+// it. A failed call with no lifetime around it stays outside, unflagged.
+func TestFailedRowAtLifetimeBoundary(t *testing.T) {
+	rows := []timeline.Row{
+		mk("c1", 0, "create"),
+		mk("f1", 0, "update", path("loginProfile", false), failed),
+		mk("p1", 1, "update", path("bucketPolicy", true)),
+		mk("f2", 1, "update", path("bucketPolicy", true), failed),
+		mk("d1", 2, "delete"),
+		mk("f3", 2, "revoke", path("loginProfile", false), failed),
+		mk("f4", 3, "update", path("bucketPolicy", true), failed),
+		mk("c2", 4, "create"),
+		mk("d2", 5, "delete"),
+		mk("f5", 5, "revoke", failed),
+	}
+	tel := &telemetry.Read{}
+	e := Build("o", subject, rows, all, rs, tel)
+	first, second := FormatTime(at(0)), FormatTime(at(4))
+	for id, want := range map[string]string{"f1": first, "f2": first, "f3": first, "f4": "", "f5": second} {
+		if got := incOf(e, id); got != want {
+			t.Errorf("%s in %q, want %q", id, got, want)
+		}
+	}
+	for id, want := range map[string]bool{"f1": true, "f2": false, "f3": true, "f4": false, "f5": true, "c1": false, "d1": false} {
+		if got := flagged(e, id); got != want {
+			t.Errorf("%s flagged %v, want %v", id, got, want)
+		}
+	}
+	if tel.FailedOrderAmbiguous.Load() != 3 || tel.OrderAmbiguous.Load() != 3 || tel.FailedOutsideLifetime.Load() != 1 {
+		t.Errorf("counters: failed ambiguous %d, ambiguous %d, outside %d", tel.FailedOrderAmbiguous.Load(), tel.OrderAmbiguous.Load(), tel.FailedOutsideLifetime.Load())
+	}
+	if inc, err := e.IncarnationAt(at(2), "f3"); err != nil || inc.ID != first {
+		t.Errorf("link to the failed row in the delete's second: %v %v", inc, err)
 	}
 }

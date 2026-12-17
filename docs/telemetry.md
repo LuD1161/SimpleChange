@@ -22,6 +22,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.events_classified` | Calls the rule set lists as changes. |
 | `ingest.events_subject_error` | Successful changes whose subject could not be built from the record (a rule or record problem worth a look). |
 | `ingest.events_failed_no_subject` | Failed calls with no subject, so no row: a failed create (RunInstances, CreateSecurityGroup) whose resource id would only be in the response, which is null. Nothing was created. |
+| `ingest.events_failed_subject_from_error` | Failed calls with no requestParameters (an AccessDenied record drops them) whose subject was read from the resource ARN of the standard authorization error ("User: <arn> is not authorized to perform: <action> on resource: <arn>", or IAM's "user <name>" form). The row is marked subject_from errorMessage. |
 | `ingest.rows_written` | Rows inserted or replaced in the store. |
 | `ingest.rows_deduplicated` | Rows already stored with the same content (a re-delivery). |
 | `ingest.rows_replaced` | Rows rewritten because their event was normalized again with different results. |
@@ -46,7 +47,9 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `read.trail_stops` | Trail stop windows (StopLogging or DeleteTrail to the next StartLogging, or open) with no evidence that the account was still recorded, counted each time coverage is read. A before across one is a coverage gap. |
 | `read.trail_stops_recorded` | Trail stop windows that are not gaps: another trail of the account was logging over the whole window, or the stream delivered events of the account inside it. |
 | `read.before_ambiguous` | Unknown because writes of the path in one second cannot be ordered; the value is one of the rows listed. |
-| `read.order_ambiguous` | Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order. |
+| `read.order_ambiguous` | Rows flagged order_ambiguous: successful rows of one entity and source that share a second with another, whether one actor made them or several, because the log cannot show their order; and failed rows that share the second of a create or delete of their entity. |
+| `read.failed_order_ambiguous` | Of order_ambiguous, failed rows in the second of a create or delete of their entity: placed in the lifetime that create or delete starts or ends, but the log cannot show whether they ran inside it. |
+| `read.failed_outside_lifetime` | Failed rows that no lifetime covers: no lifetime was open at their time, and none started or ended in their second. |
 | `read.actor_high` | Success rows whose actor resolves to a person at high confidence. |
 | `read.actor_low` | Success rows with only a self-asserted, low-confidence suggestion. |
 | `read.actor_none` | Success rows with no linkable actor. |

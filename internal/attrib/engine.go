@@ -159,6 +159,10 @@ func (e *Engine) flags(r *Result, in *Input) {
 		r.Evidence = append(r.Evidence, "console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)")
 	}
 	r.ClickOps = in.Write && in.Actor.ConsoleSignal != ""
+	if !in.Write && in.Actor.ConsoleSignal != "" {
+		// ClickOps is a console change; a failed call changed nothing.
+		r.Evidence = append(r.Evidence, "the call failed, so it changed nothing: path console, but not ClickOps")
+	}
 	r.ManagedInCode = No
 	if len(in.Subjects) == 0 {
 		r.ManagedInCode = Unknown

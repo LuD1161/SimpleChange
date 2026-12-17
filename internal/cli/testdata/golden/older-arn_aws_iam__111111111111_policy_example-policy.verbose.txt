@@ -1,0 +1,42 @@
+arn:aws:iam::111111111111:policy/example-policy  (iam_policy, aws:arn:aws:iam::111111111111:policy/example-policy)
+coverage from 2017-02-19T00:00:00Z
+
+lifetime 1 of 1: created 2017-02-20T01:00:00Z
+  incarnation id 2017-02-20T01:00:00Z
+  2017-02-20T01:00:00Z  create   CreatePolicy
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event p1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L1
+      policyDocument = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}
+      defaultVersionId = v1
+      policyVersions + v1
+  2017-02-20T01:00:01Z  update   CreatePolicyVersion
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event p2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L2
+      policyVersions + v2
+          before: after + v1
+          before source: from p1 at 2017-02-20T01:00:00Z (reason known)
+      policyDocument: {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]} -> {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucket","Resource":"*"}]}  (+1 statement, -1 statement)
+          before source: from p1 at 2017-02-20T01:00:00Z (reason known)
+      defaultVersionId: v1 -> v2
+          before source: from p1 at 2017-02-20T01:00:00Z (reason known)
+  2017-02-20T01:00:02Z  update   DeletePolicyVersion
+      by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
+      attribution: rule unattributed, path api, managed in code unknown, planned in code no
+        - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
+      identity: type IAMUser
+      resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
+      event p3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
+      raw <tmp>/in.jsonl#L3
+      policyVersions - v1
+          before: after + v2
+          before source: from p2 at 2017-02-20T01:00:01Z (reason known)

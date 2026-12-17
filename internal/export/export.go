@@ -118,7 +118,10 @@ func changed(rv *view.RowView) []Changed {
 		if c.Before != nil {
 			k := c.Before.Known
 			ec.BeforeKnown = &k
-			ec.BeforeFrom = c.Before.From
+			if k {
+				// The format names a before row only for a known value.
+				ec.BeforeFrom = c.Before.From
+			}
 			switch c.Before.Reason {
 			case view.BeforeCoverageGap:
 				ec.BeforeReason = view.BeforeCoverageGap

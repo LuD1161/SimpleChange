@@ -324,7 +324,10 @@ func TestMoreCalls(t *testing.T) {
 			[]want{{bucket, "s3_bucket", "create", `AccessControlPolicy::["public-read"]`}}},
 		{"s3", "CreateBucket", `"requestParameters":{"bucketName":"example-bucket"}`, []want{{bucket, "s3_bucket", "create", ""}}},
 		{"iam", "CreatePolicy", `"requestParameters":{"policyName":"example-policy","policyDocument":"{}"},"responseElements":{"policy":{"arn":"` + policy + `","defaultVersionId":"v1"}}`,
-			[]want{{policy, "iam_policy", "create", `policyDocument::"{}",defaultVersionId::"v1"`}}},
+			[]want{{policy, "iam_policy", "create", `policyDocument::"{}",defaultVersionId::"v1",policyVersions:add:"v1"`}}},
+		// A failed create has no response: no version is added.
+		{"iam", "CreatePolicy", `"errorCode":"LimitExceededException","requestParameters":{"policyName":"example-policy","policyDocument":"{}"}`,
+			[]want{{policy, "iam_policy", "create", `policyDocument::"{}",defaultVersionId::?`}}},
 		{"iam", "DeletePolicy", `"requestParameters":{"policyArn":"` + policy + `"}`, []want{{policy, "iam_policy", "delete", ""}}},
 		{"iam", "CreateLoginProfile", `"requestParameters":{"userName":"example-user","password":"` + secret + `","passwordResetRequired":true}`,
 			[]want{{user, "iam_user", "grant", `loginProfile::true,passwordResetRequired::true`}}},
@@ -492,5 +495,144 @@ func TestConsoleSignalS3(t *testing.T) {
 		if got := ConsoleSignal(rec); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// Older records show a service console by its own agent: the S3 console as
+// [S3Console/0.4], alone or with the SDK it used inside the brackets, and
+// other consoles as an AWS<Service>Console token. SDK and CLI agents, and
+// look-alike names, are not consoles. The agents are synthetic.
+func TestServiceConsoleUserAgent(t *testing.T) {
+	cases := []struct {
+		ua   string
+		want bool
+	}{
+		{"[S3Console/0.4]", true},
+		{"[S3Console/0.4, aws-internal/3 aws-sdk-java/1.11.0 Linux/4.9 OpenJDK_64-Bit_Server_VM/25.0 java/1.8.0]", true},
+		{"S3Console/0.4", true},
+		{"aws-internal/3 aws-sdk-java/1.11.0 Linux/4.9 AWSLambdaConsole/1.0", true},
+		{"signin.amazonaws.com", true},
+		{"[aws-sdk-java/1.11.0 Linux/4.9]", false},
+		{"aws-cli/1.16.0 Python/3.7.0 Linux/4.9 botocore/1.12.0", false},
+		{"Boto3/1.9.0 Python/3.7.0 Linux/4.9 Botocore/1.12.0", false},
+		{"[AWSCloudTrail, aws-internal/3]", false},
+		{"MyConsole/1.0 aws-sdk-go/1.44.0", false},
+		{"AWSConsole/1.0", false},
+		{"AWSLambda-Console/1.0", false},
+		{"S3Console", false},
+		{"cloudformation.amazonaws.com", false},
+	}
+	for _, c := range cases {
+		if got := ConsoleUserAgent(c.ua); got != c.want {
+			t.Errorf("%q: %v, want %v", c.ua, got, c.want)
+		}
+	}
+	// On an older record the agent is the console signal, and on an S3
+	// record at any version, since S3 records never carry
+	// sessionCredentialFromConsole.
+	for _, v := range []string{"1.05", "1.11"} {
+		rec := &cloudtrail.Record{EventVersion: v, EventSource: "s3.amazonaws.com", UserAgent: "[S3Console/0.4]"}
+		if got := ConsoleSignal(rec); got != timeline.ConsoleUserAgent {
+			t.Errorf("S3 record %s: %q", v, got)
+		}
+	}
+	rec := &cloudtrail.Record{EventVersion: "1.11", EventSource: "lambda.amazonaws.com", UserAgent: "aws-internal/3 AWSLambdaConsole/1.0"}
+	if got := ConsoleSignal(rec); got != "" {
+		t.Errorf("an agent on a 1.08+ record outside S3 is not read: %q", got)
+	}
+}
+
+// An AccessDenied record drops requestParameters, so the rule cannot name
+// the subject. The standard authorization error names it; the row keeps the
+// attempt on that resource and says where the subject came from. Records
+// are synthetic.
+func TestDeniedSubjectFromErrorMessage(t *testing.T) {
+	const caller = "User: arn:aws:iam::111111111111:user/example-attacker is not authorized to perform: "
+	rec := func(source, name, msg string) string {
+		return `{` + strings.Replace(head, "1.10", "1.05", 1) + `,"eventSource":"` + source + `","eventName":"` + name +
+			`","errorCode":"AccessDenied","errorMessage":` + strconvQuote(msg) + `,"requestParameters":null,"responseElements":null}`
+	}
+	const user = "arn:aws:iam::111111111111:user/example-user"
+	cases := []struct {
+		name, source, event, msg string
+		subject                  string // "" means no row
+		paths                    string
+	}{
+		{"IAM short form", "iam.amazonaws.com", "UpdateLoginProfile", caller + "iam:UpdateLoginProfile on resource: user example-user", user, "loginProfile/credential"},
+		{"IAM short form, newer suffix", "iam.amazonaws.com", "CreateAccessKey",
+			caller + "iam:CreateAccessKey on resource: user example-user because no identity-based policy allows the iam:CreateAccessKey action", user, "accessKeys"},
+		{"ARN form", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: arn:aws:iam::111111111111:user/example-user", user, "*"},
+		{"ARN with an IAM path is name-only", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: arn:aws:iam::111111111111:user/team/example-user", user, "*"},
+		{"bucket ARN", "s3.amazonaws.com", "DeleteBucket", caller + "s3:DeleteBucket on resource: arn:aws:s3:::example-bucket", "arn:aws:s3:::example-bucket", ""},
+		{"explicit deny suffix", "s3.amazonaws.com", "DeleteBucket",
+			caller + "s3:DeleteBucket on resource: arn:aws:s3:::example-bucket with an explicit deny in a service control policy", "arn:aws:s3:::example-bucket", ""},
+		{"another action", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:DeleteUser on resource: user example-user", "", ""},
+		{"resource of another kind", "iam.amazonaws.com", "UpdateLoginProfile", caller + "iam:UpdateLoginProfile on resource: arn:aws:iam::111111111111:role/example-role", "", ""},
+		{"another account", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: arn:aws:iam::222222222222:user/example-user", "", ""},
+		{"short form outside IAM", "s3.amazonaws.com", "DeleteBucket", caller + "s3:DeleteBucket on resource: bucket example-bucket", "", ""},
+		{"free text", "iam.amazonaws.com", "PutUserPolicy", "The user example-user cannot be updated", "", ""},
+		{"trailing text", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: user example-user, please ask", "", ""},
+		{"bad IAM name", "iam.amazonaws.com", "PutUserPolicy", caller + "iam:PutUserPolicy on resource: user example/user", "", ""},
+	}
+	for _, c := range cases {
+		tel := telemetry.NewIngest(observed)
+		rows, res := newN(tel).Normalize(parse(t, rec(c.source, c.event, c.msg)), "ref", observed)
+		if res != Change {
+			t.Fatalf("%s: %v", c.name, res)
+		}
+		if c.subject == "" {
+			if len(rows) != 0 || tel.EventsFailedNoSubject.Load() != 1 {
+				t.Errorf("%s: want no row, got %+v", c.name, rows)
+			}
+			continue
+		}
+		if len(rows) != 1 || rows[0].Subject != c.subject || rows[0].SubjectFrom != timeline.SubjectFromErrorMessage || rows[0].Succeeded() {
+			t.Errorf("%s: rows %+v", c.name, rows)
+			continue
+		}
+		var ps []string
+		for _, ch := range rows[0].Changed {
+			if ch.AfterKnown {
+				t.Errorf("%s: a denied call's value is known: %+v", c.name, ch)
+			}
+			ps = append(ps, ch.Path)
+		}
+		if got := strings.Join(ps, ","); got != c.paths {
+			t.Errorf("%s: paths %q, want %q", c.name, got, c.paths)
+		}
+		if tel.EventsFailedSubjectFromError.Load() != 1 || tel.EventsFailedNoSubject.Load() != 0 || tel.EventsSubjectError.Load() != 0 {
+			t.Errorf("%s: counters from error %d, no subject %d, subject error %d", c.name,
+				tel.EventsFailedSubjectFromError.Load(), tel.EventsFailedNoSubject.Load(), tel.EventsSubjectError.Load())
+		}
+	}
+	// A record that names its subject keeps it: the message is not read.
+	r := parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"PutUserPolicy","errorCode":"AccessDenied","errorMessage":"`+
+		caller+`iam:PutUserPolicy on resource: user other-user","requestParameters":{"userName":"example-user","policyName":"example-policy"}}`)
+	if rows, _ := newN(nil).Normalize(r, "ref", observed); len(rows) != 1 || rows[0].Subject != user || rows[0].SubjectFrom != "" {
+		t.Errorf("request parameters win: %+v", rows)
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// CreateAccessKey without userName is for the caller, but a denied record
+// has no requestParameters at all, so the fallback cannot tell. The error
+// names the user the call was for.
+func TestDeniedSubjectOverridesCallerFallback(t *testing.T) {
+	msg := "User: arn:aws:iam::111111111111:user/example-attacker is not authorized to perform: iam:CreateAccessKey on resource: user example-user"
+	r := parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"AccessDenied","errorMessage":"`+msg+
+		`","requestParameters":null,"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-attacker"}}`)
+	rows, _ := newN(nil).Normalize(r, "ref", observed)
+	if len(rows) != 1 || rows[0].Subject != "arn:aws:iam::111111111111:user/example-user" || rows[0].SubjectFrom != timeline.SubjectFromErrorMessage {
+		t.Errorf("rows %+v", rows)
+	}
+	// Without a message to read, the rule's fallback stands.
+	r = parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"AccessDenied","errorMessage":"Access Denied",`+
+		`"requestParameters":null,"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/example-attacker"}}`)
+	if rows, _ := newN(nil).Normalize(r, "ref", observed); len(rows) != 1 || rows[0].Subject != "arn:aws:iam::111111111111:user/example-attacker" || rows[0].SubjectFrom != "" {
+		t.Errorf("fallback rows %+v", rows)
 	}
 }

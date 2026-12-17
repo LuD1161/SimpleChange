@@ -155,6 +155,10 @@ func (r *renderer) rows(e *view.Entity, idxs []int) {
 // actor: one actor's same-second calls (a Terraform replace) are flagged too.
 const orderNote = "order unknown: other changes to this entity share its second, and the log cannot show their order (one actor or several)"
 
+// failedOrderNote explains a failed row flagged order_ambiguous: it shares
+// the second of a create or delete of its entity.
+const failedOrderNote = "order unknown: a create or delete of this entity shares its second, so whether this call ran inside this lifetime is not known"
+
 func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 	row, b := &rv.Row, &r.b
 	status := ""
@@ -162,6 +166,9 @@ func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 		status = "  FAILED " + row.ErrorCode + " (no change)"
 	}
 	fmt.Fprintf(b, "%s%-8s %s%s\n", head, row.Action, row.SourceAction, status)
+	if row.SubjectFrom == timeline.SubjectFromErrorMessage {
+		fmt.Fprintf(b, "%starget from the error message: the record has no request parameters\n", ind)
+	}
 	actor := "by " + row.Actor.SourceIdentity + "  [" + actorText(&rv.Actor) + "]"
 	who, attributed := r.o.who[row.SourceEventID]
 	if attributed {
@@ -196,7 +203,11 @@ func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 		fmt.Fprintf(b, "%sflags: %s\n", ind, strings.Join(rv.Flags, ", "))
 	}
 	if ambiguous(rv) && (alone || r.o.verbose) {
-		fmt.Fprintf(b, "%s%s\n", ind, orderNote)
+		note := orderNote
+		if !row.Succeeded() {
+			note = failedOrderNote
+		}
+		fmt.Fprintf(b, "%s%s\n", ind, note)
 	}
 }
 
@@ -238,6 +249,10 @@ func (r *renderer) identity(rv *view.RowView, ind string) {
 func (r *renderer) change(row *timeline.Row, c *view.ChangedView, ind string, shown map[string]bool) {
 	b := &r.b
 	if c.Path == timeline.AnyPath {
+		if !row.Succeeded() {
+			fmt.Fprintf(b, "%sattempted a change, details not in the log\n", ind)
+			return
+		}
 		fmt.Fprintf(b, "%schanged, details not in the log\n", ind)
 		return
 	}
@@ -526,6 +541,8 @@ func beforeText(b *view.Before) string {
 		return "one of the values from " + strings.Join(b.OneOf, ", ") + " (same-second writes cannot be ordered)"
 	case b.Reason == view.BeforeOrderAmbiguous:
 		return "unknown (same-second writes cannot be ordered)"
+	case b.From != "":
+		return "set by " + b.From + " at " + view.FormatTime(b.FromAt) + ", value not in the log"
 	}
 	return "unknown (not in the log)"
 }

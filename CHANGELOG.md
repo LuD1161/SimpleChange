@@ -18,3 +18,13 @@ First release. Everything below is new.
 - **Local telemetry:** each run appends one line to `.simple-change/telemetry.jsonl`; nothing is sent anywhere ([docs/telemetry.md](docs/telemetry.md)). `make bench` compares ingest with telemetry on and off.
 - **`simple-change version`** prints the release version, or the commit for a source build, and the rule-set version.
 - **Releases:** signed checksums (cosign keyless), an SBOM per archive, and `install.sh`.
+
+### Fixed
+
+Found by checking timelines by hand against the public flaws.cloud CloudTrail dataset (eventVersion 1.02 to 1.05):
+
+- **S3 console calls on older records are ClickOps.** The S3 console's own user agent, `[S3Console/0.4]` with or without the SDK it used inside the brackets, and other `AWS<Service>Console/…` agents now count as console user agents.
+- **A managed policy's versions start at its create.** `CreatePolicy` adds its default version (v1) to `policyVersions` (rule set v11), so a later `CreatePolicyVersion` or `DeletePolicyVersion` starts from a set that holds it.
+- **A parent write sets the paths under it.** An `UpdateLoginProfile` after `CreateLoginProfile` now shows its before as set by that row, value not in the log, instead of "none (not set at create)". The same holds for an access key's status after the key's create.
+- **Failed calls in the second of a delete or create** are placed in that lifetime and flagged `order_ambiguous`, instead of shown outside any lifetime.
+- **Denied calls keep their target.** An `AccessDenied` record has no `requestParameters`; the resource in its standard authorization error now names the subject (`subject_from: errorMessage`), instead of the row being dropped or, for `CreateAccessKey` and `DeleteAccessKey`, put on the caller's own timeline.
