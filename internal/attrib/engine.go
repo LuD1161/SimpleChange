@@ -213,7 +213,7 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		return Result{ActorKind: KindRoot, ActorID: acct, Confidence: High, Rule: RuleRoot,
 			Evidence: []string{"the account root user of " + acct + " made the call; root is a shared credential, so the person is not known"}}
 	case e.isPlatform(a.IssuerARN):
-		return Result{ActorKind: KindAutomation, ActorID: roleName(a.IssuerARN), Confidence: High, Rule: RulePlatformRole, ActorIsPlatform: true,
+		return Result{ActorKind: KindPlatform, ActorID: roleName(a.IssuerARN), Confidence: High, Rule: RulePlatformRole, ActorIsPlatform: true,
 			Evidence: []string{"a session of " + a.IssuerARN + ", the registered ARN of the platform's own remediation role"}}
 	}
 	if r, ok := ssoSession(a); ok {

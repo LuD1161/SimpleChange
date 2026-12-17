@@ -17,7 +17,8 @@ type ActorKind string
 const (
 	KindPerson     ActorKind = "person"     // a human; ActorID is the user name or email the identity source gives
 	KindRepo       ActorKind = "repo"       // a CI pipeline; ActorID is owner/name, Ref the git ref
-	KindAutomation ActorKind = "automation" // an AWS service, the platform's own role, or a CI role whose run is not known
+	KindAutomation ActorKind = "automation" // an AWS service, another provider's web identity, or a CI role whose run is not known
+	KindPlatform   ActorKind = "platform"   // the platform's own remediation role (ActorIsPlatform); ActorID is the role name
 	KindRoot       ActorKind = "root"       // the account root user; ActorID is the account id
 	KindUnknown    ActorKind = "unknown"    // unattributed: see Result.Unattributed
 )
@@ -181,7 +182,7 @@ var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCr
 var RuleDocs = map[string][2]string{
 	RuleAWSService:        {"high", "An AWS service: identity type AWSService, or a session of a service-linked role (issuer under /aws-service-role/). Actor: the service principal."},
 	RuleRoot:              {"high", "The account root user. Actor: the account id. The person behind root is not known."},
-	RulePlatformRole:      {"high", "A session whose issuer is a role ARN registered with --platform-role: the platform's own remediation automation. Matched on the full ARN, so a role of the same name in another account is not the platform. Sets actor_is_platform."},
+	RulePlatformRole:      {"high", "A session whose issuer is a role ARN registered with --platform-role: the platform's own remediation automation. Matched on the full ARN, so a role of the same name in another account is not the platform. Actor kind platform; sets actor_is_platform."},
 	RuleSSOSession:        {"high", "An IAM Identity Center session: the issuer is an AWSReservedSSO_ role under the reserved path /aws-reserved/sso.amazonaws.com/, which only Identity Center can create, and the session name is the user name Identity Center set. Console and CLI alike. A role merely named AWSReservedSSO_ elsewhere does not match."},
 	RuleGitHubOIDC:        {"high", "A GitHub Actions OIDC session: the call's access key was issued by AssumeRoleWithWebIdentity from token.actions.githubusercontent.com, whose token subject repo:<owner>/<repo>:ref:<ref>, or the immutable repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>, names the repo and ref (ids are stripped from the repo name and kept as owner_id and repo_id). The assume call itself matches too."},
 	RuleSAMLSession:       {"high", "A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted."},

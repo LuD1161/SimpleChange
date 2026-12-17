@@ -20,6 +20,7 @@ const (
 	ActorPerson     = "person"
 	ActorRepo       = "repo"
 	ActorAutomation = "automation"
+	ActorPlatform   = "platform"
 	ActorRoot       = "root"
 	ActorUnknown    = "unknown"
 )

@@ -78,7 +78,7 @@ func TestRules(t *testing.T) {
 	}{
 		{"aws service", timeline.Actor{Type: "AWSService", SourceIdentity: "ecs-tasks.amazonaws.com"}, KindAutomation, "ecs-tasks.amazonaws.com", High, RuleAWSService, ""},
 		{"root", timeline.Actor{Type: "Root", SourceIdentity: "arn:aws:iam::111111111111:root"}, KindRoot, "111111111111", High, RuleRoot, ""},
-		{"platform", timeline.Actor{Type: "AssumedRole", IssuerARN: "arn:aws:iam::111111111111:role/remediation-bot", AssertedIdentity: "remediation-bot"}, KindAutomation, "remediation-bot", High, RulePlatformRole, ""},
+		{"platform", timeline.Actor{Type: "AssumedRole", IssuerARN: "arn:aws:iam::111111111111:role/remediation-bot", AssertedIdentity: "remediation-bot"}, KindPlatform, "remediation-bot", High, RulePlatformRole, ""},
 		{"sso with onBehalfOf", timeline.Actor{Type: "AssumedRole", IssuerARN: "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/eu-west-1/AWSReservedSSO_Admin_0123", AssertedIdentity: "ana@example.com",
 			OnBehalfOfUserID: "u1", IdentityStoreARN: "arn:aws:identitystore::111111111111:identitystore/d-0000000000"}, KindPerson, "ana@example.com", High, RuleSSOSession, ""},
 		{"onBehalfOf proves without the reserved path", timeline.Actor{Type: "AssumedRole", OnBehalfOfUserID: "u2", IdentityStoreARN: "arn:aws:identitystore::111111111111:identitystore/d-0000000000"},
@@ -246,7 +246,7 @@ func TestPlatformRoleByARN(t *testing.T) {
 			SourceIdentity: "arn:aws:sts::" + accountOf(issuer) + ":assumed-role/remediation-bot/fix-1", IssuerARN: issuer, AssertedIdentity: "fix-1"}}
 	}
 	got := eng.Attribute(session(registered))
-	if got.Rule != RulePlatformRole || !got.ActorIsPlatform || got.Confidence != High {
+	if got.ActorKind != KindPlatform || got.Rule != RulePlatformRole || !got.ActorIsPlatform || got.Confidence != High {
 		t.Errorf("registered ARN: %+v, want the platform", got)
 	}
 	for _, issuer := range []string{

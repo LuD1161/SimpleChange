@@ -47,7 +47,7 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 ## The platform's own changes
 
-The platform's remediation role is registered by its ARN (`--platform-role arn:aws:iam::<account>:role/<name>`, once per account), as design-v1 §6 asks. A session whose issuer is a registered ARN is attributed to the platform (rule `platform_role`, high) and the result carries `actor_is_platform: true`, so detection can ignore the platform's own fixes. The match is on the full ARN: a role with the same name in another account, or under another path, is not the platform.
+The platform's remediation role is registered by its ARN (`--platform-role arn:aws:iam::<account>:role/<name>`, once per account), as design-v1 §6 asks. A session whose issuer is a registered ARN is attributed to the platform (actor kind `platform`, rule `platform_role`, high) and the result carries `actor_is_platform: true`, so detection can ignore the platform's own fixes. The match is on the full ARN: a role with the same name in another account, or under another path, is not the platform.
 
 ## Path, ClickOps and planned in code
 

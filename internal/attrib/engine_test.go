@@ -32,7 +32,7 @@ type sidecar struct {
 
 // kindOf maps the generator's actor kinds onto the engine's.
 var kindOf = map[string]ActorKind{
-	"person": KindPerson, "repo": KindRepo, "aws_service": KindAutomation, "platform": KindAutomation,
+	"person": KindPerson, "repo": KindRepo, "aws_service": KindAutomation, "platform": KindPlatform,
 	"root": KindRoot, "none": KindUnknown,
 }
 

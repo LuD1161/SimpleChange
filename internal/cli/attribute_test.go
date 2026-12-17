@@ -47,7 +47,7 @@ func TestAttribute(t *testing.T) {
 		"terraform_ci_role_write":                 "repo high github_oidc",
 		"role_chaining_write":                     "person medium role_chain",
 		"iam_user_key_create_user":                "person low iam_user_owner_tag",
-		"platform_remediation":                    "automation high platform_role",
+		"platform_remediation":                    "platform high platform_role",
 		"iam_user_key_put_parameter_unattributed": "unknown none unattributed",
 	} {
 		b, err := os.ReadFile(filepath.Join("../../fixtures/cloudtrail", name+".expected.json"))
@@ -55,7 +55,8 @@ func TestAttribute(t *testing.T) {
 			t.Fatal(err)
 		}
 		var sidecar struct {
-			EventID string `json:"event_id"`
+			EventID  string `json:"event_id"`
+			Platform bool   `json:"actor_is_platform"`
 		}
 		if err := json.Unmarshal(b, &sidecar); err != nil {
 			t.Fatal(err)
@@ -63,6 +64,9 @@ func TestAttribute(t *testing.T) {
 		a := got[sidecar.EventID].Attribution
 		if s := strings.Join([]string{string(a.ActorKind), string(a.Confidence), a.Rule}, " "); s != want {
 			t.Errorf("%s: %s, want %s", name, s, want)
+		}
+		if a.ActorIsPlatform != sidecar.Platform {
+			t.Errorf("%s: actor_is_platform %v, the fixture says %v", name, a.ActorIsPlatform, sidecar.Platform)
 		}
 	}
 	b, _ := os.ReadFile(tel)
