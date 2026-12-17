@@ -14,9 +14,9 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -51,15 +51,15 @@ type Run struct {
 	// older counts events skipped because a newer rule set wrote them.
 	older int
 	// spans holds, for the input being read, each stream's earliest and
-	// latest eventTime, and times every eventTime by account. Finish claims
-	// coverage from the inputs read (see joinInputs).
+	// latest eventTime, and times the seconds with an eventTime, by account.
+	// Finish claims coverage from the inputs read (see joinInputs).
 	spans map[timeline.Stream][2]time.Time
-	times map[string][]int64
+	times map[string]*seconds
 	// inputs are the inputs read so far, for Finish.
 	inputs []input
-	// seen holds every eventTime read, by account, for the trail-stop
-	// evidence Finish records (recordTrailEvidence).
-	seen map[string][]int64
+	// seen holds the seconds of every eventTime read, by account, for the
+	// trail-stop evidence Finish records (recordTrailEvidence).
+	seen map[string]*seconds
 	// windowed collects every stream seen when the caller gave the window.
 	windowed map[timeline.Stream]bool
 	// cp is set while Stream reads with checkpoints.
@@ -104,7 +104,7 @@ func New(opt Options) *Run {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string][]int64{}, seen: map[string][]int64{},
+	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{}, seen: map[string]*seconds{},
 		windowed: map[timeline.Stream]bool{}}
 }
 
@@ -243,15 +243,7 @@ func (r *Run) Checkpoint(ctx context.Context, grace time.Duration) error {
 		}
 		cur.streams[s] = [2]time.Time{sp[0], earlier(sp[1], cut)}
 	}
-	clipped := make(map[string][]int64, len(r.times))
-	for tenant, ts := range r.times {
-		for _, t := range ts {
-			if t <= cut.Unix() {
-				clipped[tenant] = append(clipped[tenant], t)
-			}
-		}
-	}
-	cur.tenants = tenantSpans(clipped)
+	cur.tenants = tenantSpans(r.times, cut.Unix())
 	saved := r.inputs
 	r.inputs = append(slices.Clone(saved), cur)
 	defer func() { r.inputs = saved }()
@@ -289,42 +281,48 @@ func (r *Run) endInput(ctx context.Context, readErr error) error {
 		if err := r.checkpoint(ctx); err != nil {
 			return err
 		}
-		for tenant, ts := range r.times {
-			r.seen[tenant] = append(r.seen[tenant], ts...)
-		}
+		r.addSeen(r.times)
 	}
 	spans, times := r.spans, r.times
-	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string][]int64{}
+	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string]*seconds{}
 	if readErr != nil {
 		return readErr
 	}
-	for tenant, ts := range times {
-		r.seen[tenant] = append(r.seen[tenant], ts...)
-	}
+	// The input's spans are taken before its seconds join seen, which may
+	// take them over.
+	tenants := tenantSpans(times, math.MaxInt64)
+	r.addSeen(times)
 	if r.windowGiven() {
 		for s := range spans {
 			r.windowed[s] = true
 		}
 		return nil
 	}
-	r.inputs = append(r.inputs, input{streams: spans, tenants: tenantSpans(times)})
+	r.inputs = append(r.inputs, input{streams: spans, tenants: tenants})
 	return nil
 }
 
-// tenantSpans gives each account's earliest and latest eventTime and the
-// widest gap between two consecutive ones. It sorts times in place.
-func tenantSpans(times map[string][]int64) map[string]tenantSpan {
+// addSeen adds an input's seconds to seen. An account new to seen takes
+// the input's set as it is; the caller must not use times afterwards.
+func (r *Run) addSeen(times map[string]*seconds) {
+	for tenant, ts := range times {
+		if cur := r.seen[tenant]; cur != nil {
+			cur.merge(ts)
+		} else {
+			r.seen[tenant] = ts
+		}
+	}
+}
+
+// tenantSpans gives each account's earliest and latest eventTime at or
+// before cut (Unix seconds) and the widest gap between two consecutive ones.
+// An account with no eventTime up to cut is left out.
+func tenantSpans(times map[string]*seconds, cut int64) map[string]tenantSpan {
 	out := make(map[string]tenantSpan, len(times))
 	for tenant, ts := range times {
-		if len(ts) == 0 {
-			continue
+		if sp, ok := ts.span(cut); ok {
+			out[tenant] = sp
 		}
-		slices.Sort(ts)
-		var widest int64
-		for i := 1; i < len(ts); i++ {
-			widest = max(widest, ts[i]-ts[i-1])
-		}
-		out[tenant] = tenantSpan{from: time.Unix(ts[0], 0).UTC(), to: time.Unix(ts[len(ts)-1], 0).UTC(), widest: time.Duration(widest) * time.Second}
 	}
 	return out
 }
@@ -509,7 +507,12 @@ func (r *Run) observe(rec *cloudtrail.Record) {
 		sp[1] = t
 	}
 	r.spans[s] = sp
-	r.times[s.Tenant] = append(r.times[s.Tenant], t.Unix())
+	ts := r.times[s.Tenant]
+	if ts == nil {
+		ts = newSeconds()
+		r.times[s.Tenant] = ts
+	}
+	ts.add(t.Unix())
 }
 
 // Finish completes the run and claims coverage. When the caller gave the
@@ -545,27 +548,32 @@ func (r *Run) recordTrailEvidence(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("ingest: trail evidence: %w", err)
 	}
-	for tenant := range r.seen {
-		slices.Sort(r.seen[tenant])
+	sorted := make(map[string]sortedSeconds, len(r.seen))
+	for tenant, ts := range r.seen {
+		sorted[tenant] = ts.sorted()
 	}
 	n := 0
 	for _, w := range windows {
 		ts := r.seen[w.Tenant]
-		if len(ts) == 0 {
+		if ts.empty() {
 			continue
 		}
+		v := sorted[w.Tenant]
 		var ivs [][2]int64
-		i := sort.Search(len(ts), func(i int) bool { return ts[i] > w.From.Unix() })
-		j := len(ts)
-		if !w.Open {
-			j = sort.Search(len(ts), func(i int) bool { return ts[i] >= w.To.Unix() })
-		}
-		if i < j {
-			ivs = append(ivs, [2]int64{ts[i], ts[j-1]})
+		// The first and last eventTime strictly inside the window.
+		if first, ok := v.firstAfter(w.From.Unix()); ok {
+			last, inside := v.lastBefore(math.MaxInt64)
+			if !w.Open {
+				last, inside = v.lastBefore(w.To.Unix())
+				inside = inside && first < w.To.Unix()
+			}
+			if inside {
+				ivs = append(ivs, [2]int64{first, last})
+			}
 		}
 		if !w.Created.IsZero() {
-			if k := sort.Search(len(ts), func(i int) bool { return ts[i] >= w.Created.Unix() }); k > 0 {
-				ivs = append(ivs, [2]int64{ts[k-1], ts[k-1]})
+			if k, ok := v.lastBefore(w.Created.Unix()); ok {
+				ivs = append(ivs, [2]int64{k, k})
 			}
 		}
 		for _, iv := range ivs {

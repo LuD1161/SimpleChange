@@ -71,13 +71,18 @@ type Engine struct {
 	managed  ManagedIndex
 	owners   Owners
 	platform map[string]bool
-	sessions map[string][]timeline.Session
+	// sessions is Options.Sessions as given, never modified; byKey indexes
+	// it by access key id (ties in the given order), so a large session
+	// table is held once, not copied into a map.
+	sessions []timeline.Session
+	byKey    []int32
 	ciRoles  map[string]bool
 	tel      *Telemetry
 }
 
 // Options configures an Engine.
 type Options struct {
+	// Sessions are read, never modified, for as long as the engine is used.
 	Sessions []timeline.Session
 	Managed  ManagedIndex // nil means NoState
 	Owners   Owners       // nil means no IAM user has an owner
@@ -88,7 +93,7 @@ type Options struct {
 
 // New builds an engine.
 func New(o Options) *Engine {
-	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, sessions: map[string][]timeline.Session{},
+	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, sessions: o.Sessions,
 		ciRoles: map[string]bool{}, tel: o.Tel}
 	if e.managed == nil {
 		e.managed = NoState{}
@@ -99,8 +104,15 @@ func New(o Options) *Engine {
 	for _, r := range o.PlatformRoles {
 		e.platform[r] = true
 	}
-	for _, s := range o.Sessions {
-		e.sessions[s.AccessKeyID] = append(e.sessions[s.AccessKeyID], s)
+	e.byKey = make([]int32, len(o.Sessions))
+	for i := range o.Sessions {
+		e.byKey[i] = int32(i)
+	}
+	slices.SortStableFunc(e.byKey, func(a, b int32) int {
+		return strings.Compare(o.Sessions[a].AccessKeyID, o.Sessions[b].AccessKeyID)
+	})
+	for i := range o.Sessions {
+		s := &o.Sessions[i]
 		if s.Kind == timeline.SessionWebIdentity && isGitHub(s.Provider) && s.RoleARN != "" {
 			e.ciRoles[s.RoleARN] = true
 		}
@@ -297,12 +309,14 @@ func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 	}
 	var best timeline.Session
 	found := false
-	for _, s := range e.sessions[key] {
+	i, _ := slices.BinarySearchFunc(e.byKey, key, func(j int32, k string) int { return strings.Compare(e.sessions[j].AccessKeyID, k) })
+	for ; i < len(e.byKey) && e.sessions[e.byKey[i]].AccessKeyID == key; i++ {
+		s := &e.sessions[e.byKey[i]]
 		if at.Before(s.IssuedAt.Add(-sessionSkew)) {
 			continue
 		}
 		if !found || s.IssuedAt.After(best.IssuedAt) {
-			best, found = s, true
+			best, found = *s, true
 		}
 	}
 	if e.tel != nil {

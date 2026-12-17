@@ -77,7 +77,7 @@ func TestOwnersAndStore(t *testing.T) {
 	if p, _, _ := eng.owners.Owner("arn:aws:iam::111111111111:user/old"); p != "old@example.com" {
 		t.Errorf("inventory owner %s", p)
 	}
-	if len(eng.sessions["ASIAEXAMPLE"]) != 1 {
+	if s, ok := eng.session("ASIAEXAMPLE", t0); !ok || s.EventID != "s" {
 		t.Error("sessions not loaded")
 	}
 	evs, err := AttributeStore(ctx, m, "o", eng)

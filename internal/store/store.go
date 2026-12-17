@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unique"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
@@ -59,7 +60,7 @@ type Store interface {
 	// source_event_id): a re-delivery replaces the same session.
 	PutSession(ctx context.Context, org string, s timeline.Session) error
 	// Sessions returns an org's sessions, sorted by issue time then event
-	// id.
+	// id. The store may keep reading them: callers must not modify them.
 	Sessions(ctx context.Context, org string) ([]timeline.Session, error)
 }
 
@@ -75,7 +76,28 @@ type Memory struct {
 	byEvent   map[timeline.EventKey][]timeline.Key
 	bySubject map[subjectKey]map[timeline.Key]struct{}
 	coverage  map[string][]timeline.Interval
-	sessions  map[string]map[[2]string]timeline.Session
+	sessions  map[string]sessionTable
+}
+
+// sessionTable holds one org's sessions by (tenant, source_event_id). A
+// backfill records a session for every STS call, so this is the store's
+// largest table by far. Each session is its own small allocation behind a
+// pointer: the map moves 8 bytes per entry when it grows, never whole
+// sessions, and reads sort pointers instead of copying the table. Strings
+// that repeat across sessions are shared (InternSession).
+type sessionTable map[sessionKey]*timeline.Session
+
+type sessionKey struct{ tenant, eventID string }
+
+// sortedLocked returns the table's sessions in Sessions order. The caller
+// holds the store's lock.
+func (t sessionTable) sortedLocked() []*timeline.Session {
+	out := make([]*timeline.Session, 0, len(t))
+	for _, s := range t {
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b *timeline.Session) int { return compareSessions(*a, *b) })
+	return out
 }
 
 // NewMemory returns an empty Memory store.
@@ -85,7 +107,7 @@ func NewMemory() *Memory {
 		byEvent:   map[timeline.EventKey][]timeline.Key{},
 		bySubject: map[subjectKey]map[timeline.Key]struct{}{},
 		coverage:  map[string][]timeline.Interval{},
-		sessions:  map[string]map[[2]string]timeline.Session{},
+		sessions:  map[string]sessionTable{},
 	}
 }
 
@@ -257,25 +279,52 @@ func (m *Memory) PutSession(_ context.Context, org string, s timeline.Session) e
 	if s.EventID == "" || s.AccessKeyID == "" {
 		return errors.New("store: a session needs an event id and an access key id")
 	}
+	InternSession(&s)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sessions[org] == nil {
-		m.sessions[org] = map[[2]string]timeline.Session{}
+	t := m.sessions[org]
+	if t == nil {
+		t = sessionTable{}
+		m.sessions[org] = t
 	}
-	m.sessions[org][[2]string{s.Tenant, s.EventID}] = s
+	t[sessionKey{s.Tenant, s.EventID}] = &s
 	return nil
 }
 
 // Sessions implements Store.
 func (m *Memory) Sessions(_ context.Context, org string) ([]timeline.Session, error) {
-	m.mu.RLock()
-	out := make([]timeline.Session, 0, len(m.sessions[org]))
-	for _, s := range m.sessions[org] {
-		out = append(out, s)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.sessions[org]
+	ptrs := t.sortedLocked()
+	out := make([]timeline.Session, len(ptrs))
+	for i, p := range ptrs {
+		out[i] = *p
+		// The table now points into out, so the sessions are held once,
+		// not once by the store and once by the caller. PutSession never
+		// writes through a stored pointer (it stores a new one), so a later
+		// put cannot change out.
+		t[sessionKey{p.Tenant, p.EventID}] = &out[i]
 	}
-	m.mu.RUnlock()
-	slices.SortFunc(out, compareSessions)
 	return out, nil
+}
+
+// InternSession replaces the strings of s that take few values across
+// sessions (account, kind, role, provider, caller type and issuer) with one
+// shared copy, so a table of many sessions holds each of them once. Strings
+// that are mostly unique to a session (event id, access key, session name,
+// caller ARN, token subject) are left as they are: interning them would only
+// add an entry per session to the intern table.
+func InternSession(s *timeline.Session) {
+	for _, p := range []*string{&s.Tenant, &s.Kind, &s.RoleARN, &s.Provider,
+		&s.Caller.Type, &s.Caller.IssuerARN, &s.Caller.IdentityProvider, &s.Caller.IdentityStoreARN} {
+		if *p != "" {
+			*p = unique.Make(*p).Value()
+		}
+	}
+	for i := range s.Caller.Evidence {
+		s.Caller.Evidence[i] = unique.Make(s.Caller.Evidence[i]).Value()
+	}
 }
 
 func compareSessions(a, b timeline.Session) int {
@@ -338,13 +387,10 @@ func (m *Memory) Save(w io.Writer) error {
 	}
 	slices.Sort(orgs)
 	for _, o := range orgs {
-		ss := make([]timeline.Session, 0, len(m.sessions[o]))
-		for _, s := range m.sessions[o] {
-			ss = append(ss, s)
-		}
-		slices.SortFunc(ss, compareSessions)
-		for i := range ss {
-			if err := enc.Encode(snapshotLine{Kind: "session", Org: o, Session: &ss[i]}); err != nil {
+		// Sorted as pointers: sessions are most of the store, and are not
+		// copied to be written.
+		for _, sp := range m.sessions[o].sortedLocked() {
+			if err := enc.Encode(snapshotLine{Kind: "session", Org: o, Session: sp}); err != nil {
 				return fmt.Errorf("store: %w", err)
 			}
 		}
