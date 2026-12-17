@@ -1,8 +1,10 @@
 package rules
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +65,8 @@ func TestLoadRejects(t *testing.T) {
 		"non-change rows": base(`{"event_source":"s","event_name":"N","change":false,"why":"x","action":"update"}`),
 		"non-change why":  base(`{"event_source":"s","event_name":"N","change":false}`),
 		"bad action":      base(`{"event_source":"s","event_name":"N","change":true,"action":"poke","rows":[]}`),
+		"richer verb":     strings.Replace(base(row("")), `"action":"update"`, `"action":"grant"`, 1),
+		"row richer verb": base(row(`,"action":"disable"`)),
 		"no rows":         base(`{"event_source":"s","event_name":"N","change":true,"action":"update"}`),
 		"undeclared type": base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"zz","subject":{"template":"x"}}]}`),
 		"bad subject":     base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{nope}"}}]}`),
@@ -301,7 +305,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v9":  "d72b32fc287d",
 	"aws.cloudtrail/v10": "d8b8cda5a56b",
 	"aws.cloudtrail/v11": "c6b7bf968e28",
-	"aws.cloudtrail/v12": "bcb9cc361112",
+	"aws.cloudtrail/v12": "c0a8bbdbc8ca",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -446,5 +450,47 @@ func TestIAMPath(t *testing.T) {
 	}
 	if b, _ := rs.Lookup("iam.amazonaws.com", "DeleteRole").Build(rec(t, `{"eventVersion":"1.11","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"iam.amazonaws.com","eventName":"DeleteRole","recipientAccountId":"111111111111","requestParameters":{"roleName":"app"}}`), nil); len(b) != 1 || b[0].IAMPath != "" {
 		t.Errorf("delete %+v", b)
+	}
+}
+
+// The noun and verb rule (hub ADR-0002, "Noun and verb", and its "How it is
+// kept"): every action is create, update or delete (Load enforces it), and
+// create and delete are used only on the noun the call creates or deletes.
+// The check here is mechanical: a create or delete row must come from a call
+// whose name starts with a create or delete verb and names the row's entity
+// type (CreateAccessKey and iam_access_key, RunInstances and ec2_instance).
+// A create written on a parent (CreateLoginProfile as create on the user)
+// fails it, since that would split the parent's history in two.
+func TestCreateDeleteOnTheirNoun(t *testing.T) {
+	check := func(s *Set) []string {
+		var bad []string
+		for _, e := range s.Events {
+			for _, r := range e.Rows {
+				action := cmp.Or(r.Action, e.Action)
+				if action != "create" && action != "delete" {
+					continue
+				}
+				verbs := map[string][]string{"create": {"Create", "Run", "Import"}, "delete": {"Delete", "Terminate"}}[action]
+				_, noun, _ := strings.Cut(r.EntityType, "_")
+				name := strings.ToLower(e.EventName)
+				if !slices.ContainsFunc(verbs, func(v string) bool { return strings.HasPrefix(e.EventName, v) }) ||
+					!strings.Contains(name, strings.ReplaceAll(noun, "_", "")) {
+					bad = append(bad, e.EventName+" "+action+" on "+r.EntityType)
+				}
+			}
+		}
+		return bad
+	}
+	if bad := check(MustDefault()); len(bad) != 0 {
+		t.Errorf("create or delete on a noun the call does not create or delete: %v", bad)
+	}
+	// Mutation: a create on the parent is caught.
+	mutated, err := Load([]byte(strings.Replace(string(awsCloudTrail),
+		`"event_name": "CreateLoginProfile", "change": true, "action": "update"`, `"event_name": "CreateLoginProfile", "change": true, "action": "create"`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad := check(mutated); !slices.Equal(bad, []string{"CreateLoginProfile create on iam_user"}) {
+		t.Errorf("mutated rule set: %v, want the CreateLoginProfile row caught", bad)
 	}
 }

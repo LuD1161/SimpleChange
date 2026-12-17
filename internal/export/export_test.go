@@ -3,6 +3,7 @@ package export
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -191,7 +192,8 @@ func TestCoverageGapBefore(t *testing.T) {
 		Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: "111111111111", Region: "us-east-1", EventClass: "management"},
 		From:   t0.Add(-time.Hour), To: t0.Add(time.Hour), Status: timeline.CoverageBackfilled,
 	}})
-	stop, start := mk("stop", 1, "disable"), mk("start", 1, "enable")
+	stop := mk("stop", 1, "update", timeline.Changed{Path: "logging", After: json.RawMessage("false"), AfterKnown: true})
+	start := mk("start", 1, "update", timeline.Changed{Path: "logging", After: json.RawMessage("true"), AfterKnown: true})
 	stop.EntityType, start.EntityType = "cloudtrail_trail", "cloudtrail_trail"
 	if w, g := cov.AddTrails([][]timeline.Row{{start, stop}}); w != 1 || g != 1 {
 		t.Fatalf("%d stop windows, %d gaps", w, g)

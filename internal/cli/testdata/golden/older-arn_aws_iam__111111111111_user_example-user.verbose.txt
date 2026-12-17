@@ -13,7 +13,7 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       event u1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L4
       tags = value not in the log
-  2017-02-20T01:01:01Z  grant    CreateLoginProfile
+  2017-02-20T01:01:01Z  update   CreateLoginProfile
       by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
       attribution: rule unattributed, path console, managed in code unknown, planned in code no
         - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
@@ -47,7 +47,7 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       event u4  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L7
       attempted loginProfile/credential = value not in the log
-  2017-02-20T01:01:04Z  revoke   DeleteLoginProfile
+  2017-02-20T01:01:04Z  update   DeleteLoginProfile
       by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
       attribution: rule unattributed, path console, managed in code unknown, planned in code no
         - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person
@@ -67,7 +67,7 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u7  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L10
-  2017-02-20T01:01:05Z  revoke   DeleteLoginProfile  FAILED NoSuchEntityException (no change)
+  2017-02-20T01:01:05Z  update   DeleteLoginProfile  FAILED NoSuchEntityException (no change)
       by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
       attribution: rule unattributed, path console, managed in code unknown, planned in code no
         - IAM user arn:aws:iam::111111111111:user/example-admin has no owner or email tag that names a person

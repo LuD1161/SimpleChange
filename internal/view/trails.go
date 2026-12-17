@@ -12,15 +12,48 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
-// Trail rows whose actions change whether a trail logs (StartLogging,
-// StopLogging and DeleteTrail in the CloudTrail rule set).
+// The trail rows that change whether a trail logs. StopLogging and
+// StartLogging are updates that set the trail's logging path to false and
+// true; DeleteTrail ends the trail; CreateTrail starts it (the CloudTrail
+// rule set).
 const (
-	trailEntityType = "cloudtrail_trail"
-	trailStop       = "disable"
-	trailStart      = "enable"
-	trailDelete     = "delete"
-	trailCreate     = "create"
+	trailEntityType  = "cloudtrail_trail"
+	trailLoggingPath = "logging"
 )
+
+// trailEvent is what one trail row does to the trail's logging.
+type trailEvent int
+
+const (
+	trailOther  trailEvent = iota
+	trailStop              // StopLogging (logging set to false) or DeleteTrail
+	trailStart             // StartLogging (logging set to true)
+	trailCreate            // CreateTrail
+)
+
+// trailEventOf reads what a trail row does to the trail's logging: a delete
+// stops it, a create starts the trail's lifetime, and an update that sets
+// the logging path to a known false or true stops or starts it.
+func trailEventOf(r *timeline.Row) trailEvent {
+	switch r.Action {
+	case "delete":
+		return trailStop
+	case "create":
+		return trailCreate
+	}
+	for _, c := range r.Changed {
+		if c.Path != trailLoggingPath || !c.AfterKnown || (c.Op != "" && c.Op != timeline.OpSet) {
+			continue
+		}
+		switch string(c.After) {
+		case "false":
+			return trailStop
+		case "true":
+			return trailStart
+		}
+	}
+	return trailOther
+}
 
 // isTrailSubject reports whether a subject names a CloudTrail trail, to find
 // the trails' rows without reading every entity.
@@ -58,9 +91,9 @@ type span struct {
 // stop.
 func trailHistory(rows []timeline.Row) ([]StopWindow, []span) {
 	rows = slices.Clone(rows)
-	rank := func(a string) int {
-		switch a {
-		case trailStop, trailDelete:
+	rank := func(r *timeline.Row) int {
+		switch trailEventOf(r) {
+		case trailStop:
 			return 0
 		case trailStart:
 			return 1
@@ -71,7 +104,7 @@ func trailHistory(rows []timeline.Row) ([]StopWindow, []span) {
 		if c := a.OccurredAt.Compare(b.OccurredAt); c != 0 {
 			return c
 		}
-		return cmp.Compare(rank(a.Action), rank(b.Action))
+		return cmp.Compare(rank(&a), rank(&b))
 	})
 	var stops []StopWindow
 	var logging []span
@@ -87,12 +120,13 @@ func trailHistory(rows []timeline.Row) ([]StopWindow, []span) {
 		if r.EntityType != trailEntityType || !r.Succeeded() {
 			continue
 		}
-		switch r.Action {
+		switch trailEventOf(r) {
+		case trailOther:
 		case trailCreate:
 			if stopped == nil {
 				created = r
 			}
-		case trailStop, trailDelete:
+		case trailStop:
 			if on != nil {
 				logging = append(logging, span{from: on.OccurredAt, to: r.OccurredAt})
 				on = nil

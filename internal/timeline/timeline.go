@@ -38,8 +38,10 @@ const (
 	ModeLive     Mode = "live"
 )
 
-// Actions are the normalized verbs a row may carry (docs/adr/0003).
-var Actions = []string{"create", "update", "delete", "grant", "revoke", "add_member", "remove_member", "enable", "disable", "rename"}
+// Actions are the only verbs a row may carry (docs/adr/0003, "Actions"; hub
+// ADR-0002, "Noun and verb"): create and delete start and end the subject's
+// lifetime, and update is every other change, its paths saying what changed.
+var Actions = []string{"create", "update", "delete"}
 
 // Path ops. An absent op means OpSet.
 const (

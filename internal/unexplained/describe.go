@@ -25,11 +25,9 @@ type Text struct {
 // TimeLayout is how the page writes times: UTC, to the second.
 const TimeLayout = "2006-01-02 15:04:05 UTC"
 
-var verbs = map[string]string{
-	"create": "created", "update": "changed", "delete": "deleted", "grant": "granted access on",
-	"revoke": "revoked access on", "add_member": "added a member to", "remove_member": "removed a member from",
-	"enable": "enabled", "disable": "disabled", "rename": "renamed",
-}
+// verbs are the sentence verbs of the three row actions. What an update
+// changed is said by its paths, which follow the verb.
+var verbs = map[string]string{"create": "created", "update": "changed", "delete": "deleted"}
 
 // Describe writes the plain-language text of a change.
 func Describe(c *Change, rs *rules.Set) Text {

@@ -2,16 +2,19 @@ package view
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -735,14 +738,27 @@ func TestStarBefore(t *testing.T) {
 	}
 }
 
-// trailRow is a StopLogging ("disable"), StartLogging ("enable") or
-// DeleteTrail ("delete") row of the trail org-trail in account acct.
-func trailRow(id string, min int, action, acct string) timeline.Row {
-	return trailRowOf("org-trail", id, min, action, acct)
+// trailRow is a StopLogging, StartLogging, DeleteTrail or CreateTrail row of
+// the trail org-trail in account acct, shaped as the rule set writes it.
+func trailRow(id string, min int, call, acct string) timeline.Row {
+	return trailRowOf("org-trail", id, min, call, acct)
 }
 
-func trailRowOf(trail, id string, min int, action, acct string) timeline.Row {
-	r := mk(id, min, action, path("logging", true))
+func trailRowOf(trail, id string, min int, call, acct string) timeline.Row {
+	var r timeline.Row
+	switch call {
+	case "StopLogging", "StartLogging":
+		r = mk(id, min, "update", func(r *timeline.Row) {
+			r.Changed = append(r.Changed, timeline.Changed{Path: "logging", After: json.RawMessage(strconv.FormatBool(call == "StartLogging")), AfterKnown: true})
+		})
+	case "DeleteTrail":
+		r = mk(id, min, "delete")
+	case "CreateTrail":
+		r = mk(id, min, "create")
+	default:
+		panic("trailRowOf: unknown call " + call)
+	}
+	r.SourceAction = call
 	r.Subject = "arn:aws:cloudtrail:us-east-1:" + acct + ":trail/" + trail
 	r.EntityKey, r.EntityType, r.SourceTenant = "aws:"+r.Subject, "cloudtrail_trail", acct
 	return r
@@ -773,11 +789,11 @@ func TestTrailStopIsAGap(t *testing.T) {
 		mk("w1", 5, "update", path("p", true)), mk("w2", 5, "update", path("p", true)),
 		mk("y", 6, "update", path("q", true)),
 		mk("z", 20, "update", path("q", true)),
-		trailRow("stop", 4, "disable", tenant), trailRow("start", 5, "enable", tenant),
+		trailRow("stop", 4, "StopLogging", tenant), trailRow("start", 5, "StartLogging", tenant),
 		// Another account's stopped trail, and a stop never followed by a
 		// start while the account's events kept arriving.
-		trailRow("stop-other", 10, "disable", "222222222222"), trailRow("start-other", 30, "enable", "222222222222"),
-		trailRow("stop-open", 15, "disable", tenant),
+		trailRow("stop-other", 10, "StopLogging", "222222222222"), trailRow("start-other", 30, "StartLogging", "222222222222"),
+		trailRow("stop-open", 15, "StopLogging", tenant),
 	)
 	_ = m.AddCoverage(ctx, "o", timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"},
 		From: at(-10), To: at(100), Status: timeline.CoverageBackfilled})
@@ -817,9 +833,9 @@ func TestTrailStopIsAGap(t *testing.T) {
 // coverage gap across the window too.
 func TestTrailStopEdges(t *testing.T) {
 	cov := covered([2]int{-1000, 100000})
-	failed := trailRow("stop-failed", 1, "disable", tenant)
+	failed := trailRow("stop-failed", 1, "StopLogging", tenant)
 	failed.Outcome, failed.ErrorCode = timeline.OutcomeFailure, "AccessDenied"
-	if w, g := cov.AddTrails([][]timeline.Row{{trailRow("start", 3, "enable", tenant), trailRow("stop", 3, "disable", tenant), failed, trailRow("start0", 2, "enable", tenant)}}); w != 1 || g != 1 {
+	if w, g := cov.AddTrails([][]timeline.Row{{trailRow("start", 3, "StartLogging", tenant), trailRow("stop", 3, "StopLogging", tenant), failed, trailRow("start0", 2, "StartLogging", tenant)}}); w != 1 || g != 1 {
 		t.Fatalf("%d windows, %d gaps, want 1 and 1", w, g)
 	}
 	e := Build("o", subject, []timeline.Row{
@@ -841,7 +857,7 @@ func TestTrailStopEdges(t *testing.T) {
 // events of the account the stream delivered strictly inside it. A stop
 // never followed by a start (or a deleted trail) is open-ended.
 func TestTrailStopEvidence(t *testing.T) {
-	stop, start := trailRow("stop", 4, "disable", tenant), trailRow("start", 6, "enable", tenant)
+	stop, start := trailRow("stop", 4, "StopLogging", tenant), trailRow("start", 6, "StartLogging", tenant)
 	other := func(rows ...timeline.Row) []timeline.Row { return rows }
 	for name, c := range map[string]struct {
 		trails [][]timeline.Row
@@ -849,28 +865,28 @@ func TestTrailStopEvidence(t *testing.T) {
 		gap    bool
 	}{
 		"no evidence":                     {[][]timeline.Row{{stop, start}}, nil, true},
-		"other trail logging":             {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "enable", tenant))}, nil, false},
-		"other trail started at the stop": {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 4, "enable", tenant))}, nil, false},
-		"other trail stopped inside":      {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "enable", tenant), trailRowOf("t2", "x2", 5, "disable", tenant))}, nil, true},
-		"other trail started late":        {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 5, "enable", tenant))}, nil, true},
-		"other account's trail":           {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "enable", "222222222222"))}, nil, true},
+		"other trail logging":             {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "StartLogging", tenant))}, nil, false},
+		"other trail started at the stop": {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 4, "StartLogging", tenant))}, nil, false},
+		"other trail stopped inside":      {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "StartLogging", tenant), trailRowOf("t2", "x2", 5, "StopLogging", tenant))}, nil, true},
+		"other trail started late":        {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 5, "StartLogging", tenant))}, nil, true},
+		"other account's trail":           {[][]timeline.Row{{stop, start}, other(trailRowOf("t2", "s2", 1, "StartLogging", "222222222222"))}, nil, true},
 		"events inside":                   {[][]timeline.Row{{stop, start}}, []timeline.Interval{seenAt(5)}, false},
 		"events in the stop's second":     {[][]timeline.Row{{stop, start}}, []timeline.Interval{seenAt(4)}, true},
 		"events spanning the window":      {[][]timeline.Row{{stop, start}}, []timeline.Interval{{Stream: seenAt(0).Stream, From: at(3), To: at(7), Status: timeline.CoverageEventsSeen}}, false},
 		"open stop, no evidence":          {[][]timeline.Row{{stop}}, nil, true},
 		"open stop, events after":         {[][]timeline.Row{{stop}}, []timeline.Interval{seenAt(9)}, false},
-		"deleted trail, no evidence":      {[][]timeline.Row{{trailRow("del", 4, "delete", tenant)}}, nil, true},
-		"deleted trail, other open trail": {[][]timeline.Row{{trailRow("del", 4, "delete", tenant)}, other(trailRowOf("t2", "s2", 1, "enable", tenant))}, nil, false},
-		"created, events before creation": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}}, []timeline.Interval{seenAt(2)}, false},
-		"created, no events before":       {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}}, []timeline.Interval{seenAt(3)}, true},
+		"deleted trail, no evidence":      {[][]timeline.Row{{trailRow("del", 4, "DeleteTrail", tenant)}}, nil, true},
+		"deleted trail, other open trail": {[][]timeline.Row{{trailRow("del", 4, "DeleteTrail", tenant)}, other(trailRowOf("t2", "s2", 1, "StartLogging", tenant))}, nil, false},
+		"created, events before creation": {[][]timeline.Row{{trailRow("cr", 3, "CreateTrail", tenant), stop, start}}, []timeline.Interval{seenAt(2)}, false},
+		"created, no events before":       {[][]timeline.Row{{trailRow("cr", 3, "CreateTrail", tenant), stop, start}}, []timeline.Interval{seenAt(3)}, true},
 		"not created in the log":          {[][]timeline.Row{{stop, start}}, []timeline.Interval{seenAt(2)}, true},
-		"created, other trail stops after": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}, other(trailRowOf("t2", "x2", 5, "disable", tenant))},
+		"created, other trail stops after": {[][]timeline.Row{{trailRow("cr", 3, "CreateTrail", tenant), stop, start}, other(trailRowOf("t2", "x2", 5, "StopLogging", tenant))},
 			[]timeline.Interval{seenAt(2)}, true},
-		"created, other trail stopped before": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop, start}, other(trailRowOf("t2", "x2", 1, "disable", tenant))},
+		"created, other trail stopped before": {[][]timeline.Row{{trailRow("cr", 3, "CreateTrail", tenant), stop, start}, other(trailRowOf("t2", "x2", 1, "StopLogging", tenant))},
 			[]timeline.Interval{seenAt(2)}, false},
-		"created and open, other stops later": {[][]timeline.Row{{trailRow("cr", 3, "create", tenant), stop}, other(trailRowOf("t2", "x2", 50, "disable", tenant))},
+		"created and open, other stops later": {[][]timeline.Row{{trailRow("cr", 3, "CreateTrail", tenant), stop}, other(trailRowOf("t2", "x2", 50, "StopLogging", tenant))},
 			[]timeline.Interval{seenAt(2)}, true},
-		"deleted trail, other stops": {[][]timeline.Row{{trailRow("del", 4, "delete", tenant)}, other(trailRowOf("t2", "s2", 1, "enable", tenant), trailRowOf("t2", "x2", 8, "disable", tenant))}, nil, true},
+		"deleted trail, other stops": {[][]timeline.Row{{trailRow("del", 4, "DeleteTrail", tenant)}, other(trailRowOf("t2", "s2", 1, "StartLogging", tenant), trailRowOf("t2", "x2", 8, "StopLogging", tenant))}, nil, true},
 	} {
 		cov := NewCoverage(append(slices.Clone(c.seen), timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: tenant, Region: region, EventClass: "management"},
 			From: at(-10), To: at(100), Status: timeline.CoverageBackfilled}))
@@ -885,7 +901,7 @@ func TestTrailStopEvidence(t *testing.T) {
 // StopWindows lists each trail's stop windows from the store, for ingest.
 func TestStopWindows(t *testing.T) {
 	m := store.NewMemory()
-	for _, r := range []timeline.Row{trailRow("stop", 4, "disable", tenant), trailRow("start", 6, "enable", tenant), trailRowOf("t2", "del", 8, "delete", tenant), mk("c0", 0, "create")} {
+	for _, r := range []timeline.Row{trailRow("stop", 4, "StopLogging", tenant), trailRow("start", 6, "StartLogging", tenant), trailRowOf("t2", "del", 8, "DeleteTrail", tenant), mk("c0", 0, "create")} {
 		if _, err := m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r}); err != nil {
 			t.Fatal(err)
 		}
@@ -960,14 +976,14 @@ func TestParentWriteSetsChildBefore(t *testing.T) {
 	rows := []timeline.Row{
 		mk("u1", 0, "create"),
 		mk("u2", 1, "update", path("loginProfile/credential", false)), // no profile yet: as created
-		mk("u3", 2, "grant", pathAfter("loginProfile", "", "true")),
+		mk("u3", 2, "update", pathAfter("loginProfile", "", "true")),
 		mk("u4", 3, "update", path("loginProfile/credential", false)),
 		mk("u5", 4, "update", path("loginProfile/credential", false)),
-		mk("u6", 5, "revoke", pathAfter("loginProfile", "", "false")),
-		mk("u7", 6, "grant", pathAfter("loginProfile", "", "true")),
+		mk("u6", 5, "update", pathAfter("loginProfile", "", "false")),
+		mk("u7", 6, "update", pathAfter("loginProfile", "", "true")),
 		mk("u8", 7, "update", path("loginProfile/credential", false)),
-		mk("k1", 8, "grant", pathAfter("accessKeys", timeline.OpAdd, `"AKIAEXAMPLEB"`)),
-		mk("k2", 9, "grant", pathAfter("accessKeys", timeline.OpAdd, `"AKIAEXAMPLEC"`)),
+		mk("k1", 8, "update", pathAfter("accessKeys", timeline.OpAdd, `"AKIAEXAMPLEB"`)),
+		mk("k2", 9, "update", pathAfter("accessKeys", timeline.OpAdd, `"AKIAEXAMPLEC"`)),
 		mk("k3", 10, "update", pathAfter("accessKeys/AKIAEXAMPLEB/status", "", `"Inactive"`)),
 		mk("k4", 11, "update", pathAfter("accessKeys/AKIAEXAMPLEC/status", "", `"Inactive"`)),
 		mk("k5", 12, "update", pathAfter("accessKeys/AKIAEXAMPLEB/status", "", `"Active"`)),
@@ -1006,11 +1022,11 @@ func TestFailedRowAtLifetimeBoundary(t *testing.T) {
 		mk("p1", 1, "update", path("bucketPolicy", true)),
 		mk("f2", 1, "update", path("bucketPolicy", true), failed),
 		mk("d1", 2, "delete"),
-		mk("f3", 2, "revoke", path("loginProfile", false), failed),
+		mk("f3", 2, "update", path("loginProfile", false), failed),
 		mk("f4", 3, "update", path("bucketPolicy", true), failed),
 		mk("c2", 4, "create"),
 		mk("d2", 5, "delete"),
-		mk("f5", 5, "revoke", failed),
+		mk("f5", 5, "update", failed),
 	}
 	tel := &telemetry.Read{}
 	e := Build("o", subject, rows, all, rs, tel)
@@ -1030,5 +1046,54 @@ func TestFailedRowAtLifetimeBoundary(t *testing.T) {
 	}
 	if inc, err := e.IncarnationAt(at(2), "f3"); err != nil || inc.ID != first {
 		t.Errorf("link to the failed row in the delete's second: %v %v", inc, err)
+	}
+}
+
+// Stop windows come from the logging path's value, not from the verb: since
+// rule set v12 StopLogging and StartLogging are update rows that set logging
+// to false and true (hub ADR-0002 allows only create, update and delete).
+// The windows, and so the gaps, are the same as when the rows carried the
+// verbs disable and enable, which states written by rule sets up to v11
+// still hold. An update of another trail path, or of logging with no known
+// value, neither stops nor starts the trail.
+func TestTrailStopFromLoggingPath(t *testing.T) {
+	built := func(name string, min int) timeline.Row {
+		rec, err := cloudtrail.Parse([]byte(`{"eventVersion":"1.11","eventID":"` + name + `","eventTime":"` + at(min).Format(time.RFC3339) +
+			`","eventSource":"cloudtrail.amazonaws.com","eventName":"` + name + `","awsRegion":"us-east-1","recipientAccountId":"` + tenant +
+			`","requestParameters":{"name":"org-trail","trailName":"org-trail","eventSelectors":[]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, errs := rs.Lookup("cloudtrail.amazonaws.com", name).Build(rec, nil)
+		if len(errs) != 0 || len(b) != 1 {
+			t.Fatalf("%s: %v %v", name, b, errs)
+		}
+		r := mk(name, min, b[0].Action)
+		r.Subject, r.EntityType, r.SourceAction, r.Changed = b[0].Subject, b[0].EntityType, name, b[0].Changes
+		return r
+	}
+	stop, start := built("StopLogging", 4), built("StartLogging", 6)
+	if stop.Action != "update" || start.Action != "update" {
+		t.Fatalf("StopLogging %s, StartLogging %s: want update", stop.Action, start.Action)
+	}
+	legacy := func(r timeline.Row, verb string) timeline.Row { r.Action = verb; return r }
+	other := built("PutEventSelectors", 5)
+	unknown := mk("u", 5, "update", path("logging", false))
+	unknown.EntityType = "cloudtrail_trail"
+	windows := func(rows ...timeline.Row) []StopWindow { w, _ := trailHistory(rows); return w }
+	got := windows(stop, start, other, unknown)
+	if len(got) != 1 || !got[0].From.Equal(at(4)) || !got[0].To.Equal(at(6)) || got[0].Open {
+		t.Fatalf("rule-set rows: %+v, want one window 4 to 6", got)
+	}
+	if old := windows(legacy(stop, "disable"), legacy(start, "enable")); !reflect.DeepEqual(old, got) {
+		t.Errorf("rows stored with the old verbs: %+v, want %+v", old, got)
+	}
+	if w := windows(other, unknown); len(w) != 0 {
+		t.Errorf("an update of another path or of an unknown logging value made windows %+v", w)
+	}
+	for _, rows := range [][]timeline.Row{{stop, start}, {legacy(stop, "disable"), legacy(start, "enable")}} {
+		if w, g := covered([2]int{-10, 100}).AddTrails([][]timeline.Row{rows}); w != 1 || g != 1 {
+			t.Errorf("%s/%s rows: %d windows, %d gaps, want 1 and 1", rows[0].Action, rows[1].Action, w, g)
+		}
 	}
 }

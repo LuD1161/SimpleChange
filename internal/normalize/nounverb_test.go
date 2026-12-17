@@ -2,6 +2,7 @@ package normalize
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -54,5 +55,47 @@ func TestAccessKeyIsItsOwnEntity(t *testing.T) {
 	rows, _ := n.Normalize(parse(t, `{`+head+`,"eventSource":"iam.amazonaws.com","eventName":"CreateAccessKey","errorCode":"LimitExceeded",`+admin+`,"requestParameters":{"userName":"carol"},"responseElements":null}`), "ref", observed)
 	if len(rows) != 0 {
 		t.Errorf("failed CreateAccessKey made %d rows", len(rows))
+	}
+}
+
+// The eight calls rule set v7 gave richer verbs (grant, revoke, enable,
+// disable, add_member, remove_member) are update on their parent, with a
+// path (hub ADR-0002 review v3.2 #3, and "Noun and verb" rules 2, 3 and 5).
+// Records are the drift-audit repro (D02), synthetic.
+func TestRicherVerbsAreUpdates(t *testing.T) {
+	const (
+		admin = `"userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/alice-admin","accountId":"111111111111","accessKeyId":"AKIAEXAMPLEALICE0001","userName":"alice-admin"}`
+		mfa   = "arn:aws:iam::111111111111:mfa/carol"
+		trail = "arn:aws:cloudtrail:us-east-1:111111111111:trail/test-trail"
+	)
+	cases := []struct {
+		source, name, params string
+		paths                []string // one per row, in row order
+	}{
+		{"iam", "CreateLoginProfile", `{"userName":"carol","passwordResetRequired":true}`, []string{"loginProfile,passwordResetRequired"}},
+		{"iam", "DeleteLoginProfile", `{"userName":"carol"}`, []string{"loginProfile"}},
+		{"iam", "EnableMFADevice", `{"userName":"carol","serialNumber":"` + mfa + `"}`, []string{"mfaDevices"}},
+		{"iam", "DeactivateMFADevice", `{"userName":"carol","serialNumber":"` + mfa + `"}`, []string{"mfaDevices"}},
+		{"iam", "AddUserToGroup", `{"userName":"carol","groupName":"devs"}`, []string{"groups", "members"}},
+		{"iam", "RemoveUserFromGroup", `{"userName":"carol","groupName":"devs"}`, []string{"groups", "members"}},
+		{"cloudtrail", "StopLogging", `{"name":"` + trail + `"}`, []string{"logging"}},
+		{"cloudtrail", "StartLogging", `{"name":"` + trail + `"}`, []string{"logging"}},
+	}
+	n := newN(nil)
+	for _, c := range cases {
+		rows, _ := n.Normalize(parse(t, `{`+head+`,"eventSource":"`+c.source+`.amazonaws.com","eventName":"`+c.name+`",`+admin+`,"requestParameters":`+c.params+`}`), "ref", observed)
+		if len(rows) != len(c.paths) {
+			t.Errorf("%s: %d rows, want %d", c.name, len(rows), len(c.paths))
+			continue
+		}
+		for i, r := range rows {
+			var paths []string
+			for _, ch := range r.Changed {
+				paths = append(paths, ch.Path)
+			}
+			if r.Action != "update" || strings.Join(paths, ",") != c.paths[i] {
+				t.Errorf("%s row %d: action %s paths %v, want update %s", c.name, i, r.Action, paths, c.paths[i])
+			}
+		}
 	}
 }
