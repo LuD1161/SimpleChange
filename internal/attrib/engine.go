@@ -5,9 +5,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/entitykey"
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -66,19 +68,67 @@ type Owners interface {
 	Owner(userARN string) (person, tag string, ok bool)
 }
 
-// Engine attributes events. Build one per read with the sessions stored for
-// the org; it is safe for concurrent use once built.
+// Engine attributes events. Build one per read (NewForStore looks sessions
+// up in the store per access key; New over a slice of sessions is for
+// tests and small inputs); it is safe for concurrent use once built.
 type Engine struct {
 	managed  ManagedIndex
 	owners   Owners
 	platform map[string]bool
-	// sessions is Options.Sessions as given, never modified; byKey indexes
-	// it by access key id (ties in the given order), so a large session
-	// table is held once, not copied into a map.
-	sessions []timeline.Session
-	byKey    []int32
+	lookup   SessionLookup
 	ciRoles  map[string]bool
 	tel      *Telemetry
+	// err is the first session lookup error; see Err.
+	errMu sync.Mutex
+	err   error
+}
+
+// SessionLookup returns the sessions that issued an access key and were
+// issued in [from, to] (a zero from: no lower bound), sorted by issue time,
+// then event id, then tenant, as store.Store.SessionsByKey does.
+type SessionLookup func(accessKeyID string, from, to time.Time) ([]timeline.Session, error)
+
+// sliceLookup is the SessionLookup over sessions held in memory: an index
+// by access key id (ties in the given order), so the slice is held once,
+// not copied into a map. The slice is read, never modified.
+func sliceLookup(sessions []timeline.Session) SessionLookup {
+	byKey := make([]int32, len(sessions))
+	for i := range sessions {
+		byKey[i] = int32(i)
+	}
+	slices.SortStableFunc(byKey, func(a, b int32) int {
+		return strings.Compare(sessions[a].AccessKeyID, sessions[b].AccessKeyID)
+	})
+	return func(key string, from, to time.Time) ([]timeline.Session, error) {
+		var out []timeline.Session
+		i, _ := slices.BinarySearchFunc(byKey, key, func(j int32, k string) int { return strings.Compare(sessions[j].AccessKeyID, k) })
+		for ; i < len(byKey) && sessions[byKey[i]].AccessKeyID == key; i++ {
+			s := &sessions[byKey[i]]
+			if s.IssuedAt.After(to) || (!from.IsZero() && s.IssuedAt.Before(from)) {
+				continue
+			}
+			out = append(out, *s)
+		}
+		return out, nil
+	}
+}
+
+// Err returns the first error a session lookup returned, or nil. An access
+// key whose lookup failed is attributed as if no session issued it, so a
+// caller must check Err after attributing and discard the results if it is
+// set.
+func (e *Engine) Err() error {
+	e.errMu.Lock()
+	defer e.errMu.Unlock()
+	return e.err
+}
+
+func (e *Engine) setErr(err error) {
+	e.errMu.Lock()
+	if e.err == nil {
+		e.err = err
+	}
+	e.errMu.Unlock()
 }
 
 // Options configures an Engine.
@@ -99,7 +149,7 @@ type Options struct {
 
 // New builds an engine.
 func New(o Options) *Engine {
-	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, sessions: o.Sessions,
+	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, lookup: sliceLookup(o.Sessions),
 		ciRoles: map[string]bool{}, tel: o.Tel}
 	if e.managed == nil {
 		e.managed = NoState{}
@@ -112,20 +162,20 @@ func New(o Options) *Engine {
 			e.platform[k] = true
 		}
 	}
-	e.byKey = make([]int32, len(o.Sessions))
-	for i := range o.Sessions {
-		e.byKey[i] = int32(i)
-	}
-	slices.SortStableFunc(e.byKey, func(a, b int32) int {
-		return strings.Compare(o.Sessions[a].AccessKeyID, o.Sessions[b].AccessKeyID)
-	})
 	for i := range o.Sessions {
 		s := &o.Sessions[i]
-		if s.Kind == timeline.SessionWebIdentity && isGitHub(s.Provider) && s.RoleARN != "" {
-			e.ciRoles[s.RoleARN] = true
+		if s.Kind == timeline.SessionWebIdentity {
+			e.addCIRole(s.RoleARN, s.Provider)
 		}
 	}
 	return e
+}
+
+// addCIRole records role as a CI role when GitHub Actions OIDC assumed it.
+func (e *Engine) addCIRole(role, provider string) {
+	if isGitHub(provider) && role != "" {
+		e.ciRoles[role] = true
+	}
 }
 
 // maxHops bounds the session chain the engine walks.
@@ -338,20 +388,26 @@ func (e *Engine) iamUser(arn, via string) Result {
 // still joined, with a note in the evidence (lateNote): AWS refuses expired
 // credentials, so such a record points at a clock or data problem, not at
 // another caller.
+//
+// The lookup first asks for the sessions that could have signed the call
+// (issued within MaxSessionLifetime plus skew before it); only when there
+// are none does it ask again with no lower bound, to find an expired
+// session. Any session in the first window is later than every session
+// outside it, so the answer is the same as one unbounded lookup.
 func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 	if key == "" {
 		return timeline.Session{}, false
 	}
+	to := at.Add(sessionSkew)
+	cands := e.lookupSessions(key, at.Add(-store.MaxSessionLifetime-sessionSkew), to, false)
+	if len(cands) == 0 {
+		cands = e.lookupSessions(key, time.Time{}, to, true)
+	}
 	var best timeline.Session
 	found := false
-	i, _ := slices.BinarySearchFunc(e.byKey, key, func(j int32, k string) int { return strings.Compare(e.sessions[j].AccessKeyID, k) })
-	for ; i < len(e.byKey) && e.sessions[e.byKey[i]].AccessKeyID == key; i++ {
-		s := &e.sessions[e.byKey[i]]
-		if at.Before(s.IssuedAt.Add(-sessionSkew)) {
-			continue
-		}
-		if !found || s.IssuedAt.After(best.IssuedAt) {
-			best, found = *s, true
+	for i := range cands {
+		if !found || cands[i].IssuedAt.After(best.IssuedAt) {
+			best, found = cands[i], true
 		}
 	}
 	if e.tel != nil {
@@ -362,6 +418,24 @@ func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 		}
 	}
 	return best, found
+}
+
+// lookupSessions runs one session lookup and counts it; an error is kept
+// for Err and reads as no session.
+func (e *Engine) lookupSessions(key string, from, to time.Time, unbounded bool) []timeline.Session {
+	var start time.Time
+	if e.tel != nil {
+		start = time.Now()
+	}
+	ss, err := e.lookup(key, from, to)
+	if e.tel != nil {
+		e.tel.lookup(time.Since(start), len(ss), unbounded, err != nil)
+	}
+	if err != nil {
+		e.setErr(err)
+		return nil
+	}
+	return ss
 }
 
 // lateNote is the evidence for a call made after its session expired.

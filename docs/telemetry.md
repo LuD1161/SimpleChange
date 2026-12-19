@@ -69,6 +69,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `serve.orgs.<org>.unexplained` | serve: of those, unexplained (unattributed, below the minimum confidence, or ClickOps). |
 | `serve.orgs.<org>.unexplained_share` | serve: unexplained / changes, the "% unexplained" metric; null with no changes. |
 | `serve.orgs.<org>.backfill_read_share` | serve: mean share of the backfill window read over the org's accounts and regions, from coverage. |
+| `run.peak_rss_bytes` | Peak resident set size of the process, in bytes, read once when the line is written (getrusage ru_maxrss). For serve it covers the whole run. Left out where the platform does not report it. |
 | `error` | Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success. |
 | `not_applicable` | Counters this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, not built yet). |
 | `attribution.totals.events` | Events attributed (each event once per run). |
@@ -80,6 +81,12 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `attribution.totals.session_joins` | Access keys joined to the STS call that issued them. |
 | `attribution.totals.session_misses` | Access keys looked up whose issuing STS call was not read (outside the window, or not yet delivered). |
 | `attribution.totals.chain_hops` | Session hops walked back to an earlier caller (AssumeRole, GetFederationToken). |
+| `attribution.totals.session_lookups` | Session lookups by access key and issue-time window (store.SessionsByKey): sessions are read per access key as events are attributed, never loaded whole. |
+| `attribution.totals.session_lookup_rows` | Sessions those lookups returned (STS access key ids are unique, so about one per lookup that finds its session). |
+| `attribution.totals.session_lookups_unbounded` | Of session_lookups, second lookups with no lower time bound, made when no session issued within 36 hours before the call was found (to join an expired session, or to confirm a miss). |
+| `attribution.totals.session_lookup_errors` | Session lookups that failed; the command then fails. |
+| `attribution.totals.session_lookup_us_sum` | Total session lookup latency in microseconds (divide by session_lookups for the mean). |
+| `attribution.session_lookup_latency_us_histogram.<le>` | Session lookups by latency, in the power-of-two microsecond buckets serve uses (lt_1, lt_2, lt_4, ... ge_67108864). |
 | `attribution.rule.<rule>` | Events each rule decided, unattributed included (docs/attribution.md lists the rules). |
 | `attribution.confidence.<level>` | Events per confidence: high, medium, low, none. |
 | `attribution.unattributed_reason.<reason>` | Unattributed events per reason. |

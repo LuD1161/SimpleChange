@@ -33,10 +33,13 @@ type Event struct {
 }
 
 // NewForStore builds an engine over the sessions and IAM user owner tags
-// stored for org. o.Sessions is replaced; owners from o.Owners, when it is
-// an OwnerMap, are added under the ones the timeline shows.
+// stored for org. Sessions are not loaded: the engine looks them up in the
+// store per access key as it attributes (store.Store.SessionsByKey), so its
+// memory does not grow with the number of sessions. o.Sessions is ignored;
+// owners from o.Owners, when it is an OwnerMap, are added under the ones
+// the timeline shows. The engine reads st for as long as it is used.
 func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*Engine, error) {
-	ss, err := st.Sessions(ctx, org)
+	roles, err := st.SessionRoles(ctx, org, timeline.SessionWebIdentity)
 	if err != nil {
 		return nil, fmt.Errorf("attrib: sessions: %w", err)
 	}
@@ -51,8 +54,19 @@ func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*E
 			}
 		}
 	}
-	o.Sessions, o.Owners = ss, owners
-	return New(o), nil
+	o.Sessions, o.Owners = nil, owners
+	e := New(o)
+	for _, r := range roles {
+		e.addCIRole(r.RoleARN, r.Provider)
+	}
+	e.lookup = func(key string, from, to time.Time) ([]timeline.Session, error) {
+		ss, err := st.SessionsByKey(ctx, org, key, from, to)
+		if err != nil {
+			return nil, fmt.Errorf("attrib: sessions of %s: %w", key, err)
+		}
+		return ss, nil
+	}
+	return e, nil
 }
 
 // AttributeStore attributes every stored event of org, oldest first (then
@@ -87,6 +101,9 @@ func AttributeStore(ctx context.Context, st store.Store, org string, eng *Engine
 		out = append(out, Event{Schema: EventSchema, OrgID: k.Org, Source: k.Source, SourceTenant: k.Tenant, SourceEventID: k.EventID,
 			OccurredAt: rows[0].OccurredAt, SourceAction: rows[0].SourceAction, Write: in.Write, Subjects: in.Subjects,
 			SourceIdent: rows[0].Actor.SourceIdentity, Attribution: r})
+	}
+	if err := eng.Err(); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(out, func(a, b Event) int {
 		return cmp.Or(a.OccurredAt.Compare(b.OccurredAt), cmp.Compare(a.SourceEventID, b.SourceEventID), cmp.Compare(a.SourceTenant, b.SourceTenant))

@@ -11,14 +11,18 @@ import (
 // engine (package attrib).
 const EngineAttrib = "attrib"
 
-// Engine adapts the attribution engine to Attributor. One engine holds one
+// Engine adapts the attribution engine to Attributor. One engine reads one
 // org's STS sessions, so it is built per org (attrib.NewForStore).
 type Engine struct{ E *attrib.Engine }
 
 // Attribute implements Attributor: the row is one change of one event, as
-// the engine's own timeline commands attribute it.
+// the engine's own timeline commands attribute it. A failed session lookup
+// is returned as the error.
 func (e Engine) Attribute(_ context.Context, r *timeline.Row) (Attribution, error) {
 	res := e.E.Attribute(attrib.InputOf([]timeline.Row{*r}))
+	if err := e.E.Err(); err != nil {
+		return Attribution{}, err
+	}
 	return FromResult(&res), nil
 }
 

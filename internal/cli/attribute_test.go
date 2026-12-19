@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,6 +73,9 @@ func TestAttribute(t *testing.T) {
 	b, _ := os.ReadFile(tel)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var last struct {
+		Run struct {
+			PeakRSSBytes uint64 `json:"peak_rss_bytes"`
+		} `json:"run"`
 		Attribution map[string]map[string]uint64 `json:"attribution"`
 	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
@@ -79,6 +83,12 @@ func TestAttribute(t *testing.T) {
 	}
 	if last.Attribution["totals"]["events"] != 16 || last.Attribution["rule"]["sso_session"] != 5 || last.Attribution["unattributed_reason"]["iam_user_no_owner"] != 1 {
 		t.Errorf("attribution telemetry %v", last.Attribution)
+	}
+	if tot := last.Attribution["totals"]; tot["session_lookups"] == 0 || tot["session_lookup_rows"] == 0 || len(last.Attribution["session_lookup_latency_us_histogram"]) == 0 {
+		t.Errorf("session lookup telemetry %v", last.Attribution)
+	}
+	if runtime.GOOS == "linux" && last.Run.PeakRSSBytes == 0 {
+		t.Error("run.peak_rss_bytes not written")
 	}
 
 	// Verbose show prints the evidence; JSON carries the results.

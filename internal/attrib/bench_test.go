@@ -33,7 +33,6 @@ func BenchmarkAttribute(b *testing.B) {
 	if err := r.JSONL(ctx, zr, "corpus"); err != nil {
 		b.Fatal(err)
 	}
-	sessions, _ := m.Sessions(ctx, "o")
 	for _, mode := range []string{"telemetry=off", "telemetry=on"} {
 		b.Run(mode, func(b *testing.B) {
 			b.ReportAllocs()
@@ -43,7 +42,10 @@ func BenchmarkAttribute(b *testing.B) {
 				if mode == "telemetry=on" {
 					tel = &Telemetry{}
 				}
-				eng := New(Options{Sessions: sessions, Tel: tel})
+				eng, err := NewForStore(ctx, m, "o", Options{Tel: tel})
+				if err != nil {
+					b.Fatal(err)
+				}
 				evs, err := AttributeStore(ctx, m, "o", eng)
 				if err != nil {
 					b.Fatal(err)

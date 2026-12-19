@@ -103,6 +103,28 @@ func TestOwnersAndStore(t *testing.T) {
 	if _, err := NewForStore(ctx, noSessions{m}, "o", Options{}); err == nil {
 		t.Error("session error not returned")
 	}
+	// A failed lookup while attributing fails the read; it is not taken
+	// for an access key with no session.
+	tel := &Telemetry{}
+	eng, err = NewForStore(ctx, lookupFails{m}, "o", Options{Tel: tel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := eng.session("ASIAEXAMPLE", t0); ok || eng.Err() == nil {
+		t.Error("lookup error not kept")
+	}
+	if tel.SessionLookupErrors.Load() == 0 {
+		t.Error("lookup error not counted")
+	}
+	if _, err := AttributeStore(ctx, lookupFails{m}, "o", eng); err == nil {
+		t.Error("lookup error not returned")
+	}
+}
+
+type lookupFails struct{ *store.Memory }
+
+func (lookupFails) SessionsByKey(context.Context, string, string, time.Time, time.Time) ([]timeline.Session, error) {
+	return nil, errors.New("down")
 }
 
 type failing struct{ *store.Memory }
@@ -118,11 +140,13 @@ func (failing) EntityRows(context.Context, string, string) ([]timeline.Row, erro
 	return nil, errors.New("down")
 }
 
-func (failing) Sessions(context.Context, string) ([]timeline.Session, error) { return nil, nil }
+func (failing) SessionRoles(context.Context, string, string) ([]store.SessionRole, error) {
+	return nil, nil
+}
 
 type noSessions struct{ *store.Memory }
 
-func (noSessions) Sessions(context.Context, string) ([]timeline.Session, error) {
+func (noSessions) SessionRoles(context.Context, string, string) ([]store.SessionRole, error) {
 	return nil, errors.New("down")
 }
 

@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +25,11 @@ func TestSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, _ := m.Sessions(ctx, "o")
+	got, _ := all(m, "o")
 	if len(got) != 2 || got[0].EventID != "e1" || got[1].EventID != "e2" {
 		t.Fatalf("sessions %+v", got)
 	}
-	if other, _ := m.Sessions(ctx, "other"); len(other) != 0 {
+	if other, _ := all(m, "other"); len(other) != 0 {
 		t.Errorf("another org sees %d sessions", len(other))
 	}
 	var buf bytes.Buffer
@@ -44,7 +43,7 @@ func TestSessions(t *testing.T) {
 	if err := back.Load(&buf); err != nil {
 		t.Fatal(err)
 	}
-	if got2, _ := back.Sessions(ctx, "o"); len(got2) != 2 || got2[1].AccessKeyID != "ASIAEXAMPLEB" {
+	if got2, _ := all(back, "o"); len(got2) != 2 || got2[1].AccessKeyID != "ASIAEXAMPLEB" {
 		t.Errorf("reloaded %+v", got2)
 	}
 	bad := `{"schema":"` + SnapshotSchema + `"}` + "\n" + `{"kind":"session","org":"o","session":{"source_event_id":"x"}}` + "\n"
@@ -53,47 +52,139 @@ func TestSessions(t *testing.T) {
 	}
 }
 
-// A later change to the store, a re-delivery or an earlier session, must
-// not show through the slice a caller of Sessions holds.
-func TestSessionsCallerSliceStable(t *testing.T) {
+// all returns an org's sessions in snapshot order, for tests.
+func all(m *Memory, org string) ([]timeline.Session, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []timeline.Session
+	for _, p := range m.sessions[org].sortedLocked() {
+		out = append(out, *p)
+	}
+	return out, nil
+}
+
+func ids(ss []timeline.Session) string {
+	var out []string
+	for _, s := range ss {
+		out = append(out, s.EventID)
+	}
+	return strings.Join(out, ",")
+}
+
+// SessionsByKey reads one key's sessions through the index, within the
+// issue-time window, sorted; a re-delivery under another key moves the
+// session, and a caller's copy never changes under it.
+func TestSessionsByKey(t *testing.T) {
 	m := NewMemory()
-	for _, s := range []timeline.Session{session("e1", "ASIAEXAMPLEA", 1), session("e3", "ASIAEXAMPLEC", 3)} {
+	for _, s := range []timeline.Session{session("e3", "ASIAEXAMPLEA", 3), session("e1", "ASIAEXAMPLEA", 1),
+		session("e2", "ASIAEXAMPLEA", 2), session("e9", "ASIAEXAMPLEB", 9)} {
 		if err := m.PutSession(ctx, "o", s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	lent, _ := m.Sessions(ctx, "o")
-	// Re-delivery of e1 with another key, and an earlier session that puts
-	// the table out of order.
-	changed := session("e1", "ASIAEXAMPLEZ", 1)
-	for _, s := range []timeline.Session{changed, session("e0", "ASIAEXAMPLE0", 0)} {
-		if err := m.PutSession(ctx, "o", s); err != nil {
+	at := func(sec int) time.Time { return time.Date(2026, 10, 25, 0, 0, sec, 0, time.UTC) }
+	for _, c := range []struct {
+		key      string
+		from, to time.Time
+		want     string
+	}{
+		{"ASIAEXAMPLEA", time.Time{}, at(10), "e1,e2,e3"},
+		{"ASIAEXAMPLEA", at(2), at(3), "e2,e3"}, // both ends included
+		{"ASIAEXAMPLEA", time.Time{}, at(1), "e1"},
+		{"ASIAEXAMPLEA", at(4), at(10), ""},
+		{"ASIAEXAMPLEB", time.Time{}, at(10), "e9"},
+		{"ASIAEXAMPLEC", time.Time{}, at(10), ""},
+	} {
+		got, err := m.SessionsByKey(ctx, "o", c.key, c.from, c.to)
+		if err != nil || ids(got) != c.want {
+			t.Errorf("%s [%v, %v]: %q %v, want %q", c.key, c.from, c.to, ids(got), err, c.want)
+		}
+	}
+	if got, _ := m.SessionsByKey(ctx, "other", "ASIAEXAMPLEA", time.Time{}, at(10)); len(got) != 0 {
+		t.Errorf("another org sees %d sessions", len(got))
+	}
+	lent, _ := m.SessionsByKey(ctx, "o", "ASIAEXAMPLEA", time.Time{}, at(10))
+	// Re-delivery of e2 under another key.
+	if err := m.PutSession(ctx, "o", session("e2", "ASIAEXAMPLEZ", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m.SessionsByKey(ctx, "o", "ASIAEXAMPLEA", time.Time{}, at(10)); ids(got) != "e1,e3" {
+		t.Errorf("after re-delivery A has %q", ids(got))
+	}
+	if got, _ := m.SessionsByKey(ctx, "o", "ASIAEXAMPLEZ", time.Time{}, at(10)); ids(got) != "e2" {
+		t.Errorf("after re-delivery Z has %q", ids(got))
+	}
+	if ids(lent) != "e1,e2,e3" || lent[1].AccessKeyID != "ASIAEXAMPLEA" {
+		t.Errorf("caller's copy changed: %+v", lent)
+	}
+	lent[0].EventID = "changed"
+	if got, _ := m.SessionsByKey(ctx, "o", "ASIAEXAMPLEA", time.Time{}, at(10)); ids(got) != "e1,e3" {
+		t.Errorf("a caller's change reached the store: %q", ids(got))
+	}
+	// The last session of a key moves away: the key is gone.
+	for _, id := range []string{"e1", "e3"} {
+		if err := m.PutSession(ctx, "o", session(id, "ASIAEXAMPLEY", 1)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(lent) != 2 || lent[0].AccessKeyID != "ASIAEXAMPLEA" || lent[1].EventID != "e3" {
-		t.Errorf("lent slice changed under its holder: %+v", lent)
+	if _, ok := m.sessions["o"].byKey["ASIAEXAMPLEA"]; ok {
+		t.Error("empty key left in the index")
 	}
-	got, _ := m.Sessions(ctx, "o")
-	if len(got) != 3 || got[0].EventID != "e0" || got[1].AccessKeyID != "ASIAEXAMPLEZ" || got[2].EventID != "e3" {
-		t.Errorf("sessions %+v", got)
-	}
-	// An out-of-order put after a lend re-sorts a copy, not the lent slice.
-	lent2, _ := m.Sessions(ctx, "o")
-	if err := m.PutSession(ctx, "o", session("e-1", "ASIAEXAMPLEM", -1)); err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if err := m.Save(&buf); err != nil {
-		t.Fatal(err)
-	}
-	if lent2[0].EventID != "e0" || len(lent2) != 3 {
-		t.Errorf("lent slice re-sorted: %+v", lent2)
-	}
-	if i := strings.Index(buf.String(), `"e-1"`); i < 0 || i > strings.Index(buf.String(), `"e0"`) {
-		t.Errorf("snapshot not in session order:\n%s", buf.String())
+	if got, _ := all(m, "o"); len(got) != 4 {
+		t.Errorf("%d sessions", len(got))
 	}
 }
+
+func TestSessionRoles(t *testing.T) {
+	m := NewMemory()
+	gh := "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
+	mk := func(id, kind, role, provider string) timeline.Session {
+		s := session(id, "ASIA"+id, 1)
+		s.Kind, s.RoleARN, s.Provider = kind, role, provider
+		return s
+	}
+	for _, s := range []timeline.Session{
+		mk("w1", timeline.SessionWebIdentity, "arn:aws:iam::111111111111:role/deploy", gh),
+		mk("w2", timeline.SessionWebIdentity, "arn:aws:iam::111111111111:role/deploy", gh),
+		mk("w3", timeline.SessionWebIdentity, "arn:aws:iam::111111111111:role/build", gh),
+		mk("a1", timeline.SessionAssumeRole, "arn:aws:iam::111111111111:role/admin", ""),
+		mk("n1", timeline.SessionToken, "", ""),
+	} {
+		if err := m.PutSession(ctx, "o", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roles := func(kind string) string {
+		rs, err := m.SessionRoles(ctx, "o", kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rs {
+			out = append(out, roleName(r.RoleARN)+"@"+r.Provider)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := roles(timeline.SessionWebIdentity); got != "build@"+gh+",deploy@"+gh {
+		t.Errorf("web identity roles %q", got)
+	}
+	if got := roles(timeline.SessionAssumeRole); got != "admin@" {
+		t.Errorf("assume role roles %q", got)
+	}
+	// A re-delivery that changes the role drops the old pair once no
+	// session names it.
+	if err := m.PutSession(ctx, "o", mk("w3", timeline.SessionWebIdentity, "arn:aws:iam::111111111111:role/deploy", gh)); err != nil {
+		t.Fatal(err)
+	}
+	if got := roles(timeline.SessionWebIdentity); got != "deploy@"+gh {
+		t.Errorf("after re-delivery %q", got)
+	}
+	if rs, _ := m.SessionRoles(ctx, "other", timeline.SessionWebIdentity); len(rs) != 0 {
+		t.Errorf("another org sees %v", rs)
+	}
+}
+
+func roleName(arn string) string { return arn[strings.LastIndexByte(arn, '/')+1:] }
 
 func TestInternSession(t *testing.T) {
 	mk := func() timeline.Session {
@@ -114,19 +205,3 @@ func TestInternSession(t *testing.T) {
 }
 
 func unsafeData(s string) *byte { return unsafe.StringData(s) }
-
-// Sessions shares its result with the store (one copy of a large table);
-// the store must still read the same sessions after the call.
-func TestSessionsSharedWithStore(t *testing.T) {
-	m := NewMemory()
-	for _, s := range []timeline.Session{session("e2", "ASIAEXAMPLEB", 2), session("e1", "ASIAEXAMPLEA", 1)} {
-		if err := m.PutSession(ctx, "o", s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first, _ := m.Sessions(ctx, "o")
-	second, _ := m.Sessions(ctx, "o")
-	if !slices.EqualFunc(first, second, func(a, b timeline.Session) bool { return a.EventID == b.EventID && a.AccessKeyID == b.AccessKeyID }) {
-		t.Errorf("sessions changed between reads: %+v %+v", first, second)
-	}
-}

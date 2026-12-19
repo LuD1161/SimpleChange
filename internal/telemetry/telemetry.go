@@ -191,6 +191,11 @@ type Run struct {
 	Started time.Time `json:"started_at"`
 	Version string    `json:"version"`
 	Machine Machine   `json:"machine"`
+	// PeakRSSBytes is the process's peak resident set size when the line
+	// was written (getrusage ru_maxrss), so a memory claim can be
+	// regenerated from the line. Zero (left out) where the platform does
+	// not report it.
+	PeakRSSBytes uint64 `json:"peak_rss_bytes,omitempty"`
 }
 
 // Machine is where the run happened.
@@ -345,6 +350,7 @@ func Fields() [][2]string {
 		{"serve.orgs.<org>.unexplained", "serve: of those, unexplained (unattributed, below the minimum confidence, or ClickOps)."},
 		{"serve.orgs.<org>.unexplained_share", "serve: unexplained / changes, the \"% unexplained\" metric; null with no changes."},
 		{"serve.orgs.<org>.backfill_read_share", "serve: mean share of the backfill window read over the org's accounts and regions, from coverage."},
+		{"run.peak_rss_bytes", "Peak resident set size of the process, in bytes, read once when the line is written (getrusage ru_maxrss). For serve it covers the whole run. Left out where the platform does not report it."},
 		{"error", "Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success."},
 		{"not_applicable", "Counters this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, not built yet)."},
 	}

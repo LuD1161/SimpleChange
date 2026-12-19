@@ -2,7 +2,9 @@ package attrib
 
 import (
 	"sync/atomic"
+	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
@@ -35,9 +37,20 @@ type Telemetry struct {
 	SessionJoins   atomic.Uint64 // access keys joined to the STS call that issued them
 	SessionMisses  atomic.Uint64 // access keys looked up with no issuing STS call read
 	ChainHops      atomic.Uint64 // session hops walked back to an earlier caller
-	rules          [16]atomic.Uint64
-	reasons        [16]atomic.Uint64
-	confidence     [4]atomic.Uint64
+	// SessionLookups counts session lookups by access key (store reads);
+	// SessionLookupRows the sessions they returned; SessionLookupsUnbounded
+	// the second lookups, with no lower time bound, made when the first
+	// found no session that could have signed the call; and
+	// SessionLookupErrors the lookups that failed.
+	SessionLookups          atomic.Uint64
+	SessionLookupRows       atomic.Uint64
+	SessionLookupsUnbounded atomic.Uint64
+	SessionLookupErrors     atomic.Uint64
+	sessionLookupUS         atomic.Uint64
+	sessionLookupLat        [telemetry.LatencyBuckets]atomic.Uint64
+	rules                   [16]atomic.Uint64
+	reasons                 [16]atomic.Uint64
+	confidence              [4]atomic.Uint64
 }
 
 func (t *Telemetry) count(r *Result) {
@@ -54,6 +67,22 @@ func (t *Telemetry) count(r *Result) {
 			t.confidence[i].Add(1)
 		}
 	}
+}
+
+// lookup counts one session lookup: a few atomic adds, no I/O.
+func (t *Telemetry) lookup(d time.Duration, rows int, unbounded, failed bool) {
+	t.SessionLookups.Add(1)
+	t.SessionLookupRows.Add(uint64(rows))
+	if unbounded {
+		t.SessionLookupsUnbounded.Add(1)
+	}
+	if failed {
+		t.SessionLookupErrors.Add(1)
+	}
+	if d > 0 {
+		t.sessionLookupUS.Add(uint64(d / time.Microsecond))
+	}
+	t.sessionLookupLat[telemetry.LatencyBucket(d)].Add(1)
 }
 
 // CountWrite records the flags of a write's result. Attribute does not call
@@ -91,8 +120,16 @@ func (t *Telemetry) Snapshot() map[string]map[string]uint64 {
 			"clickops_on_code": t.ClickOpsOnCode.Load(), "managed_unknown": t.ManagedUnknown.Load(),
 			"planned_in_code": t.PlannedInCode.Load(), "session_joins": t.SessionJoins.Load(),
 			"session_misses": t.SessionMisses.Load(), "chain_hops": t.ChainHops.Load(),
+			"session_lookups": t.SessionLookups.Load(), "session_lookup_rows": t.SessionLookupRows.Load(),
+			"session_lookups_unbounded": t.SessionLookupsUnbounded.Load(), "session_lookup_errors": t.SessionLookupErrors.Load(),
+			"session_lookup_us_sum": t.sessionLookupUS.Load(),
 		},
-		"rule": {}, "confidence": {}, "unattributed_reason": {},
+		"rule": {}, "confidence": {}, "unattributed_reason": {}, "session_lookup_latency_us_histogram": {},
+	}
+	for i := range t.sessionLookupLat {
+		if v := t.sessionLookupLat[i].Load(); v > 0 {
+			out["session_lookup_latency_us_histogram"][telemetry.LatencyLabel(i)] = v
+		}
 	}
 	for i, n := range Rules {
 		out["rule"][n] = t.rules[i].Load()
@@ -118,6 +155,12 @@ func TelemetryFields() [][2]string {
 		{"attribution.totals.session_joins", "Access keys joined to the STS call that issued them."},
 		{"attribution.totals.session_misses", "Access keys looked up whose issuing STS call was not read (outside the window, or not yet delivered)."},
 		{"attribution.totals.chain_hops", "Session hops walked back to an earlier caller (AssumeRole, GetFederationToken)."},
+		{"attribution.totals.session_lookups", "Session lookups by access key and issue-time window (store.SessionsByKey): sessions are read per access key as events are attributed, never loaded whole."},
+		{"attribution.totals.session_lookup_rows", "Sessions those lookups returned (STS access key ids are unique, so about one per lookup that finds its session)."},
+		{"attribution.totals.session_lookups_unbounded", "Of session_lookups, second lookups with no lower time bound, made when no session issued within 36 hours before the call was found (to join an expired session, or to confirm a miss)."},
+		{"attribution.totals.session_lookup_errors", "Session lookups that failed; the command then fails."},
+		{"attribution.totals.session_lookup_us_sum", "Total session lookup latency in microseconds (divide by session_lookups for the mean)."},
+		{"attribution.session_lookup_latency_us_histogram.<le>", "Session lookups by latency, in the power-of-two microsecond buckets serve uses (lt_1, lt_2, lt_4, ... ge_67108864)."},
 		{"attribution.rule.<rule>", "Events each rule decided, unattributed included (docs/attribution.md lists the rules)."},
 		{"attribution.confidence.<level>", "Events per confidence: high, medium, low, none."},
 		{"attribution.unattributed_reason.<reason>", "Unattributed events per reason."},

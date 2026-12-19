@@ -505,6 +505,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 		return
 	}
 	run := telemetry.NewRun(ids.New(), e.command, e.args, e.started)
+	run.PeakRSSBytes = telemetry.PeakRSS()
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
 	s.Attribution = e.attribTel.Snapshot()
 	s.TerraformState = e.tfTel.Snapshot()
@@ -710,6 +711,9 @@ func runShow(e *env, o any) (err error) {
 		return err
 	}
 	who := attributeEntity(eng, ent)
+	if err = eng.Err(); err != nil {
+		return err
+	}
 	if opts.json {
 		err = writeJSON(e.stdout, ent, only, who)
 	} else {

@@ -65,7 +65,7 @@ func (s *Serve) Observe(i, status int, d time.Duration, bytes int) {
 		us = uint64(d / time.Microsecond)
 	}
 	r.latencySumMicros.Add(us)
-	r.latency[min(bits.Len64(us), latBuckets-1)].Add(1)
+	r.latency[latBucketUS(us)].Add(1)
 	if bytes > 0 {
 		r.responseBytes.Add(uint64(bytes))
 	}
@@ -121,6 +121,26 @@ func (s *Serve) Summary(orgs map[string]OrgSummary) *ServeSummary {
 	}
 	return out
 }
+
+func latBucketUS(us uint64) int { return min(bits.Len64(us), latBuckets-1) }
+
+// LatencyBuckets is the number of buckets of LatencyBucket: the same
+// power-of-two microsecond buckets as serve's route latencies, so every
+// latency histogram in a summary reads the same way.
+const LatencyBuckets = latBuckets
+
+// LatencyBucket returns the bucket of d: bucket i counts latencies in
+// [2^(i-1), 2^i) µs, bucket 0 those under 1 µs, the last everything from
+// 2^(LatencyBuckets-2) µs on.
+func LatencyBucket(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return latBucketUS(uint64(d / time.Microsecond))
+}
+
+// LatencyLabel names bucket i of LatencyBucket: lt_1, lt_2, ... ge_67108864.
+func LatencyLabel(i int) string { return latLabel(i) }
 
 func latLabel(i int) string {
 	if i == latBuckets-1 {

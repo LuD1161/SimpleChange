@@ -59,9 +59,32 @@ type Store interface {
 	// PutSession records an STS session. It is idempotent on (tenant,
 	// source_event_id): a re-delivery replaces the same session.
 	PutSession(ctx context.Context, org string, s timeline.Session) error
-	// Sessions returns an org's sessions, sorted by issue time then event
-	// id. The store may keep reading them: callers must not modify them.
-	Sessions(ctx context.Context, org string) ([]timeline.Session, error)
+	// SessionsByKey returns the sessions of org that issued accessKeyID and
+	// were issued in [from, to], both ends included; a zero from means no
+	// lower bound. They are sorted by issue time, then event id, then
+	// tenant. The window is on issue time only, which a backend can serve
+	// from an (org, access key) index and prune by issue month; to find the
+	// sessions that could have signed a call at time t, ask for
+	// [t - MaxSessionLifetime - skew, t + skew].
+	SessionsByKey(ctx context.Context, org, accessKeyID string, from, to time.Time) ([]timeline.Session, error)
+	// SessionRoles returns the distinct (role ARN, provider) pairs of org's
+	// sessions of one kind (timeline.SessionWebIdentity, ...) that name a
+	// role, sorted by role ARN then provider. It is small: one entry per
+	// role and identity provider, however many sessions there are.
+	SessionRoles(ctx context.Context, org, kind string) ([]SessionRole, error)
+}
+
+// MaxSessionLifetime is the longest STS credentials stay valid:
+// GetSessionToken and GetFederationToken allow up to 36 hours (AssumeRole
+// at most 12). A session issued longer ago than this before a call cannot
+// have signed it, unless the records' clocks are wrong.
+const MaxSessionLifetime = 36 * time.Hour
+
+// SessionRole is one role an org's sessions assumed, and the identity
+// provider that vouched for the caller (empty for AssumeRole).
+type SessionRole struct {
+	RoleARN  string
+	Provider string
 }
 
 // ErrBadRows is returned when ReplaceEvent's rows do not match its key.
@@ -76,24 +99,70 @@ type Memory struct {
 	byEvent   map[timeline.EventKey][]timeline.Key
 	bySubject map[subjectKey]map[timeline.Key]struct{}
 	coverage  map[string][]timeline.Interval
-	sessions  map[string]sessionTable
+	sessions  map[string]*sessionTable
 }
 
-// sessionTable holds one org's sessions by (tenant, source_event_id). A
-// backfill records a session for every STS call, so this is the store's
-// largest table by far. Each session is its own small allocation behind a
-// pointer: the map moves 8 bytes per entry when it grows, never whole
-// sessions, and reads sort pointers instead of copying the table. Strings
-// that repeat across sessions are shared (InternSession).
-type sessionTable map[sessionKey]*timeline.Session
+// sessionTable holds one org's sessions by (tenant, source_event_id), with
+// an index by access key id for SessionsByKey. A backfill records a session
+// for every STS call, so this is the store's largest table by far. Each
+// session is its own small allocation behind a pointer, shared by both
+// maps and never written after it is stored (a re-delivery stores a new
+// one): the maps move 8 bytes per entry when they grow, never whole
+// sessions. Strings that repeat across sessions are shared
+// (InternSession).
+type sessionTable struct {
+	byEvent map[sessionKey]*timeline.Session
+	// byKey holds, per access key id, the sessions that issued it; almost
+	// always one, since STS access key ids are unique.
+	byKey map[string][]*timeline.Session
+	// roles counts sessions per (kind, role, provider), for SessionRoles.
+	roles map[roleKey]int
+}
 
 type sessionKey struct{ tenant, eventID string }
 
-// sortedLocked returns the table's sessions in Sessions order. The caller
-// holds the store's lock.
-func (t sessionTable) sortedLocked() []*timeline.Session {
-	out := make([]*timeline.Session, 0, len(t))
-	for _, s := range t {
+type roleKey struct{ kind, role, provider string }
+
+func newSessionTable() *sessionTable {
+	return &sessionTable{byEvent: map[sessionKey]*timeline.Session{}, byKey: map[string][]*timeline.Session{}, roles: map[roleKey]int{}}
+}
+
+// put stores s, replacing the session of the same (tenant, event id).
+func (t *sessionTable) put(s *timeline.Session) {
+	k := sessionKey{s.Tenant, s.EventID}
+	if old, ok := t.byEvent[k]; ok {
+		t.unindex(old)
+	}
+	t.byEvent[k] = s
+	t.byKey[s.AccessKeyID] = append(t.byKey[s.AccessKeyID], s)
+	if s.RoleARN != "" {
+		t.roles[roleKey{s.Kind, s.RoleARN, s.Provider}]++
+	}
+}
+
+func (t *sessionTable) unindex(old *timeline.Session) {
+	list := slices.DeleteFunc(t.byKey[old.AccessKeyID], func(p *timeline.Session) bool { return p == old })
+	if len(list) == 0 {
+		delete(t.byKey, old.AccessKeyID)
+	} else {
+		t.byKey[old.AccessKeyID] = list
+	}
+	if old.RoleARN != "" {
+		rk := roleKey{old.Kind, old.RoleARN, old.Provider}
+		if t.roles[rk]--; t.roles[rk] <= 0 {
+			delete(t.roles, rk)
+		}
+	}
+}
+
+// sortedLocked returns the table's sessions in snapshot order (issue time,
+// event id, tenant). The caller holds the store's lock.
+func (t *sessionTable) sortedLocked() []*timeline.Session {
+	if t == nil {
+		return nil
+	}
+	out := make([]*timeline.Session, 0, len(t.byEvent))
+	for _, s := range t.byEvent {
 		out = append(out, s)
 	}
 	slices.SortFunc(out, func(a, b *timeline.Session) int { return compareSessions(*a, *b) })
@@ -107,7 +176,7 @@ func NewMemory() *Memory {
 		byEvent:   map[timeline.EventKey][]timeline.Key{},
 		bySubject: map[subjectKey]map[timeline.Key]struct{}{},
 		coverage:  map[string][]timeline.Interval{},
-		sessions:  map[string]sessionTable{},
+		sessions:  map[string]*sessionTable{},
 	}
 }
 
@@ -284,28 +353,49 @@ func (m *Memory) PutSession(_ context.Context, org string, s timeline.Session) e
 	defer m.mu.Unlock()
 	t := m.sessions[org]
 	if t == nil {
-		t = sessionTable{}
+		t = newSessionTable()
 		m.sessions[org] = t
 	}
-	t[sessionKey{s.Tenant, s.EventID}] = &s
+	t.put(&s)
 	return nil
 }
 
-// Sessions implements Store.
-func (m *Memory) Sessions(_ context.Context, org string) ([]timeline.Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	t := m.sessions[org]
-	ptrs := t.sortedLocked()
-	out := make([]timeline.Session, len(ptrs))
-	for i, p := range ptrs {
-		out[i] = *p
-		// The table now points into out, so the sessions are held once,
-		// not once by the store and once by the caller. PutSession never
-		// writes through a stored pointer (it stores a new one), so a later
-		// put cannot change out.
-		t[sessionKey{p.Tenant, p.EventID}] = &out[i]
+// SessionsByKey implements Store. It reads only the sessions of one access
+// key, through the table's index.
+func (m *Memory) SessionsByKey(_ context.Context, org, accessKeyID string, from, to time.Time) ([]timeline.Session, error) {
+	m.mu.RLock()
+	var out []timeline.Session
+	if t := m.sessions[org]; t != nil {
+		for _, p := range t.byKey[accessKeyID] {
+			if p.IssuedAt.After(to) || (!from.IsZero() && p.IssuedAt.Before(from)) {
+				continue
+			}
+			out = append(out, *p)
+		}
 	}
+	m.mu.RUnlock()
+	slices.SortFunc(out, compareSessions)
+	return out, nil
+}
+
+// SessionRoles implements Store.
+func (m *Memory) SessionRoles(_ context.Context, org, kind string) ([]SessionRole, error) {
+	m.mu.RLock()
+	var out []SessionRole
+	if t := m.sessions[org]; t != nil {
+		for rk := range t.roles {
+			if rk.kind == kind {
+				out = append(out, SessionRole{RoleARN: rk.role, Provider: rk.provider})
+			}
+		}
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(out, func(a, b SessionRole) int {
+		if c := strings.Compare(a.RoleARN, b.RoleARN); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Provider, b.Provider)
+	})
 	return out, nil
 }
 

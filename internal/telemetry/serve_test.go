@@ -3,6 +3,7 @@ package telemetry
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -116,5 +117,26 @@ func TestOnboardingLog(t *testing.T) {
 	}
 	if len(OnboardingFields()) == 0 {
 		t.Error("fields")
+	}
+}
+
+func TestLatencyBucket(t *testing.T) {
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{
+		{-time.Second, "lt_1"}, {0, "lt_1"}, {999 * time.Nanosecond, "lt_1"}, {time.Microsecond, "lt_2"},
+		{3 * time.Microsecond, "lt_4"}, {time.Millisecond, "lt_1024"}, {time.Hour, "ge_67108864"},
+	} {
+		if got := LatencyLabel(LatencyBucket(c.d)); got != c.want {
+			t.Errorf("%v: %s, want %s", c.d, got, c.want)
+		}
+	}
+}
+
+func TestPeakRSS(t *testing.T) {
+	got := PeakRSS()
+	if runtime.GOOS == "linux" && got < 1<<20 {
+		t.Errorf("peak RSS %d bytes on linux", got)
 	}
 }
