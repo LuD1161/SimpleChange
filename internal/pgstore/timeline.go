@@ -56,7 +56,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (org_id, source_tenant, source_event_id, issued_at) DO UPDATE SET
   kind = EXCLUDED.kind, access_key_id = EXCLUDED.access_key_id, expires = EXCLUDED.expires, role_arn = EXCLUDED.role_arn,
   session_name = EXCLUDED.session_name, session_arn = EXCLUDED.session_arn, caller = EXCLUDED.caller,
-  provider = EXCLUDED.provider, subject = EXCLUDED.subject`
+  provider = EXCLUDED.provider, subject = EXCLUDED.subject
+WHERE (sc_sts_sessions.kind, sc_sts_sessions.access_key_id, sc_sts_sessions.expires, sc_sts_sessions.role_arn,
+  sc_sts_sessions.session_name, sc_sts_sessions.session_arn, sc_sts_sessions.caller, sc_sts_sessions.provider, sc_sts_sessions.subject)
+  IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.access_key_id, EXCLUDED.expires, EXCLUDED.role_arn,
+  EXCLUDED.session_name, EXCLUDED.session_arn, EXCLUDED.caller, EXCLUDED.provider, EXCLUDED.subject)`
 
 // encodedRow is a row with its JSON columns and facts hash computed once,
 // before the transaction, so a retry does not redo them.
@@ -180,12 +184,9 @@ func (d *DB) ReplaceEvents(ctx context.Context, batch []store.EventBatch) ([]sto
 	}
 	months := d.monthsNeeded(batch)
 	for attempt := 0; ; attempt++ {
-		res, gens, err := d.replaceTx(ctx, batch, enc, months)
+		res, err := d.replaceTx(ctx, batch, enc, months)
 		if err == nil {
 			d.monthsEnsured(months)
-			if d.tel != nil {
-				d.tel.GenerationBumps.Add(uint64(gens))
-			}
 			return res, nil
 		}
 		if attempt < maxTxRetries && retryable(err) && ctx.Err() == nil {
@@ -205,10 +206,10 @@ func retryable(err error) bool {
 	return errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01")
 }
 
-func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]encodedRow, months []string) ([]store.Result, int, error) {
+func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]encodedRow, months []string) ([]store.Result, error) {
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
-		return nil, 0, d.wrap("begin batch", err)
+		return nil, d.wrap("begin batch", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var orgs []string
@@ -221,7 +222,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	// organisations cannot deadlock on them.
 	for _, o := range orgs {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "sc_org:"+o); err != nil {
-			return nil, 0, d.wrap("lock org", err)
+			return nil, d.wrap("lock org", err)
 		}
 	}
 	// Partitions come before any read or write of the tables: creating one
@@ -229,12 +230,12 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	// any lock on the tables means it can only wait, never deadlock.
 	for _, m := range months {
 		if _, err := tx.Exec(ctx, `SELECT sc_ensure_month($1::date)`, m); err != nil {
-			return nil, 0, d.wrap("create partition "+m, err)
+			return nil, d.wrap("create partition "+m, err)
 		}
 	}
 	state, err := d.loadStored(ctx, tx, batch)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	results := make([]store.Result, len(batch))
 	pb := &pgx.Batch{}
@@ -248,7 +249,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 		for j := range b.Sessions {
 			args, err := sessionArgs(b.Key.Org, &b.Sessions[j])
 			if err != nil {
-				return nil, 0, &store.EventError{EventID: b.Key.EventID, Err: err}
+				return nil, &store.EventError{EventID: b.Key.EventID, Err: err}
 			}
 			queue(i, upsertSession, args...)
 		}
@@ -258,24 +259,41 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 		results[i] = decide(b, enc[i], state, func(sql string, args ...any) { queue(i, sql, args...) })
 	}
 	br := tx.SendBatch(ctx, pb)
+	// An org's generation moves only when its data did: a row written,
+	// replaced or removed, or a session stored or changed (the session
+	// upsert affects no row when nothing differs). A re-delivery of data
+	// already stored bumps nothing, so serve keeps its cached pages.
+	changed := map[string]bool{}
+	for i := range results {
+		if results[i].Written+results[i].Removed > 0 {
+			changed[batch[i].Key.Org] = true
+		}
+	}
 	for _, i := range owner {
-		if _, err := br.Exec(); err != nil {
+		tag, err := br.Exec()
+		if err != nil {
 			_ = br.Close()
-			return nil, 0, &store.EventError{EventID: batch[i].Key.EventID, Err: d.wrap("write batch", err)}
+			return nil, &store.EventError{EventID: batch[i].Key.EventID, Err: d.wrap("write batch", err)}
+		}
+		if tag.RowsAffected() > 0 {
+			changed[batch[i].Key.Org] = true
 		}
 	}
 	if err := br.Close(); err != nil {
-		return nil, 0, d.wrap("write batch", err)
+		return nil, d.wrap("write batch", err)
 	}
 	for _, o := range orgs {
-		if err := bumpGenerationTx(ctx, tx, o); err != nil {
-			return nil, 0, d.wrap("bump generation", err)
+		if !changed[o] {
+			continue
+		}
+		if _, err := d.BumpGenerationTx(ctx, tx, o); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, d.wrap("commit batch", err)
+		return nil, d.wrap("commit batch", err)
 	}
-	return results, len(orgs), nil
+	return results, nil
 }
 
 // decide applies one event to the stored state as store.Memory's
@@ -468,14 +486,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`,
 	if tag.RowsAffected() == 0 {
 		return nil
 	}
-	if err := bumpGenerationTx(ctx, tx, org); err != nil {
+	if _, err := d.BumpGenerationTx(ctx, tx, org); err != nil {
 		return d.wrap("coverage", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return d.wrap("coverage", err)
-	}
-	if d.tel != nil {
-		d.tel.GenerationBumps.Add(1)
 	}
 	return nil
 }
@@ -511,15 +526,4 @@ func (d *DB) TotalGeneration(ctx context.Context) (uint64, error) {
 		return 0, d.wrap("read generation", err)
 	}
 	return uint64(g), nil
-}
-
-// bumpGenerationTx is DB.BumpGeneration (same SQL) inside the caller's
-// transaction, so the bump commits with the writes it announces. A shared
-// transaction-scoped helper in the accounts code can replace it.
-func bumpGenerationTx(ctx context.Context, tx pgx.Tx, org string) error {
-	_, err := tx.Exec(ctx, `
-INSERT INTO sc_org_generation (org_id, generation) VALUES ($1, 1)
-ON CONFLICT (org_id) DO UPDATE SET generation = sc_org_generation.generation + 1
-RETURNING generation`, org)
-	return err
 }

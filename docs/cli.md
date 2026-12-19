@@ -34,6 +34,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130
   -checkpoint-records int
     	with --in -: also save after this many records; 0 turns it off
+  -config string
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
@@ -72,7 +74,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -at string
     	show the incarnation holding the row at this RFC 3339 time (a stable link)
   -config string
-    	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
@@ -107,6 +109,8 @@ simple-change timeline export --out pred.jsonl
 ```
 
 ```text
+  -config string
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
@@ -131,7 +135,7 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
 
 ```text
   -config string
-    	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
@@ -159,6 +163,8 @@ simple-change timeline find --fp fp:3f9c
 ```
 
 ```text
+  -config string
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
@@ -187,7 +193,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
   -backfill-days int
     	days of history the backfill reads; progress is measured against this window (default 90)
   -config string
-    	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate

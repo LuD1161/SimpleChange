@@ -16,7 +16,6 @@ import (
 // dbPruneOpts are the flags of `db prune`.
 type dbPruneOpts struct {
 	common
-	config string
 	months int
 	yes    bool
 }
@@ -49,7 +48,7 @@ func runDBPrune(e *env, o any) (err error) {
 	opts := o.(*dbPruneOpts)
 	e.prune = map[string]uint64{}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, nil, err) }()
-	cfg, err := config.Load(opts.config, opts.config != config.Default)
+	cfg, err := loadConfig(opts.config)
 	if err != nil {
 		return err
 	}

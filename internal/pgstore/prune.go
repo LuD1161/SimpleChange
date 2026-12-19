@@ -218,7 +218,7 @@ func (d *DB) pruneTx(ctx context.Context, orgs []string, drop []partition, trimm
 		}
 		if _, err := tx.Exec(ctx, "DROP TABLE "+pgx.Identifier{"public", p.name}.Sanitize()); err != nil {
 			var pe *pgconn.PgError
-			if errors.As(err, &pe) && pe.Code == "42501" {
+			if errors.As(err, &pe) && pe.Code == insufficientPrivilege {
 				return d.wrap("drop "+p.name, fmt.Errorf("%s: %w", pe.Message, ErrPruneNeedsMigrateRole))
 			}
 			return d.wrap("drop "+p.name, err)
@@ -245,15 +245,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, org, iv.Source, iv.Tenant, iv.Regi
 	// Every org's data may have changed (partitions hold all orgs), so
 	// every org's generation moves and serve rebuilds its pages.
 	for _, o := range orgs {
-		if err := bumpGenerationTx(ctx, tx, o); err != nil {
-			return d.wrap("prune: generation", err)
+		if _, err := d.BumpGenerationTx(ctx, tx, o); err != nil {
+			return err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return d.wrap("prune: commit", err)
-	}
-	if d.tel != nil {
-		d.tel.GenerationBumps.Add(uint64(len(orgs)))
 	}
 	// A dropped month must be ensured again before a later write to it.
 	d.monthsMu.Lock()

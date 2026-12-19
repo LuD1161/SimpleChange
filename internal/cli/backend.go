@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/LuD1161/SimpleChange/internal/config"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/server"
 	"github.com/LuD1161/SimpleChange/internal/store"
@@ -27,7 +26,14 @@ func (e *env) openDB(c *common) (*pgstore.DB, error) {
 	if c.telemetry != "off" && e.pgTel == nil {
 		e.pgTel = &pgstore.Telemetry{}
 	}
-	d, err := pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: config.DefaultMaxConns, ConnectTimeout: config.DefaultConnectTimeout, Tel: e.pgTel})
+	// The database keys of the config file tune the pool here as they do
+	// for db migrate (docs/postgres.md).
+	cfg, err := loadConfig(c.config)
+	if err != nil {
+		return nil, err
+	}
+	connect, _ := cfg.Database.Timeouts()
+	d, err := pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: cfg.Database.Conns(), ConnectTimeout: connect, Tel: e.pgTel})
 	if err != nil {
 		return nil, err
 	}

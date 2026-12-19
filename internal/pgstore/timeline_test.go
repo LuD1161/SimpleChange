@@ -427,3 +427,62 @@ func BenchmarkReplaceEvents(b *testing.B) {
 		})
 	}
 }
+
+// The generation moves only when a batch changed the org's data: a
+// re-delivery of the same rows and sessions bumps nothing, so serve keeps
+// its cached pages; a changed session or row bumps once.
+func TestGenerationOnlyOnChange(t *testing.T) {
+	d, _ := migrated(t)
+	ctx := context.Background()
+	r := rowAt("e1", "arn:aws:s3:::example-bucket", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
+	s := storetest.Session("s1", "ASIAEXAMPLE", 0)
+	batch := []store.EventBatch{
+		{Key: r.EventKey(), Rows: []timeline.Row{r}},
+		{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: s.Tenant, EventID: s.EventID}, SessionsOnly: true, Sessions: []timeline.Session{s}},
+	}
+	gen := func() int64 {
+		t.Helper()
+		g, err := d.Generation(ctx, "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	if _, err := d.ReplaceEvents(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if g := gen(); g != 1 {
+		t.Fatalf("generation %d after the first batch", g)
+	}
+	bumps := d.tel.GenerationBumps.Load()
+	for range 3 {
+		if _, err := d.ReplaceEvents(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g := gen(); g != 1 || d.tel.GenerationBumps.Load() != bumps {
+		t.Errorf("re-deliveries moved the generation to %d", g)
+	}
+	s.RoleARN = "arn:aws:iam::111111111111:role/example-role"
+	batch[1].Sessions = []timeline.Session{s}
+	if _, err := d.ReplaceEvents(ctx, batch[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if g := gen(); g != 2 {
+		t.Errorf("a changed session left the generation at %d", g)
+	}
+	r.Action = "delete"
+	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: r.EventKey(), Rows: []timeline.Row{r}}}); err != nil {
+		t.Fatal(err)
+	}
+	if g := gen(); g != 3 {
+		t.Errorf("a changed row left the generation at %d", g)
+	}
+	// Removing the event's rows is a change too.
+	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: r.EventKey()}}); err != nil {
+		t.Fatal(err)
+	}
+	if g := gen(); g != 4 {
+		t.Errorf("a removal left the generation at %d", g)
+	}
+}

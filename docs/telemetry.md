@@ -135,7 +135,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.account_upserts` | Postgres only: connected AWS accounts inserted or updated. |
 | `store.cursor_saves.<scope>` | Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`). The key includes the AWS account id. |
 | `store.cursor_save_errors` | Postgres only: cursor saves that failed. |
-| `store.generation_bumps` | Postgres only: increments of the organisation's store generation (one per committed write batch, and one per new coverage interval). |
+| `store.generation_bumps` | Postgres only: increments of the organisation's store generation (one per write batch that changed the organisation's rows or sessions, one per new coverage interval, and one per organisation per applied `db prune`). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`. |
 | `store.tx_retries` | Postgres only: write-batch transactions run again after a serialization failure or a deadlock (at most 3 per batch). |
 | `store.partitions_ensured` | Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process. |
 | `store.default_partition_rows` | Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug. |

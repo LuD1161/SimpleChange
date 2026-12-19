@@ -193,3 +193,37 @@ func TestBatchSizeFlag(t *testing.T) {
 		t.Errorf("code %d, stderr %q", r.code, r.stderr)
 	}
 }
+
+// Timeline commands read the database keys of the config file, as
+// db migrate does: a bad key fails them, a good one is used.
+func TestTimelineCommandsReadDatabaseConfig(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"database":{"connect_timeout":"never"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(pgstore.URLEnv, "postgres://app@127.0.0.1:1/sc")
+	for _, args := range [][]string{
+		{"timeline", "export", "--out", filepath.Join(dir, "p.jsonl")},
+		{"timeline", "attribute"},
+		{"timeline", "show", "--entity", "x"},
+		{"timeline", "ingest", "--in", filepath.Join(dir, "none.jsonl")},
+	} {
+		r := sc(t, append(args, "--telemetry", "off", "--config", bad)...)
+		if r.code != 1 || !strings.Contains(r.stderr, "connect_timeout") {
+			t.Errorf("%v: code %d, stderr %q", args, r.code, r.stderr)
+		}
+	}
+	migratedDB(t)
+	good := filepath.Join(dir, "good.json")
+	if err := os.WriteFile(good, []byte(`{"database":{"max_conns":1,"connect_timeout":"5s"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := sc(t, append([]string{"timeline", "ingest", "--telemetry", "off", "--config", good}, fixtureInputs(t)...)...)
+	if r.code != 0 {
+		t.Fatalf("ingest with one connection: %s", r.stderr)
+	}
+	if r := sc(t, "timeline", "export", "--telemetry", "off", "--config", good, "--out", filepath.Join(dir, "p.jsonl")); r.code != 0 {
+		t.Errorf("export: %s", r.stderr)
+	}
+}

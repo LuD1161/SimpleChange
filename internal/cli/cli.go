@@ -58,6 +58,10 @@ type Command struct {
 type common struct {
 	state, telemetry, org, cpuprofile string
 	db                                string
+	// config is the config file: its database keys tune the Postgres
+	// connection of every command, and its Terraform states feed
+	// attribution.
+	config string
 }
 
 func (c *common) register(fs *flag.FlagSet) {
@@ -65,6 +69,7 @@ func (c *common) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.org, "org", "local", "org id the rows belong to")
 	fs.StringVar(&c.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 	fs.StringVar(&c.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
+	fs.StringVar(&c.config, "config", config.Default, "config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config")
 	fs.StringVar(&c.db, "db", "", "Postgres URL of the timeline store; overrides "+pgstore.URLEnv+". With either set, the timeline lives in Postgres (run `simple-change db migrate` first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 }
 
@@ -107,7 +112,7 @@ type exportOpts struct {
 type attribFlags struct {
 	platformRoles multi
 	owners        string
-	config        string
+	config        *string // the common --config
 
 	// The Terraform state index is read once per run, on first use.
 	indexOnce sync.Once
@@ -115,17 +120,17 @@ type attribFlags struct {
 	indexErr  error
 }
 
-func (a *attribFlags) registerAttrib(fs *flag.FlagSet) {
+func (a *attribFlags) registerAttrib(fs *flag.FlagSet, configPath *string) {
+	a.config = configPath
 	fs.Var(&a.platformRoles, "platform-role", "ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account")
 	fs.StringVar(&a.owners, "owners", "", "JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it")
-	fs.StringVar(&a.config, "config", config.Default, "config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config")
 }
 
 // managed returns the Terraform state index of the config's states, read
 // once per run; NoState when none are configured.
 func (a *attribFlags) managed(e *env) (attrib.ManagedIndex, error) {
 	a.indexOnce.Do(func() {
-		cfg, err := config.Load(a.config, a.config != config.Default)
+		cfg, err := loadConfig(*a.config)
 		if err != nil {
 			a.indexErr = err
 			return
@@ -215,7 +220,7 @@ func Commands() []*Command {
 			flags: func(fs *flag.FlagSet) any {
 				o := &showOpts{}
 				o.register(fs)
-				o.registerAttrib(fs)
+				o.registerAttrib(fs, &o.common.config)
 				fs.StringVar(&o.entity, "entity", "", "subject as the source names it, for example an ARN (required)")
 				fs.BoolVar(&o.all, "all", false, "show every incarnation, not only the current one")
 				fs.StringVar(&o.at, "at", "", "show the incarnation holding the row at this RFC 3339 time (a stable link)")
@@ -247,7 +252,7 @@ func Commands() []*Command {
 			flags: func(fs *flag.FlagSet) any {
 				o := &attributeOpts{}
 				o.register(fs)
-				o.registerAttrib(fs)
+				o.registerAttrib(fs, &o.common.config)
 				fs.StringVar(&o.out, "out", "-", "output file, - for stdout")
 				return o
 			},
@@ -273,7 +278,7 @@ func Commands() []*Command {
 			flags: func(fs *flag.FlagSet) any {
 				o := &serveOpts{}
 				o.register(fs)
-				o.registerAttrib(fs)
+				o.registerAttrib(fs, &o.common.config)
 				fs.StringVar(&o.addr, "addr", "127.0.0.1:8080", "address to listen on; a non-loopback address needs "+server.TokensEnv)
 				fs.DurationVar(&o.reload, "reload", 2*time.Second, "how often to check the state file for new rows")
 				fs.IntVar(&o.backfillDays, "backfill-days", server.DefaultBackfillDays, "days of history the backfill reads; progress is measured against this window")
@@ -451,6 +456,12 @@ func commonOf(o any) *common {
 		return &v.common
 	}
 	panic("cli: unknown options type")
+}
+
+// loadConfig reads the config file: a missing default file is an empty
+// config, a path given explicitly must exist.
+func loadConfig(path string) (config.Config, error) {
+	return config.Load(path, path != config.Default)
 }
 
 // loadState reads the snapshot; a missing file is an empty store.

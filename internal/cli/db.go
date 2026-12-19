@@ -16,8 +16,7 @@ import (
 // so of the common flags it takes only --telemetry and --cpuprofile.
 type dbMigrateOpts struct {
 	common
-	db     string
-	config string
+	db string
 }
 
 func dbMigrateCommand() *Command {
@@ -42,7 +41,7 @@ func runDBMigrate(e *env, o any) (err error) {
 	opts := o.(*dbMigrateOpts)
 	e.backend, e.pgTel = "postgres", &pgstore.Telemetry{}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, nil, err) }()
-	cfg, err := config.Load(opts.config, opts.config != config.Default)
+	cfg, err := loadConfig(opts.config)
 	if err != nil {
 		return err
 	}
