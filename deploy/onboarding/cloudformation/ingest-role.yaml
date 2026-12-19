@@ -68,6 +68,8 @@ Parameters:
       Optional. ARN of the S3 bucket that holds delivered CloudTrail logs. Leave
       blank to grant no S3 access. Example: arn:aws:s3:::example-cloudtrail-bucket
     Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    ConstraintDescription: Must be empty or a single S3 bucket ARN (no wildcards or paths).
 
   TfStateBucketArn:
     Type: String
@@ -75,6 +77,8 @@ Parameters:
       Optional. ARN of the S3 bucket that holds Terraform state. Leave blank to
       grant no S3 access. Example: arn:aws:s3:::example-tfstate-bucket
     Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    ConstraintDescription: Must be empty or a single S3 bucket ARN (no wildcards or paths).
 
 Conditions:
   HasTrailBucket: !Not [!Equals [!Ref TrailBucketArn, ""]]

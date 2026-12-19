@@ -34,10 +34,20 @@ variable "trail_bucket_arn" {
   description = "Optional. ARN of the S3 bucket holding delivered CloudTrail logs. Empty grants no S3 access."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.trail_bucket_arn == "" || can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.trail_bucket_arn))
+    error_message = "trail_bucket_arn must be empty or a single S3 bucket ARN (no wildcards or paths)."
+  }
 }
 
 variable "tfstate_bucket_arn" {
   description = "Optional. ARN of the S3 bucket holding Terraform state. Empty grants no S3 access."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.tfstate_bucket_arn == "" || can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.tfstate_bucket_arn))
+    error_message = "tfstate_bucket_arn must be empty or a single S3 bucket ARN (no wildcards or paths)."
+  }
 }
