@@ -40,7 +40,8 @@ func scanSession(row pgx.CollectableRow) (timeline.Session, error) {
 
 // SessionsByKey returns the org's sessions that issued accessKeyID with
 // issued_at in [from, to], both ends inclusive; a zero from means no lower
-// bound. The order is Sessions' order. The (org_id, access_key_id,
+// bound. The order is that of store.SessionsByKey: issue time,
+// event id, tenant. The (org_id, access_key_id,
 // issued_at) index serves it, and the bound on issued_at prunes monthly
 // partitions, which is why the unbounded case is a separate statement
 // rather than a condition that is true when from is null.
