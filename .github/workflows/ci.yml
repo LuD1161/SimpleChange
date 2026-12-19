@@ -95,7 +95,7 @@ jobs:
       # only 48 rows / 5 stories and miss regressions in exactly those. This
       # commit scores 78 rows / 6 stories. `go install` resolves the hash to a
       # pseudo-version. Bump deliberately as SimpleEvents moves.
-      SIMPLE_EVENTS_VERSION: aed104fd134a
+      SIMPLE_EVENTS_VERSION: e0b61ee5ed76
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

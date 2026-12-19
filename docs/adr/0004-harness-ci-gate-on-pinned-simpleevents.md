@@ -25,7 +25,7 @@ the harness into CI changes that: scoring needs the SimpleEvents binary
 ## Decision
 
 Add a separate `harness` CI job that `go install`s a **pinned** SimpleEvents
-commit (`SIMPLE_EVENTS_VERSION`, currently `aed104fd134a`) and runs
+commit (`SIMPLE_EVENTS_VERSION`, currently `e0b61ee5ed76`) and runs
 `make harness` (timeline + actor links) and `make harness-attribution`
 (ClickOps, planned-in-code and per-rule attribution labels). The job is
 required on push and PR. The
