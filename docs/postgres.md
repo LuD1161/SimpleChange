@@ -82,7 +82,7 @@ Ingest calls it inside its write transaction, before the first row or session of
 
 Each table also has a `DEFAULT` partition, which should stay empty. At the end of every Postgres ingest SimpleChange counts what it holds and records it as `store.default_partition_rows`, with a warning when it is not 0. A row there has a month with no partition, and a later `sc_ensure_month` for that month fails until the row is moved by hand.
 
-Dropping old months (retention) is `DROP TABLE`, which is DDL too, so it will run as the migrate role.
+Dropping old months (retention, below) is `DROP TABLE`, which is DDL too, so it runs as the migrate role.
 
 ## Writes
 
@@ -91,6 +91,28 @@ Ingest sends events to the store in batches (`--batch-size`, 500 by default), on
 There are no down migrations: undoing a migration drops data, and SimpleChange ships no command that destroys data without approval.
 
 The connection is tuned with the `database` keys of the [config file](config.md). Each run's telemetry line records `store.backend`, the migrations applied and the schema version, and for timeline commands the write batches and their latency, entity reads and their latency, transaction retries, partitions ensured, rows in the `DEFAULT` partitions and the run's peak memory ([telemetry.md](telemetry.md)).
+
+## Retention
+
+`simple-change db prune` keeps `retention.months` whole months of history (default 13; 0 turns retention off; `--months` overrides it for one run), counted back from the current month in UTC: 13 on 2026-12-19 keeps everything from 2025-11-01. It is meant for a nightly schedule. It prints what it would drop and changes nothing unless given `--yes`, since destructive actions need approval:
+
+```bash
+SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune        # dry run
+SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune --yes  # drop
+```
+
+- **Whole months.** It drops the monthly partitions of `sc_timeline_rows` that end on or before the window start (`DROP TABLE`, instant, nothing left for vacuum). Rows are never deleted one by one, and the `DEFAULT` partitions are never dropped: only tables named as `sc_ensure_month` names them, with a monthly bound, are candidates.
+- **Sessions lag one month.** A session issued on the last day of a month can sign calls early in the next, so a month of `sc_sts_sessions` is dropped only together with the row month after it.
+- **Coverage is merged and trimmed.** Intervals that end before the window start are deleted; a backfilled interval that crosses it is cut there, its tail kept; backfilled intervals of one stream that overlap or meet within a second are merged. A resource created in a dropped month then reads as existing before the log, never as created on a later date. Other statuses that cross the start are kept as they are: they claim no coverage, and the trail-stop check reads their end points.
+- **Every organisation.** A monthly partition holds every organisation's rows of that month, so the window applies to the whole database. A window per organisation would need partitions per organisation.
+- **One transaction.** With `--yes` it takes every organisation's writer lock first, in the order ingest takes them (so it waits for a running ingest and cannot deadlock with it; `database.migrate_lock_timeout` bounds the wait for table locks), drops, rewrites the changed coverage, bumps every organisation's generation so `serve` rebuilds its pages, and commits. A failure changes nothing.
+- **The migrate role.** `DROP TABLE` is DDL and the partitions belong to the migrate role, so `--yes` as the runtime role is refused with a hint to use the migrate role, and nothing changes. The dry run only reads and works as either role.
+
+A later write to a dropped month creates its partition again. A process that ran while its month was dropped (a long `serve` or ingest) still believes that month exists and would write the row to the `DEFAULT` partition, which `store.default_partition_rows` reports; ingest does not normally write months older than the window.
+
+Without a database URL, `db prune` applies the same retention to the JSONL snapshot at `--state` (same window, same session lag, same coverage trim), under the state lock.
+
+The run's telemetry line has a `prune` object: whether it applied, the window, row and session months dropped, rows and sessions removed, coverage intervals before and after with how many were merged, cut and dropped, and its duration ([telemetry.md](telemetry.md)).
 
 ## Running the integration tests
 

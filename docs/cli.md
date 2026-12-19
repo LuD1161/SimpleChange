@@ -13,6 +13,7 @@ Usage:
   simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
   simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary.
+  simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
   simple-change version          print the build version and rule-set version
 
 Run `simple-change <command> -h` for a command's flags.
@@ -224,4 +225,29 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
     	Postgres URL; overrides SIMPLE_CHANGE_DATABASE_URL. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change db prune
+
+Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. Without a database URL it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.
+
+```bash
+SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune --yes
+```
+
+```text
+  -config string
+    	config file (docs/config.md): retention.months sets the window, and the database keys tune the connection. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	Postgres URL; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the Postgres store is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -months int
+    	retention window in whole months for this run, overriding retention.months; 0 prunes nothing (default -1)
+  -state string
+    	timeline snapshot file (JSONL) pruned when no database URL is set; --yes locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+  -yes
+    	drop: without it the command only prints what it would drop
 ```

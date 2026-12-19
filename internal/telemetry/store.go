@@ -92,3 +92,22 @@ func StoreFields() [][2]string {
 		{"store.entity_read_latency_us_sum", "Total EntityRows time in microseconds."},
 	}
 }
+
+// PruneFields documents the counters of `db prune`, for docs/telemetry.md.
+func PruneFields() [][2]string {
+	return [][2]string{
+		{"prune.applied", "1 when the run dropped (`--yes`), 0 for a dry run, which only counts."},
+		{"prune.retention_months", "The retention window in months (`retention.months` or `--months`); 0 means retention is off and nothing was read."},
+		{"prune.window_start_unix", "Start of the window, Unix seconds: rows before it are dropped, sessions from one month earlier."},
+		{"prune.row_partitions", "Months of timeline rows dropped (or, on a dry run, that would be)."},
+		{"prune.session_partitions", "Months of STS sessions dropped (or that would be)."},
+		{"prune.rows_removed", "Timeline rows those months held."},
+		{"prune.sessions_removed", "Sessions those months held."},
+		{"prune.coverage_before", "Coverage intervals read, every org."},
+		{"prune.coverage_after", "Coverage intervals left after merging and trimming."},
+		{"prune.coverage_merged", "Backfilled intervals folded into another of their stream."},
+		{"prune.coverage_cut", "Backfilled intervals that crossed the window start and now start there."},
+		{"prune.coverage_dropped", "Intervals that ended before the window start."},
+		{"prune.duration_us", "Time to plan and, with `--yes`, apply the prune, in microseconds (the line's `duration_ms` also counts start-up)."},
+	}
+}

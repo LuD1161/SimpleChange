@@ -487,17 +487,19 @@ FROM sc_coverage WHERE org_id = $1 ORDER BY seq`, org)
 	if err != nil {
 		return nil, d.wrap("coverage", err)
 	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (timeline.Interval, error) {
-		var iv timeline.Interval
-		var status string
-		err := row.Scan(&iv.Source, &iv.Tenant, &iv.Region, &iv.EventClass, &iv.From, &iv.To, &status, &iv.Reason)
-		iv.From, iv.To, iv.Status = iv.From.UTC(), iv.To.UTC(), timeline.CoverageStatus(status)
-		return iv, err
-	})
+	out, err := pgx.CollectRows(rows, scanInterval)
 	if err != nil {
 		return nil, d.wrap("coverage", err)
 	}
 	return out, nil
+}
+
+func scanInterval(row pgx.CollectableRow) (timeline.Interval, error) {
+	var iv timeline.Interval
+	var status string
+	err := row.Scan(&iv.Source, &iv.Tenant, &iv.Region, &iv.EventClass, &iv.From, &iv.To, &status, &iv.Reason)
+	iv.From, iv.To, iv.Status = iv.From.UTC(), iv.To.UTC(), timeline.CoverageStatus(status)
+	return iv, err
 }
 
 // TotalGeneration is the sum of every organisation's generation: it grows

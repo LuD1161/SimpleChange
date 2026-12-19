@@ -61,7 +61,7 @@ func TestInvalid(t *testing.T) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 8 {
+	if len(Fields()) != 9 {
 		t.Error("fields")
 	}
 }
@@ -79,5 +79,20 @@ func TestDatabase(t *testing.T) {
 	d.ConnectTimeout, d.MaxConns = "3s", 9
 	if c, l := d.Timeouts(); c != 3*time.Second || l != time.Minute || d.Conns() != 9 || d.RuntimeRole != "simplechange_runtime" {
 		t.Errorf("set: %v %v %d %q", c, l, d.Conns(), d.RuntimeRole)
+	}
+}
+
+func TestRetention(t *testing.T) {
+	for doc, want := range map[string]int{`{}`: DefaultRetentionMonths, `{"retention":{"months":0}}`: 0, `{"retention":{"months":84}}`: 84} {
+		var c Config
+		if err := Parse(strings.NewReader(doc), &c); err != nil || c.Retention.Window() != want {
+			t.Errorf("%s: %d %v, want %d", doc, c.Retention.Window(), err, want)
+		}
+	}
+	for _, doc := range []string{`{"retention":{"months":-1}}`, `{"retention":{"months":1201}}`, `{"retention":{"days":90}}`} {
+		var c Config
+		if err := Parse(strings.NewReader(doc), &c); err == nil {
+			t.Errorf("%s accepted", doc)
+		}
 	}
 }

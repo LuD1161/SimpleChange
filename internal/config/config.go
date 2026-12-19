@@ -27,6 +27,38 @@ const Default = ".simple-change/config.json"
 type Config struct {
 	Terraform Terraform `json:"terraform"`
 	Database  Database  `json:"database"`
+	Retention Retention `json:"retention"`
+}
+
+// Retention sets how much history `db prune` keeps (ADR-0005, "Retention").
+type Retention struct {
+	// Months is the window in whole months; absent means
+	// DefaultRetentionMonths, 0 turns retention off.
+	Months *int `json:"months"`
+}
+
+// DefaultRetentionMonths is the window when the config names none: one
+// year plus a margin for year-over-year comparison.
+const DefaultRetentionMonths = 13
+
+// MaxRetentionMonths bounds the key, so a typo cannot ask for a window
+// time.Date cannot represent.
+const MaxRetentionMonths = 1200
+
+// Window returns the retention window in months, the default filled in;
+// 0 means retention is off.
+func (r Retention) Window() int {
+	if r.Months == nil {
+		return DefaultRetentionMonths
+	}
+	return *r.Months
+}
+
+func (r Retention) validate() error {
+	if r.Months != nil && (*r.Months < 0 || *r.Months > MaxRetentionMonths) {
+		return fmt.Errorf("retention.months %d: want 0 (off) to %d", *r.Months, MaxRetentionMonths)
+	}
+	return nil
 }
 
 // Database tunes the Postgres connection (docs/postgres.md). The database
@@ -116,6 +148,7 @@ func Fields() [][3]string {
 		{"database.max_conns", "integer", "Most connections SimpleChange opens to Postgres at once. Default 4."},
 		{"database.connect_timeout", "duration", "How long one connection attempt may take before the command fails, as a Go duration (`10s`, `1m`). Default `10s`."},
 		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
+		{"retention.months", "integer", "How many whole months of history `simple-change db prune` keeps, counted back from the current month (UTC): 13 on 2026-12-19 keeps everything from 2025-11-01. Older months of timeline rows are dropped whole, sessions one month later, and coverage is trimmed to the window start. Default 13; 0 turns retention off. The window applies to every org in the database, since a monthly partition holds every org's rows of that month."},
 		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table, `SELECT` on `schema_migrations` and the `DEFAULT` partitions, and `EXECUTE` on `sc_ensure_month` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
 	}
 }
@@ -160,6 +193,9 @@ func Parse(r io.Reader, c *Config) error {
 			return err
 		}
 	}
+	if err := c.Retention.validate(); err != nil {
+		return err
+	}
 	return c.Database.validate()
 }
 
@@ -176,6 +212,9 @@ const Example = `{
     "connect_timeout": "10s",
     "migrate_lock_timeout": "1m",
     "runtime_role": "simplechange_runtime"
+  },
+  "retention": {
+    "months": 13
   }
 }
 `

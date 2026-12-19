@@ -283,6 +283,7 @@ func Commands() []*Command {
 			run: runServe,
 		},
 		dbMigrateCommand(),
+		dbPruneCommand(),
 	}
 }
 
@@ -313,6 +314,7 @@ type env struct {
 	tfStates []tfstate.State
 	// serve is the serve command's counters, added to its summary line.
 	serve *telemetry.ServeSummary
+	prune map[string]uint64
 	// backend is where the command keeps its state: "postgres" for a
 	// command that uses the database, else the JSONL snapshot. pgTel holds
 	// the Postgres store counters of such a command.
@@ -445,6 +447,8 @@ func commonOf(o any) *common {
 		return &v.common
 	case *dbMigrateOpts:
 		return &v.common
+	case *dbPruneOpts:
+		return &v.common
 	}
 	panic("cli: unknown options type")
 }
@@ -520,6 +524,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 		s.TerraformStates = e.tfStates
 	}
 	s.Serve = e.serve
+	s.Prune = e.prune
 	s.Store = map[string]any{"backend": "jsonl"}
 	if e.backend != "" {
 		s.Store["backend"] = e.backend

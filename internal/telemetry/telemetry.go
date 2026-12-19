@@ -281,6 +281,8 @@ type Summary struct {
 	// Postgres, the store counters (documented with the pgstore package's
 	// fields, and the batch and read counters with StoreFields).
 	Store map[string]any `json:"store,omitempty"`
+	// Prune is set on `simple-change db prune` lines (PruneFields).
+	Prune map[string]uint64 `json:"prune,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
 	Error string `json:"error,omitempty"`
