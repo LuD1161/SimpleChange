@@ -63,6 +63,18 @@ func (s *Stats) Coverage() []Coverage {
 	return out
 }
 
+// Snapshot returns the run's counters and coverage as a map, for folding into
+// the standard per-run telemetry summary (under Store["backfill"]).
+func (s *Stats) Snapshot() map[string]any {
+	return map[string]any{
+		"pages":     s.Pages.Load(),
+		"events":    s.Events.Load(),
+		"throttles": s.Throttles.Load(),
+		"resumes":   s.Resumes.Load(),
+		"coverage":  s.Coverage(),
+	}
+}
+
 // WriteTelemetry appends one JSON summary line for the run. Call once, at the
 // end. now defaults to time.Now.
 func (s *Stats) WriteTelemetry(w io.Writer, started time.Time, now func() time.Time) error {

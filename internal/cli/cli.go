@@ -289,6 +289,7 @@ func Commands() []*Command {
 		},
 		dbMigrateCommand(),
 		dbPruneCommand(),
+		backfillCommand(),
 	}
 }
 
@@ -328,6 +329,9 @@ type env struct {
 	// storeTel holds the store counters every backend reports (write
 	// batches, entity reads) of a command that uses the timeline store.
 	storeTel *telemetry.Store
+	// backfillTel holds the CloudTrail backfill counters of `backfill`; nil
+	// otherwise. It is folded into the run summary under Store["backfill"].
+	backfillTel map[string]any
 }
 
 // Usage is the top-level help text.
@@ -454,6 +458,8 @@ func commonOf(o any) *common {
 		return &v.common
 	case *dbPruneOpts:
 		return &v.common
+	case *backfillOpts:
+		return &v.common
 	}
 	panic("cli: unknown options type")
 }
@@ -543,6 +549,9 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	maps.Copy(s.Store, e.pgTel.Snapshot())
 	maps.Copy(s.Store, e.storeTel.Snapshot())
 	s.Run.PeakRSSBytes = telemetry.PeakRSS()
+	if e.backfillTel != nil {
+		s.Store["backfill"] = e.backfillTel
+	}
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}

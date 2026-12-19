@@ -77,22 +77,25 @@ func runDBMigrate(e *env, o any) (err error) {
 // redactedArg stands in for a flag value that must never be recorded.
 const redactedArg = "[redacted]"
 
-// redactArgs returns the command line with the value of --db replaced, so
-// the database URL (and its password) never reaches telemetry, which
-// records the arguments of every run.
+// redactArgs returns the command line with the values of secret flags replaced,
+// so a database URL (and its password) or a CloudTrail external ID never reaches
+// telemetry, which records the arguments of every run.
 func redactArgs(args []string) []string {
+	secret := map[string]bool{"--db": true, "-db": true, "--external-id": true, "-external-id": true}
 	out := make([]string, len(args))
 	copy(out, args)
 	for i := 0; i < len(out); i++ {
 		a := out[i]
 		switch {
-		case a == "--db" || a == "-db":
+		case secret[a]:
 			if i+1 < len(out) {
 				out[i+1] = redactedArg
 				i++
 			}
-		case strings.HasPrefix(a, "--db=") || strings.HasPrefix(a, "-db="):
-			out[i] = a[:strings.IndexByte(a, '=')+1] + redactedArg
+		default:
+			if eq := strings.IndexByte(a, '='); eq > 0 && secret[a[:eq]] {
+				out[i] = a[:eq+1] + redactedArg
+			}
 		}
 	}
 	return out
