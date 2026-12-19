@@ -186,6 +186,9 @@ type Line struct {
 	// Explained counts the scorer's errors that known SimpleEvents truth
 	// defects account for (v0.2.0 truth only; nil otherwise).
 	Explained *explained `json:"explained_by_truth_defects,omitempty"`
+	// StoreBackend is the store the timeline was read from: jsonl or
+	// postgres (SIMPLE_CHANGE_DATABASE_URL set).
+	StoreBackend string `json:"store_backend"`
 }
 
 func runCLI(t *testing.T, args ...string) string {
@@ -212,14 +215,15 @@ func TestTimelineTruth(t *testing.T) {
 	start := time.Now()
 	preds := filepath.Join(dir, "pred.jsonl")
 	tel := filepath.Join(dir, "telemetry.jsonl")
-	t.Log(runCLI(t, "timeline", "ingest", "--state", filepath.Join(dir, "a.jsonl"), "--telemetry", tel, "--in", events))
+	runA, runB := newRun(dir, "a"), newRun(dir, "b")
+	t.Log(runCLI(t, append([]string{"timeline", "ingest", "--telemetry", tel, "--in", events}, runA.args()...)...))
 	ingestSecs := time.Since(start).Seconds()
-	runCLI(t, "timeline", "export", "--state", filepath.Join(dir, "a.jsonl"), "--telemetry", tel, "--out", preds)
+	runCLI(t, append([]string{"timeline", "export", "--telemetry", tel, "--out", preds}, runA.args()...)...)
 	reversed := filepath.Join(dir, "reversed.jsonl")
 	reverseLines(t, events, reversed)
-	runCLI(t, "timeline", "ingest", "--state", filepath.Join(dir, "b.jsonl"), "--telemetry", "off", "--in", reversed)
+	runCLI(t, append([]string{"timeline", "ingest", "--telemetry", "off", "--in", reversed}, runB.args()...)...)
 	predsB := filepath.Join(dir, "pred-b.jsonl")
-	runCLI(t, "timeline", "export", "--state", filepath.Join(dir, "b.jsonl"), "--telemetry", "off", "--out", predsB)
+	runCLI(t, append([]string{"timeline", "export", "--telemetry", "off", "--out", predsB}, runB.args()...)...)
 	a, _ := os.ReadFile(preds)
 	b, _ := os.ReadFile(predsB)
 	orderAgnostic := bytes.Equal(a, b)
@@ -284,7 +288,7 @@ func TestTimelineTruth(t *testing.T) {
 		Failures: failures,
 		Metrics:  res.Report.Metrics, MetricsNA: res.Report.MetricsNA, ByStory: res.Report.ByScenario,
 		AWSTruthRows: awsRows, NotCovered: notCovered, OrderAgnostic: orderAgnostic, IngestDuration: ingestSecs,
-		TruthFormat: format, Explained: expl,
+		TruthFormat: format, Explained: expl, StoreBackend: backendName(),
 	}
 	out := os.Getenv("TIMELINE_SCORE_OUT")
 	if out == "" {

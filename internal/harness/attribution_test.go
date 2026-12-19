@@ -18,7 +18,6 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/rules"
-	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/tfstate"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
@@ -164,6 +163,8 @@ type AttribLine struct {
 	Telemetry     map[string]map[string]uint64 `json:"telemetry"`
 	Passed        bool                         `json:"passed"`
 	Failures      []string                     `json:"failures"`
+	// StoreBackend is the store attribution read: jsonl or postgres.
+	StoreBackend string `json:"store_backend"`
 }
 
 // TestAttributionTruth scores attribution against SimpleEvents' labels:
@@ -187,41 +188,35 @@ func TestAttributionTruth(t *testing.T) {
 	idx, owners, platformRoles := loadWorld(t, world, tfTel)
 
 	actors := map[string]timeline.Actor{}
-	attribute := func(in, state string) ([]attrib.Event, map[string]map[string]uint64) {
-		runCLI(t, "timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in)
-		m := store.NewMemory()
-		f, err := os.Open(state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = f.Close() }()
-		if err := m.Load(f); err != nil {
-			t.Fatal(err)
-		}
-		subjects, _ := m.Subjects(context.Background(), "local")
+	attribute := func(in string, r harnessRun) ([]attrib.Event, map[string]map[string]uint64) {
+		runCLI(t, append([]string{"timeline", "ingest", "--telemetry", "off", "--in", in}, r.args()...)...)
+		m := r.open(t)
+		subjects, _ := m.Subjects(context.Background(), r.org)
 		for _, s := range subjects {
-			rows, _ := m.EntityRows(context.Background(), "local", s)
+			rows, _ := m.EntityRows(context.Background(), r.org, s)
 			for i := range rows {
 				actors[rows[i].SourceEventID] = rows[i].Actor
 			}
 		}
 		tel := &attrib.Telemetry{}
-		eng, err := attrib.NewForStore(context.Background(), m, "local", attrib.Options{Managed: idx, Owners: owners, PlatformRoleARNs: platformRoles, Tel: tel})
+		eng, err := attrib.NewForStore(context.Background(), m, r.org, attrib.Options{Managed: idx, Owners: owners, PlatformRoleARNs: platformRoles, Tel: tel})
 		if err != nil {
 			t.Fatal(err)
 		}
-		evs, err := attrib.AttributeStore(context.Background(), m, "local", eng)
+		evs, err := attrib.AttributeStore(context.Background(), m, r.org, eng)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return evs, tel.Snapshot()
 	}
-	evs, tel := attribute(events, filepath.Join(dir, "a.jsonl"))
+	evs, tel := attribute(events, newRun(dir, "a"))
 	reversed := filepath.Join(dir, "reversed.jsonl")
 	reverseLines(t, events, reversed)
-	evsB, _ := attribute(reversed, filepath.Join(dir, "b.jsonl"))
-	ja, _ := json.Marshal(evs)
-	jb, _ := json.Marshal(evsB)
+	evsB, _ := attribute(reversed, newRun(dir, "b"))
+	// On Postgres the two runs have orgs of their own, and every event
+	// names its org: compare everything else.
+	ja, _ := json.Marshal(withoutOrg(evs))
+	jb, _ := json.Marshal(withoutOrg(evsB))
 	orderAgnostic := bytes.Equal(ja, jb)
 
 	pred := map[string]*attrib.Event{}
@@ -333,7 +328,7 @@ func TestAttributionTruth(t *testing.T) {
 		t.Fatal("no labelled AWS writes scored")
 	}
 	share := func(n int) float64 { return float64(n) / float64(scored) }
-	line := AttribLine{
+	line := AttribLine{StoreBackend: backendName(),
 		Schema: "simple-change.attribution-score.v1", RunID: ids.New(), At: time.Now().UTC(), Commit: gitDescribe(moduleRoot(t)),
 		Normalizer: rules.MustDefault().NormalizerVersion, GenerateArgs: attribArgs,
 		Machine: map[string]any{"goos": runtime.GOOS, "goarch": runtime.GOARCH, "cpus": runtime.NumCPU(), "go": runtime.Version()},
@@ -439,4 +434,13 @@ func appendJSON(path string, v any) error {
 		err = cerr
 	}
 	return err
+}
+
+// withoutOrg returns a copy of evs with the org id cleared.
+func withoutOrg(evs []attrib.Event) []attrib.Event {
+	out := slices.Clone(evs)
+	for i := range out {
+		out[i].OrgID = ""
+	}
+	return out
 }
