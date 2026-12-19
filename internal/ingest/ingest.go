@@ -37,7 +37,17 @@ type Options struct {
 	// WindowFrom and WindowTo, when set, are the span the input covers. When
 	// zero, the span is taken from the earliest and latest eventTime read.
 	WindowFrom, WindowTo time.Time
+	// BatchSize is how many events go to the store in one ReplaceEvents
+	// call (one transaction on a database); DefaultBatchSize when zero.
+	BatchSize int
+	// StoreTel counts the batches; nil turns it off.
+	StoreTel *telemetry.Store
 }
+
+// DefaultBatchSize is the events per store batch when Options leaves it
+// zero: large enough that a database commits rarely, small enough that a
+// batch holds only a few hundred events' rows in memory.
+const DefaultBatchSize = 500
 
 // maxLoggedBad bounds per-record warnings so a poisoned file cannot flood
 // stderr; the counters still count every record.
@@ -64,6 +74,12 @@ type Run struct {
 	windowed map[timeline.Stream]bool
 	// cp is set while Stream reads with checkpoints.
 	cp *checkpointer
+	// pending holds the events read but not yet sent to the store, and
+	// pendingRows their row count. They are sent when the batch is full,
+	// and always before coverage is claimed or the store is read, so no
+	// claim ever covers rows that are not stored.
+	pending     []store.EventBatch
+	pendingRows int
 }
 
 // ErrInterrupted is returned by Stream when Checkpoints.Stop fires. What was
@@ -103,6 +119,9 @@ func New(opt Options) *Run {
 	}
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
+	}
+	if opt.BatchSize <= 0 {
+		opt.BatchSize = DefaultBatchSize
 	}
 	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{}, seen: map[string]*seconds{},
 		windowed: map[timeline.Stream]bool{}}
@@ -228,6 +247,9 @@ func (r *Run) checkpoint(ctx context.Context) error {
 // this one. With a window given, nothing is claimed until Finish: the window
 // is a statement about complete inputs.
 func (r *Run) Checkpoint(ctx context.Context, grace time.Duration) error {
+	if err := r.flush(ctx); err != nil {
+		return err
+	}
 	if r.windowGiven() {
 		return nil
 	}
@@ -286,7 +308,13 @@ func (r *Run) endInput(ctx context.Context, readErr error) error {
 	spans, times := r.spans, r.times
 	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string]*seconds{}
 	if readErr != nil {
+		// As before batching, the events of an input that failed part-way
+		// and are not stored yet are dropped with it.
+		r.pending, r.pendingRows = nil, 0
 		return readErr
+	}
+	if err := r.flush(ctx); err != nil {
+		return err
 	}
 	// The input's spans are taken before its seconds join seen, which may
 	// take them over.
@@ -459,38 +487,60 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 	r.observe(rec)
 	now := r.opt.Now()
 	rows, res := r.opt.Normalizer.Normalize(rec, fmt.Sprintf("%s%d", refPrefix, it.Index), now)
+	var sessions []timeline.Session
 	if s, ok := normalize.SessionOf(rec); ok {
 		// Kept for attribution: later calls signed with the session's key
 		// are joined to it when the timeline is read.
-		if err := r.opt.Store.PutSession(ctx, r.opt.Normalizer.Org, s); err != nil {
-			return fmt.Errorf("ingest: session %s: %w", rec.EventID, err)
-		}
+		sessions = []timeline.Session{s}
 		if tel != nil {
 			tel.SessionsRecorded.Add(1)
 		}
 	}
-	if res != normalize.Change {
+	if res != normalize.Change && sessions == nil {
 		return nil
 	}
 	n := r.opt.Normalizer
 	k := timeline.EventKey{Org: n.Org, Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, EventID: rec.EventID}
-	got, err := r.opt.Store.ReplaceEvent(ctx, k, n.Rules.NormalizerVersion, rows)
+	r.pending = append(r.pending, store.EventBatch{Key: k, Version: n.Rules.NormalizerVersion, Rows: rows,
+		SessionsOnly: res != normalize.Change, Sessions: sessions})
+	r.pendingRows += len(rows)
+	if len(r.pending) >= r.opt.BatchSize {
+		return r.flush(ctx)
+	}
+	return nil
+}
+
+// flush sends the pending events to the store as one batch and counts what
+// it did. A failed batch stores nothing (Store.ReplaceEvents) and its error
+// names the event that failed.
+func (r *Run) flush(ctx context.Context) error {
+	if len(r.pending) == 0 {
+		return nil
+	}
+	batch, rows := r.pending, r.pendingRows
+	r.pending, r.pendingRows = r.pending[:0:0], 0
+	start := time.Now()
+	results, err := r.opt.Store.ReplaceEvents(ctx, batch)
+	r.opt.StoreTel.Batch(rows, time.Since(start))
 	if err != nil {
-		return fmt.Errorf("ingest: event %s: %w", rec.EventID, err)
+		return fmt.Errorf("ingest: %w", err)
 	}
-	if got.SkippedOlder > 0 {
-		if r.older++; r.older <= maxLoggedBad {
-			r.opt.Log.Warn("event left as stored: a newer rule set wrote it", "event_id", rec.EventID, "this_version", n.Rules.NormalizerVersion)
+	tel, now := r.tel, r.opt.Now()
+	for i, got := range results {
+		if got.SkippedOlder > 0 {
+			if r.older++; r.older <= maxLoggedBad {
+				r.opt.Log.Warn("event left as stored: a newer rule set wrote it", "event_id", batch[i].Key.EventID, "this_version", batch[i].Version)
+			}
 		}
-	}
-	if tel != nil {
-		tel.EventsSkippedOlderRules.Add(uint64(got.SkippedOlder))
-		tel.RowsWritten.Add(uint64(got.Written))
-		tel.RowsDeduplicated.Add(uint64(got.Deduplicated))
-		tel.RowsReplaced.Add(uint64(got.Replaced))
-		tel.RowsRemoved.Add(uint64(got.Removed))
-		if got.Written > 0 {
-			tel.RowStored(now)
+		if tel != nil {
+			tel.EventsSkippedOlderRules.Add(uint64(got.SkippedOlder))
+			tel.RowsWritten.Add(uint64(got.Written))
+			tel.RowsDeduplicated.Add(uint64(got.Deduplicated))
+			tel.RowsReplaced.Add(uint64(got.Replaced))
+			tel.RowsRemoved.Add(uint64(got.Removed))
+			if got.Written > 0 {
+				tel.RowStored(now)
+			}
 		}
 	}
 	return nil
@@ -520,6 +570,9 @@ func (r *Run) observe(rec *cloudtrail.Record) {
 // is claimed over that window; otherwise the inputs' own spans are claimed
 // (joinInputs).
 func (r *Run) Finish(ctx context.Context) error {
+	if err := r.flush(ctx); err != nil {
+		return err
+	}
 	if err := r.recordTrailEvidence(ctx); err != nil {
 		return err
 	}

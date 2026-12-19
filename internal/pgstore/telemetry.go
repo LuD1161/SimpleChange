@@ -14,6 +14,10 @@ type Telemetry struct {
 	RuntimeGrants     atomic.Uint64 // tables the runtime role was granted rights on
 	AccountUpserts    atomic.Uint64 // accounts inserted or updated
 	GenerationBumps   atomic.Uint64 // org generation increments
+	TxRetries         atomic.Uint64 // batch transactions run again after a serialization failure or deadlock
+	PartitionsEnsured atomic.Uint64 // months whose partitions a batch created or found (once per month per process)
+	// rows and sessions in the DEFAULT partitions at the end of an ingest
+	DefaultPartitionRows atomic.Uint64
 
 	// Cursor saves happen once per page read, not per event, so a
 	// mutex-guarded map is cheap enough here.
@@ -45,10 +49,13 @@ func (t *Telemetry) Snapshot() map[string]any {
 		return nil
 	}
 	s := map[string]any{
-		"migrations_applied": t.MigrationsApplied.Load(),
-		"runtime_grants":     t.RuntimeGrants.Load(),
-		"account_upserts":    t.AccountUpserts.Load(),
-		"generation_bumps":   t.GenerationBumps.Load(),
+		"migrations_applied":     t.MigrationsApplied.Load(),
+		"runtime_grants":         t.RuntimeGrants.Load(),
+		"account_upserts":        t.AccountUpserts.Load(),
+		"generation_bumps":       t.GenerationBumps.Load(),
+		"tx_retries":             t.TxRetries.Load(),
+		"partitions_ensured":     t.PartitionsEnsured.Load(),
+		"default_partition_rows": t.DefaultPartitionRows.Load(),
 	}
 	if v := t.SchemaVersion.Load(); v > 0 {
 		s["schema_version"] = v
@@ -74,6 +81,9 @@ func TelemetryFields() [][2]string {
 		{"store.account_upserts", "Postgres only: connected AWS accounts inserted or updated."},
 		{"store.cursor_saves.<scope>", "Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`). The key includes the AWS account id."},
 		{"store.cursor_save_errors", "Postgres only: cursor saves that failed."},
-		{"store.generation_bumps", "Postgres only: increments of the organisation's store generation (one per write batch). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`."},
+		{"store.generation_bumps", "Postgres only: increments of the organisation's store generation (one per committed write batch, and one per new coverage interval)."},
+		{"store.tx_retries", "Postgres only: write-batch transactions run again after a serialization failure or a deadlock (at most 3 per batch)."},
+		{"store.partitions_ensured", "Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process."},
+		{"store.default_partition_rows", "Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug."},
 	}
 }

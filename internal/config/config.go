@@ -116,7 +116,7 @@ func Fields() [][3]string {
 		{"database.max_conns", "integer", "Most connections SimpleChange opens to Postgres at once. Default 4."},
 		{"database.connect_timeout", "duration", "How long one connection attempt may take before the command fails, as a Go duration (`10s`, `1m`). Default `10s`."},
 		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
-		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table and `SELECT` on `schema_migrations` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
+		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table, `SELECT` on `schema_migrations` and the `DEFAULT` partitions, and `EXECUTE` on `sc_ensure_month` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
 	}
 }
 

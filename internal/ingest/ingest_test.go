@@ -155,6 +155,10 @@ func (failStore) ReplaceEvent(context.Context, timeline.EventKey, string, []time
 	return store.Result{}, errors.New("down")
 }
 
+func (failStore) ReplaceEvents(context.Context, []store.EventBatch) ([]store.Result, error) {
+	return nil, errors.New("down")
+}
+
 type coverageFails struct{ *store.Memory }
 
 func (coverageFails) AddCoverage(context.Context, string, timeline.Interval) error {
@@ -192,10 +196,12 @@ func BenchmarkIngest(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				var tel *telemetry.Ingest
+				var st *telemetry.Store
 				if mode == "telemetry=on" {
-					tel = telemetry.NewIngest(now)
+					tel, st = telemetry.NewIngest(now), &telemetry.Store{}
 				}
-				r := New(Options{Normalizer: &normalize.Normalizer{Rules: rs, Org: "o", Mode: timeline.ModeBackfill, Tel: tel}, Store: store.NewMemory()})
+				r := New(Options{Normalizer: &normalize.Normalizer{Rules: rs, Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+					Store: store.Instrumented(store.NewMemory(), st), StoreTel: st})
 				if err := r.JSONL(ctx, bytes.NewReader(data), "corpus"); err != nil {
 					b.Fatal(err)
 				}
@@ -538,4 +544,119 @@ func TestCheckpointSaveErrorAndWindow(t *testing.T) {
 	if cov, _ := m2.Coverage(ctx, "o"); len(cov) != 0 {
 		t.Errorf("windowed checkpoint claimed %+v", cov)
 	}
+}
+
+// The batch size changes how often the store is called, never what is
+// stored or counted: one event per batch and the default give the same
+// telemetry and the same rows.
+func TestBatchSizeDoesNotChangeResults(t *testing.T) {
+	data := corpusT(t)
+	type outcome struct {
+		ingest map[string]uint64
+		snap   string
+	}
+	var got []outcome
+	for _, size := range []int{1, 7, 0} {
+		tel := telemetry.NewIngest(now)
+		st := &telemetry.Store{}
+		r, m := newRun(t, tel, Options{BatchSize: size, StoreTel: st})
+		// Read twice: the second pass is all re-deliveries.
+		for range 2 {
+			if err := r.JSONL(ctx, bytes.NewReader(data), "corpus"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := m.Save(&buf); err != nil {
+			t.Fatal(err)
+		}
+		s := telemetry.Summarize(telemetry.Run{}, now, "", "", "", tel, nil)
+		// Coverage is claimed per account in map order, so the snapshot's
+		// coverage lines are compared as a set.
+		lines := strings.Split(buf.String(), "\n")
+		sort.Strings(lines)
+		got = append(got, outcome{s.Ingest, strings.Join(lines, "\n")})
+		snap := st.Snapshot()
+		if size == 1 && snap["batches"].(uint64) < 100 {
+			t.Errorf("batch size 1 made only %v batches", snap["batches"])
+		}
+		// Every row sent is written or deduplicated (replaced rows are
+		// counted in written).
+		if snap["batch_rows"].(uint64) != tel.RowsWritten.Load()+tel.RowsDeduplicated.Load() {
+			t.Errorf("size %d: batch_rows %v, written %d deduplicated %d", size, snap["batch_rows"], tel.RowsWritten.Load(), tel.RowsDeduplicated.Load())
+		}
+	}
+	for i := 1; i < len(got); i++ {
+		if !reflect.DeepEqual(got[i].ingest, got[0].ingest) {
+			t.Errorf("counters differ:\n%v\n%v", got[0].ingest, got[i].ingest)
+		}
+		if got[i].snap != got[0].snap {
+			t.Error("stored state differs between batch sizes")
+		}
+	}
+	// The second pass deduplicates every row the first wrote (the corpus
+	// repeats a few events, so the first pass deduplicates some too).
+	if got[0].ingest["rows_written"] == 0 || got[0].ingest["rows_deduplicated"] < got[0].ingest["rows_written"] {
+		t.Errorf("second pass not all deduplicated: %v", got[0].ingest)
+	}
+}
+
+func corpusT(t *testing.T) []byte {
+	t.Helper()
+	f, err := os.Open("../../testdata/corpus/aws-2000.jsonl.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Events still pending when an input fails part-way are dropped with it,
+// as before batching; the store sees nothing of that input.
+func TestFailedInputDropsPending(t *testing.T) {
+	r, m := newRun(t, nil, Options{})
+	err := r.JSONL(ctx, io.MultiReader(strings.NewReader(create+"\n"), iotestErr{}), "x")
+	if err == nil {
+		t.Fatal("read error not returned")
+	}
+	if subs, _ := m.Subjects(ctx, "o"); len(subs) != 0 {
+		t.Errorf("rows of a failed input stored: %v", subs)
+	}
+	if err := r.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if subs, _ := m.Subjects(ctx, "o"); len(subs) != 0 {
+		t.Errorf("pending rows of a failed input stored at Finish: %v", subs)
+	}
+}
+
+type iotestErr struct{}
+
+func (iotestErr) Read([]byte) (int, error) { return 0, errors.New("disk gone") }
+
+// A failed batch returns the event's error through the run.
+func TestBatchErrorNamesEvent(t *testing.T) {
+	r, _ := newRun(t, nil, Options{})
+	r.opt.Store = namedFail{store.NewMemory()}
+	err := r.JSONL(ctx, strings.NewReader(create+"\n"), "x")
+	if err == nil || !strings.Contains(err.Error(), "event e-1") {
+		t.Errorf("error %v, want one naming event e-1", err)
+	}
+}
+
+type namedFail struct{ *store.Memory }
+
+func (namedFail) ReplaceEvents(_ context.Context, b []store.EventBatch) ([]store.Result, error) {
+	return nil, &store.EventError{EventID: b[0].Key.EventID, Err: errors.New("down")}
 }

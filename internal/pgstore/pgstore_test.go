@@ -23,6 +23,9 @@ const (
 	// the first migration, named with goose's timestamp prefix
 	firstFile    = "20261219200000_accounts_cursors_generation.sql"
 	firstVersion = int64(20261219200000)
+	// the timeline migration, and the schema version after every migration
+	timelineFile  = "20261219210000_timeline_sessions_coverage.sql"
+	latestVersion = int64(20261219210000)
 )
 
 func account(o, id string, regions ...string) Account {
@@ -47,10 +50,11 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Applied) != 1 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile || res.Version != firstVersion {
+	if len(res.Applied) != 2 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
+		res.Applied[1].File != timelineFile || res.Version != latestVersion {
 		t.Fatalf("first run: %+v", res)
 	}
-	wantGrants := []string{"sc_aws_accounts", "sc_ingest_cursors", "sc_org_generation", MigrationsTable}
+	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_ingest_cursors", "sc_org_generation", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
 	if !slices.Equal(res.Granted, wantGrants) {
 		t.Errorf("granted %v, want %v", res.Granted, wantGrants)
 	}
@@ -59,14 +63,16 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(again.Applied) != 0 || again.Version != firstVersion || again.Granted != nil {
+	if len(again.Applied) != 0 || again.Version != latestVersion || again.Granted != nil {
 		t.Errorf("re-run is not a no-op: %+v", again)
 	}
-	if v, err := m.CheckSchema(ctx); err != nil || v != firstVersion {
+	if v, err := m.CheckSchema(ctx); err != nil || v != latestVersion {
 		t.Errorf("check schema: %d %v", v, err)
 	}
 	snap := tel.Snapshot()
-	if snap["migrations_applied"] != uint64(1) || snap["schema_version"] != firstVersion || snap["runtime_grants"] != uint64(4) {
+	// 6 tables, the migrations table, EXECUTE on sc_ensure_month and SELECT
+	// on the two DEFAULT partitions.
+	if snap["migrations_applied"] != uint64(2) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(10) {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -91,8 +97,8 @@ func TestConcurrentMigrateAppliesOnce(t *testing.T) {
 		}
 		total += len(results[i].Applied)
 	}
-	if total != 1 {
-		t.Errorf("migration applied %d times, want once", total)
+	if total != 2 {
+		t.Errorf("%d migrations applied, want each of the 2 once", total)
 	}
 }
 
@@ -136,8 +142,10 @@ SELECT c.relname, a.attname
 		}
 	}
 	rows.Close()
-	if tables != 3 {
-		t.Errorf("%d sc_ tables, want 3", tables)
+	// 6 tables plus the two DEFAULT partitions (monthly partitions are
+	// created by ingest, not by migrate).
+	if tables != 8 {
+		t.Errorf("%d sc_ tables, want 8", tables)
 	}
 	idx, err := d.pool.Query(ctx, `
 SELECT i.indexrelid::regclass::text, a.attname
@@ -178,7 +186,7 @@ func TestRuntimeRoleHasNoDDL(t *testing.T) {
 	if _, err := d.pool.Exec(ctx, `DELETE FROM sc_aws_accounts WHERE org_id = $1`, org); err != nil {
 		t.Fatalf("runtime delete: %v", err)
 	}
-	if v, err := d.CheckSchema(ctx); err != nil || v != firstVersion {
+	if v, err := d.CheckSchema(ctx); err != nil || v != latestVersion {
 		t.Errorf("runtime check schema: %d %v", v, err)
 	}
 	for _, stmt := range []string{
@@ -188,6 +196,17 @@ func TestRuntimeRoleHasNoDDL(t *testing.T) {
 		`CREATE INDEX ON sc_aws_accounts (role_arn)`,
 		`TRUNCATE sc_org_generation`,
 		`INSERT INTO schema_migrations (version_id, is_applied) VALUES (99, true)`,
+		`ALTER TABLE sc_timeline_rows ADD COLUMN note text`,
+		`CREATE TABLE sc_timeline_rows_2099_01 PARTITION OF sc_timeline_rows FOR VALUES FROM ('2099-01-01') TO ('2099-02-01')`,
+		`DROP TABLE sc_timeline_rows_default`,
+		`TRUNCATE sc_timeline_rows`,
+		`ALTER TABLE sc_sts_sessions DETACH PARTITION sc_sts_sessions_default`,
+		`DROP TABLE sc_sts_sessions`,
+		`CREATE INDEX ON sc_sts_sessions (session_name)`,
+		`ALTER TABLE sc_coverage DROP COLUMN reason`,
+		`TRUNCATE sc_coverage`,
+		`INSERT INTO sc_timeline_rows_default (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash) VALUES ('o', 's', 't', 'e', 'x', now(), now(), '{}', '\x00')`,
+		`CREATE OR REPLACE FUNCTION sc_ensure_month(month date) RETURNS void LANGUAGE sql AS 'SELECT 1'`,
 		`DELETE FROM schema_migrations`,
 	} {
 		_, err := d.pool.Exec(ctx, stmt)

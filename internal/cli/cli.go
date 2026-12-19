@@ -57,6 +57,7 @@ type Command struct {
 // common flags every timeline command takes.
 type common struct {
 	state, telemetry, org, cpuprofile string
+	db                                string
 }
 
 func (c *common) register(fs *flag.FlagSet) {
@@ -64,6 +65,7 @@ func (c *common) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.org, "org", "local", "org id the rows belong to")
 	fs.StringVar(&c.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 	fs.StringVar(&c.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
+	fs.StringVar(&c.db, "db", "", "Postgres URL of the timeline store; overrides "+pgstore.URLEnv+". With either set, the timeline lives in Postgres (run `simple-change db migrate` first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 }
 
 type multi []string
@@ -82,6 +84,7 @@ type ingestOpts struct {
 	from, to       string
 	windowFromTime time.Time
 	windowToTime   time.Time
+	batchSize      int
 }
 
 type showOpts struct {
@@ -200,6 +203,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
+				fs.IntVar(&o.batchSize, "batch-size", ingest.DefaultBatchSize, "events written to the store per batch; on Postgres each batch is one transaction")
 				return o
 			},
 			run: runIngest,
@@ -263,7 +267,7 @@ func Commands() []*Command {
 		},
 		{
 			Name: "serve",
-			Summary: "Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading. " +
+			Summary: "Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. " +
 				"Without " + server.TokensEnv + " it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.",
 			Example: "simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained",
 			flags: func(fs *flag.FlagSet) any {
@@ -314,6 +318,9 @@ type env struct {
 	// the Postgres store counters of such a command.
 	backend string
 	pgTel   *pgstore.Telemetry
+	// storeTel holds the store counters every backend reports (write
+	// batches, entity reads) of a command that uses the timeline store.
+	storeTel *telemetry.Store
 }
 
 // Usage is the top-level help text.
@@ -518,6 +525,8 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 		s.Store["backend"] = e.backend
 	}
 	maps.Copy(s.Store, e.pgTel.Snapshot())
+	maps.Copy(s.Store, e.storeTel.Snapshot())
+	s.Run.PeakRSSBytes = telemetry.PeakRSS()
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}
@@ -549,6 +558,9 @@ func runIngest(e *env, o any) (err error) {
 	if opts.checkpoint < 0 || opts.checkpointRecs < 0 || opts.lateGrace < 0 {
 		return usageError{"--checkpoint, --checkpoint-records and --late-grace must not be negative"}
 	}
+	if opts.batchSize < 1 {
+		return usageError{"--batch-size must be at least 1"}
+	}
 	if opts.stdinFormat != "jsonl" && opts.stdinFormat != "json" {
 		return usageError{fmt.Sprintf("--stdin-format must be jsonl or json, not %q", opts.stdinFormat)}
 	}
@@ -571,14 +583,35 @@ func runIngest(e *env, o any) (err error) {
 		tel = telemetry.NewIngest(e.started)
 	}
 	defer func() { e.writeTelemetry(&opts.common, string(mode), tel, nil, err) }()
-	unlock, err := lockState(e.ctx, opts.state)
+	e.newStoreTel(&opts.common)
+	db, err := e.openDB(&opts.common)
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	st, err := loadState(opts.state)
-	if err != nil {
-		return err
+	// With Postgres, each batch commits as it is written and the advisory
+	// lock in the batch transaction keeps one writer per org: there is no
+	// snapshot to lock, load or save.
+	var mem *store.Memory
+	var st store.Store
+	if db != nil {
+		defer db.Close()
+		st = db
+	} else {
+		unlock, err := lockState(e.ctx, opts.state)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if mem, err = loadState(opts.state); err != nil {
+			return err
+		}
+		st = mem
+	}
+	save := func() error {
+		if mem == nil {
+			return nil
+		}
+		return saveState(opts.state, mem, e.log)
 	}
 	// The first ingest of an org is when its account was connected: the
 	// start of the time-to-first-insight clock (docs/telemetry.md).
@@ -591,25 +624,39 @@ func runIngest(e *env, o any) (err error) {
 		return err
 	}
 	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
-	r := ingest.New(ingest.Options{Normalizer: n, Store: st, Now: e.now, Log: e.log,
-		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime})
+	r := ingest.New(ingest.Options{Normalizer: n, Store: store.Instrumented(st, e.storeTel), Now: e.now, Log: e.log,
+		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel})
 	var cp *ingest.Checkpoints
 	if opts.checkpoint > 0 || opts.checkpointRecs > 0 {
 		cp = &ingest.Checkpoints{Every: opts.checkpoint, Records: opts.checkpointRecs, Grace: opts.lateGrace,
-			Save: func() error { return saveState(opts.state, st, e.log) }, Stop: e.ctx.Done()}
+			Save: save, Stop: e.ctx.Done()}
 	}
 	err = ingestAll(e, r, opts.in, opts.stdinFormat == "json", cp)
 	if errors.Is(err, ingest.ErrInterrupted) {
 		// The last checkpoint is saved already; nothing after it is claimed.
-		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, opts.state)
+		where := opts.state
+		if db != nil {
+			where = "the database"
+		}
+		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, where)
 	}
 	if err == nil {
-		if err = saveState(opts.state, st, e.log); err != nil {
+		if err = save(); err != nil {
 			err = fmt.Errorf("saving state: %w", err)
 		}
 	}
 	if err != nil {
 		return err
+	}
+	if db != nil {
+		// Every month's partition is created before it is written to, so
+		// the DEFAULT partitions should hold nothing; the count goes to
+		// telemetry, and a non-zero count is worth a warning.
+		if n, derr := db.DefaultPartitionRows(e.ctx); derr != nil {
+			e.log.Warn("default partitions not counted", "err", derr)
+		} else if n > 0 {
+			e.log.Warn("rows in the DEFAULT partitions: retention cannot drop them by month", "rows", n)
+		}
 	}
 	if tel != nil {
 		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified, %d not CloudTrail, %d malformed, %d failed calls with no subject (no row)\n",
@@ -619,8 +666,10 @@ func runIngest(e *env, o any) (err error) {
 	return nil
 }
 
-// ingestAll reads every input, then finishes the run. Nothing is saved
-// when an input fails: the state on disk stays as it was.
+// ingestAll reads every input, then finishes the run. With the JSONL
+// store nothing is saved when an input fails: the state on disk stays as it
+// was. With Postgres the batches committed before the failure stay; a
+// rerun deduplicates them, and no coverage is claimed for the failed input.
 // "-" reads stdin, which counts as one input like a file.
 // With cp, stdin is read with checkpoints, and Ctrl-C (the cancelled
 // context) ends it with a last checkpoint instead of discarding it.
@@ -660,10 +709,11 @@ func runShow(e *env, o any) (err error) {
 		e.tfTel = &tfstate.Telemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
-	st, err := loadState(opts.state)
+	st, closeStore, err := e.openStore(&opts.common)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
 	// An IAM role or user is stored under its name-only ARN; a full ARN
 	// with a path (as sessionIssuer.arn gives it) picks its lifetime.
@@ -726,10 +776,11 @@ func runExport(e *env, o any) (err error) {
 	opts := o.(*exportOpts)
 	tel := newReadTel(&opts.common)
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
-	st, err := loadState(opts.state)
+	st, closeStore, err := e.openStore(&opts.common)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
 	ents, err := rd.All(e.ctx, opts.org)
 	if err != nil {
@@ -768,10 +819,11 @@ func runAttribute(e *env, o any) (err error) {
 		e.tfTel = &tfstate.Telemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
-	st, err := loadState(opts.state)
+	st, closeStore, err := e.openStore(&opts.common)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
 	eng, err := opts.engine(e, st, opts.org)
 	if err != nil {
 		return err
@@ -847,10 +899,11 @@ func runFind(e *env, o any) (err error) {
 	}
 	tel := newReadTel(&opts.common)
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
-	st, err := loadState(opts.state)
+	st, closeStore, err := e.openStore(&opts.common)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
 	subjects, err := st.Subjects(e.ctx, opts.org)
 	if err != nil {
 		return err

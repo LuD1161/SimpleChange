@@ -19,7 +19,7 @@ SimpleChange keeps all of its state in memory and saves it as one JSONL snapshot
 
 Postgres, used whenever a database URL is configured (`SIMPLE_CHANGE_DATABASE_URL`, or `--db`); the JSONL snapshot stays the no-database path for trials, tests and pipes. Every table and key leads with `org_id`. The schema is changed only by `simple-change db migrate`, run as a migrate role with DDL rights; every other command runs as a runtime role with DML on the `sc_*` tables only, and nothing migrates on start. The URL is never logged or written to telemetry, and its password is redacted from errors. Setup: [docs/postgres.md](../postgres.md).
 
-The first change adds the accounts, cursors and generation tables (`internal/pgstore`). The timeline rows, coverage and STS sessions follow, behind the `store.Store` interface, with monthly partitions and a retention window.
+The first change adds the accounts, cursors and generation tables (`internal/pgstore`). The second adds the timeline rows, coverage and STS sessions behind the `store.Store` interface, with monthly partitions created through one `SECURITY DEFINER` function so the runtime role keeps no DDL, and a `ReplaceEvents` batch method (one transaction per batch). The retention window follows.
 
 ## Dependencies
 

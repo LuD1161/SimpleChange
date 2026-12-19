@@ -1,6 +1,6 @@
 # Postgres store
 
-SimpleChange can keep its state in Postgres ([ADR-0005](adr/0005-postgres-store.md)). This first step adds the tables for connected AWS accounts, per-stream ingest cursors and the per-organisation store generation, and the command that creates them. The timeline itself still lives in the JSONL snapshot (`.simple-change/timeline.jsonl`); it moves to Postgres in a later change. Postgres 15 or later is expected.
+SimpleChange can keep its state in Postgres ([ADR-0005](adr/0005-postgres-store.md)): connected AWS accounts, per-stream ingest cursors, the per-organisation store generation, and the timeline itself (rows, STS sessions and coverage). When a database URL is set, `timeline ingest`, `show`, `export`, `attribute`, `find` and `serve` read and write the timeline in Postgres; without one they use the JSONL snapshot (`.simple-change/timeline.jsonl`) as before. Both give the same results for the same inputs: the store tests run against both, and a test checks that exports and attribution are byte-identical. Postgres 15 or later is expected.
 
 ## The database URL
 
@@ -20,8 +20,13 @@ Every table starts with `org_id`, and every key starts with it, so each query is
 |---|---|---|
 | `sc_aws_accounts` | (org_id, account_id) | the read-only role ARN to assume, its external ID, the regions to read, and when the account was first connected |
 | `sc_ingest_cursors` | (org_id, source, scope) | where a reader of one stream stopped: `scope` is `<account>/<region>/<event class>`, `cursor` is opaque to the store, plus `updated_at` and the last error |
-| `sc_org_generation` | (org_id) | a counter every committed write batch bumps, so a reader can tell whether its cached view is stale |
+| `sc_org_generation` | (org_id) | a counter every committed write batch (and every new coverage interval) bumps, so a reader can tell whether its cached view is stale; `serve` reads it on each request |
+| `sc_timeline_rows` | (org_id, source, source_tenant, source_event_id, subject, occurred_at) | one row per entity changed by one event: the fields of a timeline row, `changed` as `json` (not `jsonb`, which would rewrite numbers such as `1e5` in recorded values), `actor` as `jsonb`, the normalizer version and a facts hash. Index (org_id, subject, occurred_at). Partitioned by month on `occurred_at` |
+| `sc_sts_sessions` | (org_id, source_tenant, source_event_id, issued_at) | STS calls that issued temporary credentials, for attribution. Indexes (org_id, access_key_id, issued_at) and (org_id, kind, role_arn, provider). Partitioned by month on `issued_at` |
+| `sc_coverage` | (org_id, source, source_tenant, region, event_class, from_ts, to_ts, status) | which streams were read for which span; not partitioned |
 | `schema_migrations` | id | the applied migration versions, owned by the migration tool ([goose](https://github.com/pressly/goose)) |
+
+A re-delivered event is recognised by its key and a SHA-256 hash of the row without `observed_at`, `raw_ref` and `ingest_mode`, the same fields the JSONL store compares, so a re-delivery is counted as deduplicated and writes nothing. Two details differ from the JSONL store and change no result: `observed_at` is kept to the microsecond (Postgres `timestamptz`), and a text value with a NUL byte cannot be stored (Postgres rejects it, so the batch fails with the event named).
 
 The SQL is in `internal/pgstore/migrations/` and is built into the binary. Files are named with goose's timestamp prefix (`YYYYMMDDHHMMSS_name.sql`), which is also the schema version, so migrations written on parallel branches never collide on a number.
 
@@ -30,9 +35,9 @@ The SQL is in `internal/pgstore/migrations/` and is built into the binary. Files
 Changing the schema and using it need different rights, so run them as different roles:
 
 - **Migrate role** (for example `simplechange_migrate`): owns the tables and runs `simple-change db migrate`. It needs DDL rights in the schema SimpleChange uses.
-- **Runtime role** (for example `simplechange_runtime`): what every other command connects as. It needs only `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the `sc_*` tables and `SELECT` on `schema_migrations`. It can create, alter, drop or truncate nothing.
+- **Runtime role** (for example `simplechange_runtime`): what every other command connects as. It needs only `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the `sc_*` tables, `SELECT` on `schema_migrations` and on the two `DEFAULT` partitions, and `EXECUTE` on the function `sc_ensure_month` (see [Monthly partitions](#monthly-partitions)). It can create, alter, drop or truncate nothing.
 
-No command other than `db migrate` changes the schema, and none migrates on start, so the runtime role never needs DDL. A test checks that the runtime role can read and write the tables, and that `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`, `CREATE INDEX`, `TRUNCATE` and writes to `schema_migrations` all fail for it with `permission denied`.
+No command other than `db migrate` changes the schema, and none migrates on start, so the runtime role never needs DDL. A test checks that the runtime role can read and write the tables, and that `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`, `CREATE INDEX`, `TRUNCATE`, creating or detaching a partition, writing to a `DEFAULT` partition, replacing `sc_ensure_month` and writes to `schema_migrations` all fail for it with `permission denied`.
 
 One way to set them up, run once by an administrator:
 
@@ -62,13 +67,30 @@ SIMPLE_CHANGE_DATABASE_URL='postgres://simplechange_migrate@db.example.com/simpl
 `db migrate` applies only the migrations the database lacks, each in its own transaction, so a re-run prints `schema is up to date` and changes nothing. Two runs at once are safe: they take a Postgres advisory lock and the second waits (up to `database.migrate_lock_timeout`). Without `database.runtime_role`, grant by hand after each migrate:
 
 ```sql
-GRANT SELECT, INSERT, UPDATE, DELETE ON sc_aws_accounts, sc_ingest_cursors, sc_org_generation TO simplechange_runtime;
-GRANT SELECT ON schema_migrations TO simplechange_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON sc_aws_accounts, sc_coverage, sc_ingest_cursors, sc_org_generation, sc_sts_sessions, sc_timeline_rows TO simplechange_runtime;
+GRANT SELECT ON schema_migrations, sc_timeline_rows_default, sc_sts_sessions_default TO simplechange_runtime;
+GRANT EXECUTE ON FUNCTION sc_ensure_month(date) TO simplechange_runtime;
 ```
+
+## Monthly partitions
+
+`sc_timeline_rows` and `sc_sts_sessions` are partitioned by month (on the record's own `eventTime` and the session's issue time), so retention can drop a whole month at once. Postgres requires the partition column in every unique key, so both keys end with it; it is fixed for a given event, so deduplication is unchanged.
+
+Creating a partition is DDL, which the runtime role does not have. The migration therefore adds one function, `sc_ensure_month(month date)`, owned by the migrate role and run with its rights (`SECURITY DEFINER`). It does one thing: given the first day of a month (anything else is refused), it creates that month's partition of both tables if it is missing (`sc_timeline_rows_YYYY_MM`, `sc_sts_sessions_YYYY_MM`). Its `search_path` is pinned to `pg_catalog, public`, so no object a caller creates can be picked up in its place, and only roles granted `EXECUTE` may call it (it is revoked from `PUBLIC`). The tables therefore live in schema `public`.
+
+Ingest calls it inside its write transaction, before the first row or session of a month the process has not seen yet, for any month, so a backfill of 2023 records gets 2023 partitions. A partition created by a batch that then fails is rolled back with it. Two organisations can reach a new month at once: the function takes a transaction-level advisory lock per month first, so the second waits for the first and then finds the partitions, instead of failing and rolling back its batch.
+
+Each table also has a `DEFAULT` partition, which should stay empty. At the end of every Postgres ingest SimpleChange counts what it holds and records it as `store.default_partition_rows`, with a warning when it is not 0. A row there has a month with no partition, and a later `sc_ensure_month` for that month fails until the row is moved by hand.
+
+Dropping old months (retention) is `DROP TABLE`, which is DDL too, so it will run as the migrate role.
+
+## Writes
+
+Ingest sends events to the store in batches (`--batch-size`, 500 by default), one transaction per batch. Each batch takes a transaction-level advisory lock on the organisation first, so there is one writer per organisation; reads the stored version and facts hash of its events; skips events a newer rule set wrote; upserts rows whose facts changed (`ON CONFLICT ... DO UPDATE ... WHERE facts_hash IS DISTINCT FROM`); deletes the event rows the new set no longer has; stores the sessions; bumps the generation; and commits. A batch is all-or-nothing, and the error names the event that failed. A transaction that hits a serialization failure or a deadlock is run again, up to 3 times (`store.tx_retries`). Batches committed before a failure stay: a rerun deduplicates them, and coverage is claimed only for inputs read in full.
 
 There are no down migrations: undoing a migration drops data, and SimpleChange ships no command that destroys data without approval.
 
-The connection is tuned with the `database` keys of the [config file](config.md). Each run's telemetry line records `store.backend`, the migrations applied and the schema version ([telemetry.md](telemetry.md)).
+The connection is tuned with the `database` keys of the [config file](config.md). Each run's telemetry line records `store.backend`, the migrations applied and the schema version, and for timeline commands the write batches and their latency, entity reads and their latency, transaction retries, partitions ensured, rows in the `DEFAULT` partitions and the run's peak memory ([telemetry.md](telemetry.md)).
 
 ## Running the integration tests
 

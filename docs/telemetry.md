@@ -72,6 +72,13 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `run.peak_rss_bytes` | Peak resident set size of the process, in bytes, read once when the line is written (getrusage ru_maxrss). For serve it covers the whole run. Left out where the platform does not report it. |
 | `error` | Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success. |
 | `not_applicable` | Counters this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, not built yet). |
+| `store.batches` | Write batches (ReplaceEvents calls) ingest made; each is one transaction on postgres. |
+| `store.batch_rows` | Rows those batches carried. |
+| `store.batch_latency_us_histogram.<le>` | Batches by time to apply and commit, in the power-of-two microsecond buckets serve uses (lt_1, lt_2, ... ge_67108864). |
+| `store.batch_latency_us_sum` | Total batch time in microseconds. |
+| `store.entity_reads` | EntityRows calls (one entity's rows). |
+| `store.entity_read_latency_us_histogram.<le>` | EntityRows calls by latency, power-of-two microsecond buckets. |
+| `store.entity_read_latency_us_sum` | Total EntityRows time in microseconds. |
 | `attribution.totals.events` | Events attributed (each event once per run). |
 | `attribution.totals.writes` | Of those, successful changes. |
 | `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08). |
@@ -115,7 +122,10 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.account_upserts` | Postgres only: connected AWS accounts inserted or updated. |
 | `store.cursor_saves.<scope>` | Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`). The key includes the AWS account id. |
 | `store.cursor_save_errors` | Postgres only: cursor saves that failed. |
-| `store.generation_bumps` | Postgres only: increments of the organisation's store generation (one per write batch). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`. |
+| `store.generation_bumps` | Postgres only: increments of the organisation's store generation (one per committed write batch, and one per new coverage interval). |
+| `store.tx_retries` | Postgres only: write-batch transactions run again after a serialization failure or a deadlock (at most 3 per batch). |
+| `store.partitions_ensured` | Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process. |
+| `store.default_partition_rows` | Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug. |
 
 ## What a line can reveal
 

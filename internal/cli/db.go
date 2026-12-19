@@ -23,7 +23,7 @@ type dbMigrateOpts struct {
 func dbMigrateCommand() *Command {
 	return &Command{
 		Name: "db migrate",
-		Summary: "Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation) with the migrations built into the binary. " +
+		Summary: "Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary. " +
 			"Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).",
 		Example: pgstore.URLEnv + "=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate",
 		flags: func(fs *flag.FlagSet) any {
@@ -69,8 +69,8 @@ func runDBMigrate(e *env, o any) (err error) {
 		_, _ = fmt.Fprintf(e.stdout, "schema is now at version %d\n", res.Version)
 	}
 	if len(res.Granted) > 0 {
-		_, _ = fmt.Fprintf(e.stdout, "granted %s: SELECT, INSERT, UPDATE, DELETE on %s; SELECT on %s\n",
-			cfg.Database.RuntimeRole, strings.Join(res.Granted[:len(res.Granted)-1], ", "), res.Granted[len(res.Granted)-1])
+		_, _ = fmt.Fprintf(e.stdout, "granted %s: SELECT, INSERT, UPDATE, DELETE on %s; SELECT on %s; %s\n",
+			cfg.Database.RuntimeRole, strings.Join(res.Granted[:len(res.Granted)-1], ", "), res.Granted[len(res.Granted)-1], strings.Join(pgstore.RuntimeExtraGrants(), "; "))
 	}
 	return nil
 }

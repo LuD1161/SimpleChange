@@ -72,6 +72,13 @@ type Store interface {
 	// role, sorted by role ARN then provider. It is small: one entry per
 	// role and identity provider, however many sessions there are.
 	SessionRoles(ctx context.Context, org, kind string) ([]SessionRole, error)
+	// ReplaceEvents applies a batch of events in order, as ReplaceEvent and
+	// PutSession would one by one, and returns one Result per entry. The
+	// batch is all-or-nothing: when any entry fails, nothing of the batch is
+	// stored and the error names the event that failed. Ingest calls it with
+	// a few hundred events at a time, so a database backend needs one
+	// transaction per batch instead of one per event.
+	ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Result, error)
 }
 
 // MaxSessionLifetime is the longest STS credentials stay valid:
@@ -85,6 +92,67 @@ const MaxSessionLifetime = 36 * time.Hour
 type SessionRole struct {
 	RoleARN  string
 	Provider string
+}
+
+// EventBatch is one event of a ReplaceEvents batch: the event's complete
+// set of rows (as ReplaceEvent takes them) and the STS sessions read from
+// the same record.
+type EventBatch struct {
+	Key     timeline.EventKey
+	Version string
+	Rows    []timeline.Row
+	// SessionsOnly marks a record that is not a change but issued
+	// credentials: only its sessions are stored and its rows, if any were
+	// stored earlier, are left as they are. Its Result is zero.
+	SessionsOnly bool
+	Sessions     []timeline.Session
+}
+
+// Validate checks an entry before anything of its batch is applied, so a
+// backend can reject a bad batch without a partial write.
+func (b *EventBatch) Validate() error {
+	if !b.SessionsOnly {
+		if err := ValidateRows(b.Key, b.Version, b.Rows); err != nil {
+			return err
+		}
+	}
+	for i := range b.Sessions {
+		if err := ValidateSession(&b.Sessions[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EventError names the event a failed batch stopped at.
+type EventError struct {
+	EventID string
+	Err     error
+}
+
+func (e *EventError) Error() string { return "event " + e.EventID + ": " + e.Err.Error() }
+
+func (e *EventError) Unwrap() error { return e.Err }
+
+// ValidateRows checks that rows belong to event k, carry version (when it
+// is not empty) and name each subject once.
+func ValidateRows(k timeline.EventKey, version string, rows []timeline.Row) error {
+	seen := make(map[string]bool, len(rows))
+	for i := range rows {
+		if rows[i].EventKey() != k || seen[rows[i].Subject] || (version != "" && rows[i].NormalizerVersion != version) {
+			return fmt.Errorf("%w: %+v", ErrBadRows, k)
+		}
+		seen[rows[i].Subject] = true
+	}
+	return nil
+}
+
+// ValidateSession checks that a session can be stored.
+func ValidateSession(s *timeline.Session) error {
+	if s.EventID == "" || s.AccessKeyID == "" {
+		return errors.New("store: a session needs an event id and an access key id")
+	}
+	return nil
 }
 
 // ErrBadRows is returned when ReplaceEvent's rows do not match its key.
@@ -186,33 +254,70 @@ var _ Store = (*Memory)(nil)
 // us: a re-delivery (backfill then live, or a file read twice) is the same
 // fact.
 func sameFacts(a, b *timeline.Row) bool {
-	x, y := *a, *b
-	x.ObservedAt, y.ObservedAt = time.Time{}, time.Time{}
-	x.RawRef, y.RawRef = "", ""
-	x.IngestMode, y.IngestMode = "", ""
-	bx, err1 := json.Marshal(x)
-	by, err2 := json.Marshal(y)
+	bx, err1 := Facts(a)
+	by, err2 := Facts(b)
 	return err1 == nil && err2 == nil && string(bx) == string(by)
+}
+
+// Facts is the content two deliveries of a row must share to be the same
+// fact: the row as JSON without observed_at, raw_ref and ingest_mode. A
+// database backend stores a hash of it, so a re-delivery is recognised
+// exactly as sameFacts recognises it here.
+func Facts(r *timeline.Row) ([]byte, error) {
+	x := *r
+	x.ObservedAt = time.Time{}
+	x.RawRef = ""
+	x.IngestMode = ""
+	return json.Marshal(x)
 }
 
 // ReplaceEvent implements Store.
 func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, version string, rows []timeline.Row) (Result, error) {
-	seen := make(map[string]bool, len(rows))
-	for i := range rows {
-		if rows[i].EventKey() != k || seen[rows[i].Subject] || (version != "" && rows[i].NormalizerVersion != version) {
-			return Result{}, fmt.Errorf("%w: %+v", ErrBadRows, k)
-		}
-		seen[rows[i].Subject] = true
+	if err := ValidateRows(k, version, rows); err != nil {
+		return Result{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.replaceLocked(k, version, rows), nil
+}
+
+// ReplaceEvents implements Store as a loop over ReplaceEvent and
+// PutSession. Every entry is checked first, so a bad entry leaves the
+// store as it was; once checked, nothing in the loop can fail.
+func (m *Memory) ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Result, error) {
+	for i := range batch {
+		if err := batch[i].Validate(); err != nil {
+			return nil, &EventError{EventID: batch[i].Key.EventID, Err: err}
+		}
+	}
+	out := make([]Result, len(batch))
+	for i := range batch {
+		b := &batch[i]
+		for j := range b.Sessions {
+			_ = m.PutSession(ctx, b.Key.Org, b.Sessions[j])
+		}
+		if !b.SessionsOnly {
+			m.mu.Lock()
+			out[i] = m.replaceLocked(b.Key, b.Version, b.Rows)
+			m.mu.Unlock()
+		}
+	}
+	return out, nil
+}
+
+// replaceLocked is ReplaceEvent on checked rows; the caller holds m.mu.
+func (m *Memory) replaceLocked(k timeline.EventKey, version string, rows []timeline.Row) Result {
+	seen := make(map[string]bool, len(rows))
+	for i := range rows {
+		seen[rows[i].Subject] = true
+	}
 	var res Result
 	old := m.byEvent[k]
 	if m.olderThanStored(version, old) {
 		// Re-reading old input with an older binary must not undo what a
 		// newer rule set derived: the whole event is left as stored.
 		res.SkippedOlder = 1
-		return res, nil
+		return res
 	}
 	for _, ok := range old {
 		if !seen[ok.Subject] {
@@ -245,7 +350,7 @@ func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, version st
 	} else {
 		m.byEvent[k] = keys
 	}
-	return res, nil
+	return res
 }
 
 // olderThanStored reports whether version is an older rule set of the same
@@ -253,16 +358,25 @@ func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, version st
 // "<source>/v<N>+<content hash>"; only N orders them. Versions that cannot
 // be ordered (another source, or another form) are not older.
 func (m *Memory) olderThanStored(version string, stored []timeline.Key) bool {
+	versions := make([]string, 0, len(stored))
+	for _, key := range stored {
+		if r, ok := m.rows[key]; ok {
+			versions = append(versions, r.NormalizerVersion)
+		}
+	}
+	return OlderThan(version, versions)
+}
+
+// OlderThan reports whether version is an older rule set of the same source
+// than any of the stored versions of an event's rows (see olderThanStored).
+// Every backend decides with it, so they skip the same events.
+func OlderThan(version string, stored []string) bool {
 	src, n := parseVersion(version)
 	if n < 0 {
 		return false
 	}
-	for _, key := range stored {
-		r, ok := m.rows[key]
-		if !ok {
-			continue
-		}
-		if s, sn := parseVersion(r.NormalizerVersion); s == src && sn > n {
+	for _, v := range stored {
+		if s, sn := parseVersion(v); s == src && sn > n {
 			return true
 		}
 	}
@@ -345,8 +459,8 @@ func (m *Memory) Coverage(_ context.Context, org string) ([]timeline.Interval, e
 
 // PutSession implements Store.
 func (m *Memory) PutSession(_ context.Context, org string, s timeline.Session) error {
-	if s.EventID == "" || s.AccessKeyID == "" {
-		return errors.New("store: a session needs an event id and an access key id")
+	if err := ValidateSession(&s); err != nil {
+		return err
 	}
 	InternSession(&s)
 	m.mu.Lock()
@@ -416,6 +530,9 @@ func InternSession(s *timeline.Session) {
 		s.Caller.Evidence[i] = unique.Make(s.Caller.Evidence[i]).Value()
 	}
 }
+
+// CompareSessions is the order SessionsByKey returns sessions in.
+func CompareSessions(a, b timeline.Session) int { return compareSessions(a, b) }
 
 func compareSessions(a, b timeline.Session) int {
 	if c := a.IssuedAt.Compare(b.IssuedAt); c != 0 {

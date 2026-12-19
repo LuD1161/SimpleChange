@@ -98,9 +98,24 @@ func runServe(e *env, o any) (err error) {
 		}
 		e.writeTelemetry(&opts.common, "", nil, nil, err)
 	}()
-	src, err := server.NewFileSource(opts.state)
+	e.newStoreTel(&opts.common)
+	db, err := e.openDB(&opts.common)
 	if err != nil {
 		return err
+	}
+	var src server.Source
+	var fileSrc *server.FileSource
+	if db != nil {
+		defer db.Close()
+		src = &dbSource{st: db, db: db}
+	} else {
+		if fileSrc, err = server.NewFileSource(opts.state); err != nil {
+			return err
+		}
+		src = fileSrc
+	}
+	if e.storeTel != nil {
+		src = instrumentedSource{Source: src, tel: e.storeTel}
 	}
 	attributor := func(_ context.Context, st store.Store, org string) (unexplained.Attributor, error) {
 		eng, err := opts.engine(e, st, org)
@@ -128,7 +143,9 @@ func runServe(e *env, o any) (err error) {
 	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
-	go src.Watch(ctx, opts.reload, e.log)
+	if fileSrc != nil {
+		go fileSrc.Watch(ctx, opts.reload, e.log)
+	}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()
 	url := "http://" + ln.Addr().String() + "/unexplained"

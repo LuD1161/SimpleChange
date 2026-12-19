@@ -279,7 +279,7 @@ type Summary struct {
 	Serve *ServeSummary `json:"serve,omitempty"`
 	// Store says where the command keeps its state (backend) and, for
 	// Postgres, the store counters (documented with the pgstore package's
-	// fields).
+	// fields, and the batch and read counters with StoreFields).
 	Store map[string]any `json:"store,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
