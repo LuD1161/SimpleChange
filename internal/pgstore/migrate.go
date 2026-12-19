@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,8 +85,8 @@ func (d *DB) provider(withLock bool) (*goose.Provider, *sql.DB, error) {
 
 // Migrate applies every pending migration, each in its own transaction,
 // and is a no-op when the schema is current. When runtimeRole is set it
-// then grants that role DML on every sc_* table and SELECT on the
-// migrations table, so the runtime role never needs DDL. The connecting
+// then grants that role DML on every sc_* table, SELECT on the
+// migrations table and the rights in runtimeExtraGrants, so the runtime role never needs DDL. The connecting
 // role needs DDL rights (the migrate role in docs/postgres.md).
 func (d *DB) Migrate(ctx context.Context, runtimeRole string) (MigrateResult, error) {
 	var res MigrateResult
@@ -124,7 +125,12 @@ func (d *DB) Migrate(ctx context.Context, runtimeRole string) (MigrateResult, er
 // SELECT on the migrations table. GRANT is idempotent, so a re-run changes
 // nothing.
 func (d *DB) grantRuntime(ctx context.Context, role string) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'sc\_%' ORDER BY tablename`)
+	// Partitions are left out: the runtime role reads and writes them
+	// through their parent table, and monthly partitions appear after
+	// migrate runs anyway (sc_ensure_month).
+	rows, err := d.pool.Query(ctx, `SELECT c.relname::text FROM pg_class c
+ WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.relname LIKE 'sc\_%'
+ ORDER BY c.relname`)
 	if err != nil {
 		return nil, d.wrap("grant: list tables", err)
 	}
@@ -146,14 +152,34 @@ func (d *DB) grantRuntime(ctx context.Context, role string) ([]string, error) {
 	if _, err := tx.Exec(ctx, "GRANT SELECT ON "+pgx.Identifier{MigrationsTable}.Sanitize()+" TO "+r); err != nil {
 		return nil, d.wrap("grant "+MigrationsTable, err)
 	}
+	// Ingest creates monthly partitions through sc_ensure_month, which runs
+	// with the migrate role's rights, and reads the DEFAULT partitions
+	// directly to count rows that should never land there.
+	for _, g := range runtimeExtraGrants {
+		if _, err := tx.Exec(ctx, "GRANT "+g+" TO "+r); err != nil {
+			return nil, d.wrap("grant "+g, err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, d.wrap("grant", err)
 	}
 	if d.tel != nil {
-		d.tel.RuntimeGrants.Add(uint64(len(tables)) + 1)
+		d.tel.RuntimeGrants.Add(uint64(len(tables) + 1 + len(runtimeExtraGrants)))
 	}
 	return append(tables, MigrationsTable), nil
 }
+
+// runtimeExtraGrants are the runtime role's rights beyond DML on the sc_*
+// tables and SELECT on the migrations table.
+var runtimeExtraGrants = []string{
+	"EXECUTE ON FUNCTION sc_ensure_month(date)",
+	"SELECT ON sc_timeline_rows_default",
+	"SELECT ON sc_sts_sessions_default",
+}
+
+// RuntimeExtraGrants lists the runtime role's rights beyond DML, for
+// `db migrate` to print.
+func RuntimeExtraGrants() []string { return slices.Clone(runtimeExtraGrants) }
 
 // CheckSchema returns ErrSchemaBehind when the database lacks a migration
 // this binary ships. It only reads, so the runtime role can run it at

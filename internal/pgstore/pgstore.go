@@ -1,7 +1,9 @@
 // Package pgstore is SimpleChange's Postgres store: connected AWS
-// accounts, per-stream ingest cursors and the per-organisation store
-// generation (ADR-0005, docs/postgres.md). The timeline rows move here
-// later; until then the JSONL snapshot stays the only timeline store.
+// accounts, per-stream ingest cursors, the per-organisation store
+// generation, and the timeline itself (rows, STS sessions and coverage,
+// behind store.Store) (ADR-0005, docs/postgres.md). Commands use it when a
+// database URL is configured; otherwise the JSONL snapshot stays the
+// timeline store.
 //
 // Every table leads with org_id and every method takes the organisation,
 // so no query can read across organisations by accident.
@@ -14,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,6 +61,11 @@ type DB struct {
 	opts Options
 	tel  *Telemetry
 	url  string // kept only to redact it from errors; never printed
+
+	// months holds the months (YYYY-MM-01) whose partitions this process
+	// has seen created, so sc_ensure_month runs once per month per process.
+	monthsMu sync.Mutex
+	months   map[string]bool
 }
 
 // Open connects to the database at rawURL and checks that it answers. It

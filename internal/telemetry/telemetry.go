@@ -191,6 +191,8 @@ type Run struct {
 	Started time.Time `json:"started_at"`
 	Version string    `json:"version"`
 	Machine Machine   `json:"machine"`
+	// PeakRSSBytes is the process's peak resident memory, read at exit.
+	PeakRSSBytes uint64 `json:"peak_rss_bytes,omitempty"`
 }
 
 // Machine is where the run happened.
@@ -274,7 +276,7 @@ type Summary struct {
 	Serve *ServeSummary `json:"serve,omitempty"`
 	// Store says where the command keeps its state (backend) and, for
 	// Postgres, the store counters (documented with the pgstore package's
-	// fields).
+	// fields, and the batch and read counters with StoreFields).
 	Store map[string]any `json:"store,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.

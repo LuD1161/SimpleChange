@@ -135,3 +135,32 @@ func TestBuildVersionPrefersReleaseVersion(t *testing.T) {
 		t.Errorf("release build: %s", v)
 	}
 }
+
+func TestStoreCounters(t *testing.T) {
+	var off *Store
+	off.Batch(3, time.Second)
+	off.EntityRead(time.Second)
+	if off.Snapshot() != nil {
+		t.Error("nil store counters gave a snapshot")
+	}
+	s := &Store{}
+	s.Batch(500, 3*time.Microsecond)
+	s.Batch(2, -time.Second)
+	s.EntityRead(time.Hour)
+	got := s.Snapshot()
+	if got["batches"] != uint64(2) || got["batch_rows"] != uint64(502) || got["batch_latency_us_sum"] != uint64(3) || got["entity_reads"] != uint64(1) {
+		t.Errorf("snapshot %v", got)
+	}
+	if h := got["batch_latency_us_histogram"].(map[string]uint64); h["lt_1"] != 1 || h["lt_4"] != 1 {
+		t.Errorf("batch histogram %v", h)
+	}
+	if h := got["entity_read_latency_us_histogram"].(map[string]uint64); h["ge_67108864"] != 1 {
+		t.Errorf("read histogram %v", h)
+	}
+	if len(StoreFields()) == 0 {
+		t.Error("no store fields documented")
+	}
+	if PeakRSSBytes() == 0 {
+		t.Error("peak RSS not read")
+	}
+}

@@ -11,8 +11,8 @@ Usage:
   simple-change timeline export  Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.
   simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
-  simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading.
-  simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation) with the migrations built into the binary.
+  simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
+  simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary.
   simple-change version          print the build version and rule-set version
 
 Run `simple-change <command> -h` for a command's flags.
@@ -27,12 +27,16 @@ simple-events generate --out - | simple-change timeline ingest --in -
 ```
 
 ```text
+  -batch-size int
+    	events written to the store per batch; on Postgres each batch is one transaction (default 500)
   -checkpoint duration
     	with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130
   -checkpoint-records int
     	with --in -: also save after this many records; 0 turns it off
   -cpuprofile string
     	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -in value
     	input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
   -late-grace duration
@@ -70,6 +74,8 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
     	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -entity string
     	subject as the source names it, for example an ARN (required)
   -event string
@@ -102,6 +108,8 @@ simple-change timeline export --out pred.jsonl
 ```text
   -cpuprofile string
     	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
   -out string
@@ -125,6 +133,8 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
     	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
   -out string
@@ -150,6 +160,8 @@ simple-change timeline find --fp fp:3f9c
 ```text
   -cpuprofile string
     	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -fp string
     	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
   -org string
@@ -162,7 +174,7 @@ simple-change timeline find --fp fp:3f9c
 
 ## simple-change serve
 
-Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
+Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
 
 ```bash
 simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained
@@ -177,6 +189,8 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
     	config file (docs/config.md): the Terraform states that say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -min-confidence string
     	lowest attribution confidence that counts as explained: low, medium or high (default "medium")
   -org string
@@ -195,7 +209,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
 
 ## simple-change db migrate
 
-Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation) with the migrations built into the binary. Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).
+Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary. Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).
 
 ```bash
 SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate
