@@ -1,0 +1,43 @@
+variable "platform_principal_arn" {
+  description = "ARN of the Simplified Security platform principal allowed to assume this role (e.g. arn:aws:iam::111111111111:role/SimplifiedSecurityPlatform)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(root|role/.+|user/.+)$", var.platform_principal_arn))
+    error_message = "Must be an IAM principal ARN: account root, a role, or a user."
+  }
+}
+
+variable "external_id" {
+  description = "External ID unique to this account. Required: the role can only be assumed when this exact value is presented (confused-deputy protection)."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@:/_-]{8,256}$", var.external_id))
+    error_message = "External ID must be 8-256 chars: letters, digits, and + = , . @ : / _ - only."
+  }
+}
+
+variable "role_name" {
+  description = "Name of the IAM role to create."
+  type        = string
+  default     = "SimplifiedSecurityIngest"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.role_name))
+    error_message = "Role name must be 1-64 chars matching IAM's allowed set."
+  }
+}
+
+variable "trail_bucket_arn" {
+  description = "Optional. ARN of the S3 bucket holding delivered CloudTrail logs. Empty grants no S3 access."
+  type        = string
+  default     = ""
+}
+
+variable "tfstate_bucket_arn" {
+  description = "Optional. ARN of the S3 bucket holding Terraform state. Empty grants no S3 access."
+  type        = string
+  default     = ""
+}

@@ -1,0 +1,147 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >-
+  Simplified Security read-only ingest role. Grants our platform a role it can
+  assume (with a required external ID) to read CloudTrail management history and,
+  optionally, a trail S3 bucket and a Terraform state bucket. The role has no
+  write, modify, or delete permissions of any kind.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Trust (who may assume this role)
+        Parameters:
+          - PlatformPrincipalArn
+          - ExternalId
+      - Label:
+          default: Role
+        Parameters:
+          - RoleName
+      - Label:
+          default: Optional S3 read access
+        Parameters:
+          - TrailBucketArn
+          - TfStateBucketArn
+    ParameterLabels:
+      PlatformPrincipalArn:
+        default: Platform principal ARN (given to you by Simplified Security)
+      ExternalId:
+        default: External ID (unique to your account; given to you)
+      RoleName:
+        default: Role name to create
+      TrailBucketArn:
+        default: CloudTrail S3 bucket ARN (optional)
+      TfStateBucketArn:
+        default: Terraform state S3 bucket ARN (optional)
+
+Parameters:
+  PlatformPrincipalArn:
+    Type: String
+    Description: >-
+      The ARN of the Simplified Security platform principal allowed to assume
+      this role. Example: arn:aws:iam::111111111111:role/SimplifiedSecurityPlatform
+    AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:(root|role/.+|user/.+)$"
+    ConstraintDescription: Must be an IAM principal ARN (account root, a role, or a user).
+
+  ExternalId:
+    Type: String
+    Description: >-
+      The external ID unique to your account. Required: the role can only be
+      assumed when this exact value is presented, which stops a confused-deputy
+      attack. Given to you by Simplified Security.
+    MinLength: 8
+    MaxLength: 256
+    AllowedPattern: "^[A-Za-z0-9+=,.@:/_-]+$"
+    NoEcho: true
+    ConstraintDescription: "8-256 characters; letters, digits, and + = , . @ : / _ - only."
+
+  RoleName:
+    Type: String
+    Description: Name of the IAM role to create.
+    Default: SimplifiedSecurityIngest
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+
+  TrailBucketArn:
+    Type: String
+    Description: >-
+      Optional. ARN of the S3 bucket that holds delivered CloudTrail logs. Leave
+      blank to grant no S3 access. Example: arn:aws:s3:::example-cloudtrail-bucket
+    Default: ""
+
+  TfStateBucketArn:
+    Type: String
+    Description: >-
+      Optional. ARN of the S3 bucket that holds Terraform state. Leave blank to
+      grant no S3 access. Example: arn:aws:s3:::example-tfstate-bucket
+    Default: ""
+
+Conditions:
+  HasTrailBucket: !Not [!Equals [!Ref TrailBucketArn, ""]]
+  HasTfStateBucket: !Not [!Equals [!Ref TfStateBucketArn, ""]]
+
+Resources:
+  IngestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: >-
+        Read-only role for Simplified Security change-ingest (CloudTrail only).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref PlatformPrincipalArn
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ExternalId
+      Policies:
+        - PolicyName: cloudtrail-read
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CloudTrailManagementRead
+                Effect: Allow
+                Action:
+                  - cloudtrail:LookupEvents
+                  - cloudtrail:DescribeTrails
+                  - cloudtrail:GetTrailStatus
+                Resource: "*"
+              - !If
+                - HasTrailBucket
+                - Sid: TrailBucketGet
+                  Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub "${TrailBucketArn}/*"
+                - !Ref AWS::NoValue
+              - !If
+                - HasTrailBucket
+                - Sid: TrailBucketList
+                  Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Ref TrailBucketArn
+                - !Ref AWS::NoValue
+              - !If
+                - HasTfStateBucket
+                - Sid: TfStateBucketGet
+                  Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub "${TfStateBucketArn}/*"
+                - !Ref AWS::NoValue
+              - !If
+                - HasTfStateBucket
+                - Sid: TfStateBucketList
+                  Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Ref TfStateBucketArn
+                - !Ref AWS::NoValue
+
+Outputs:
+  RoleArn:
+    Description: >-
+      ARN of the created role. Paste this back into Simplified Security to finish
+      onboarding.
+    Value: !GetAtt IngestRole.Arn
