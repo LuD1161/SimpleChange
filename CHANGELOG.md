@@ -29,6 +29,7 @@ Found by checking timelines by hand against the public flaws.cloud CloudTrail da
 - **A parent write sets the paths under it.** An `UpdateLoginProfile` after `CreateLoginProfile` now shows its before as set by that row, value not in the log, instead of "none (not set at create)". The same holds for an access key's status after the key's create.
 - **Failed calls in the second of a delete or create** are placed in that lifetime and flagged `order_ambiguous`, instead of shown outside any lifetime.
 - **Denied calls keep their target.** An `AccessDenied` record has no `requestParameters`; the resource in its standard authorization error now names the subject (`subject_from: errorMessage`), instead of the row being dropped or, for `CreateAccessKey` and `DeleteAccessKey`, put on the caller's own timeline.
+- **Changes AWS makes itself are classified** (rule set v13). `AutomatedDefaultVpcCreation`, AWS creating a region's default VPC, is a create row on the VPC, its id read from `serviceEventDetails`. `SharedSnapshotVolumeCreated`, a notice that another account made a volume from a snapshot this account shares, is not a change here. Neither is counted as unclassified any more.
 
 ### Changed
 

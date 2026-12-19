@@ -34,6 +34,9 @@ type Record struct {
 	RequestParameters   map[string]any `json:"requestParameters"`
 	ResponseElements    map[string]any `json:"responseElements"`
 	AdditionalEventData map[string]any `json:"additionalEventData"`
+	// ServiceEventDetails is the body of an AwsServiceEvent (eventType), a
+	// change AWS made on its own rather than an API call.
+	ServiceEventDetails map[string]any `json:"serviceEventDetails"`
 	// SessionCredentialFromConsole is top-level since eventVersion 1.08 and
 	// present only when true (as the string "true").
 	SessionCredentialFromConsole string `json:"sessionCredentialFromConsole"`

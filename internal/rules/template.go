@@ -31,7 +31,9 @@ type step struct {
 var scalarRoots = map[string]bool{"partition": true, "recipientAccountId": true, "awsRegion": true, "userIdentity.arn": true}
 
 // mapRoots are the record's free-form bodies.
-var mapRoots = map[string]bool{"requestParameters": true, "responseElements": true, "additionalEventData": true}
+// serviceEventDetails is the body of an AwsServiceEvent, a change AWS made itself (such as
+// AutomatedDefaultVpcCreation).
+var mapRoots = map[string]bool{"requestParameters": true, "responseElements": true, "additionalEventData": true, "serviceEventDetails": true}
 
 // ParsePath parses a field reference.
 func ParsePath(s string) (*Path, error) {
@@ -40,7 +42,7 @@ func ParsePath(s string) (*Path, error) {
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 || !mapRoots[parts[0]] {
-		return nil, fmt.Errorf("path %q must be one of %v or start with requestParameters, responseElements or additionalEventData", s, keys(scalarRoots))
+		return nil, fmt.Errorf("path %q must be one of %v or start with requestParameters, responseElements, additionalEventData or serviceEventDetails", s, keys(scalarRoots))
 	}
 	p := &Path{text: s, root: parts[0]}
 	for _, part := range parts[1:] {
@@ -93,6 +95,8 @@ func (p *Path) Values(rec *cloudtrail.Record) []any {
 		m = rec.RequestParameters
 	case "responseElements":
 		m = rec.ResponseElements
+	case "serviceEventDetails":
+		m = rec.ServiceEventDetails
 	default:
 		m = rec.AdditionalEventData
 	}

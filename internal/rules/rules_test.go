@@ -14,7 +14,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v12+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v13+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -306,6 +306,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v10": "d8b8cda5a56b",
 	"aws.cloudtrail/v11": "c6b7bf968e28",
 	"aws.cloudtrail/v12": "29802fec8099",
+	"aws.cloudtrail/v13": "b75cbeec68b7",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -458,7 +459,10 @@ func TestIAMPath(t *testing.T) {
 // create and delete are used only on the noun the call creates or deletes.
 // The check here is mechanical: a create or delete row must come from a call
 // whose name starts with a create or delete verb and names the row's entity
-// type (CreateAccessKey and iam_access_key, RunInstances and ec2_instance).
+// type (CreateAccessKey and iam_access_key, RunInstances and ec2_instance),
+// or, for a change AWS makes itself (an AwsServiceEvent), whose name has the
+// noun followed by Creation or Deletion (AutomatedDefaultVpcCreation and
+// ec2_vpc).
 // A create written on a parent (CreateLoginProfile as create on the user)
 // fails it, since that would split the parent's history in two.
 func TestCreateDeleteOnTheirNoun(t *testing.T) {
@@ -472,9 +476,11 @@ func TestCreateDeleteOnTheirNoun(t *testing.T) {
 				}
 				verbs := map[string][]string{"create": {"Create", "Run", "Import"}, "delete": {"Delete", "Terminate"}}[action]
 				_, noun, _ := strings.Cut(r.EntityType, "_")
+				noun = strings.ReplaceAll(noun, "_", "")
 				name := strings.ToLower(e.EventName)
-				if !slices.ContainsFunc(verbs, func(v string) bool { return strings.HasPrefix(e.EventName, v) }) ||
-					!strings.Contains(name, strings.ReplaceAll(noun, "_", "")) {
+				byVerb := slices.ContainsFunc(verbs, func(v string) bool { return strings.HasPrefix(e.EventName, v) }) && strings.Contains(name, noun)
+				byService := strings.Contains(name, noun+map[string]string{"create": "creation", "delete": "deletion"}[action])
+				if !byVerb && !byService {
 					bad = append(bad, e.EventName+" "+action+" on "+r.EntityType)
 				}
 			}
@@ -492,5 +498,31 @@ func TestCreateDeleteOnTheirNoun(t *testing.T) {
 	}
 	if bad := check(mutated); !slices.Equal(bad, []string{"CreateLoginProfile create on iam_user"}) {
 		t.Errorf("mutated rule set: %v, want the CreateLoginProfile row caught", bad)
+	}
+}
+
+// T100: two AwsServiceEvents EC2 writes on its own. AutomatedDefaultVpcCreation
+// is AWS creating a region's default VPC: a create row on the VPC, its id from
+// serviceEventDetails. SharedSnapshotVolumeCreated tells the snapshot's owner
+// that another account made a volume from a shared snapshot: nothing in this
+// account changed. Records are synthetic, in the shape SimpleEvents writes.
+func TestAWSServiceEvents(t *testing.T) {
+	rs := MustDefault()
+	const head = `{"eventVersion":"1.11","eventID":"e","eventTime":"2026-10-25T19:46:58Z","awsRegion":"us-east-1","recipientAccountId":"111111111111","eventType":"AwsServiceEvent","readOnly":false,"managementEvent":true,"eventSource":"ec2.amazonaws.com","userIdentity":{"accountId":"111111111111","invokedBy":"ec2.amazonaws.com"},"requestParameters":null,"responseElements":null,`
+	ev := rs.Lookup("ec2.amazonaws.com", "AutomatedDefaultVpcCreation")
+	if ev == nil || !ev.Change {
+		t.Fatal("AutomatedDefaultVpcCreation is not a change")
+	}
+	built, errs := ev.Build(rec(t, head+`"eventName":"AutomatedDefaultVpcCreation","serviceEventDetails":{"vpcId":"vpc-0ff12e5f92dfb630d"}}`), nil)
+	if len(errs) != 0 || len(built) != 1 || built[0].Subject != "arn:aws:ec2:us-east-1:111111111111:vpc/vpc-0ff12e5f92dfb630d" ||
+		built[0].EntityType != "ec2_vpc" || cmp.Or(built[0].Action, ev.Action) != "create" {
+		t.Errorf("AutomatedDefaultVpcCreation: %+v %v", built, errs)
+	}
+	// No vpcId: no row, and an error says why, rather than a row for no VPC.
+	if built, errs := ev.Build(rec(t, head+`"eventName":"AutomatedDefaultVpcCreation","serviceEventDetails":{}}`), nil); len(built) != 0 || len(errs) == 0 {
+		t.Errorf("no vpcId: %+v %v", built, errs)
+	}
+	if ev := rs.Lookup("ec2.amazonaws.com", "SharedSnapshotVolumeCreated"); ev == nil || ev.Change {
+		t.Error("SharedSnapshotVolumeCreated must be classified, as not a change")
 	}
 }
