@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
@@ -26,6 +27,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/ids"
 	"github.com/LuD1161/SimpleChange/internal/ingest"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/server"
@@ -276,6 +278,7 @@ func Commands() []*Command {
 			},
 			run: runServe,
 		},
+		dbMigrateCommand(),
 	}
 }
 
@@ -306,6 +309,11 @@ type env struct {
 	tfStates []tfstate.State
 	// serve is the serve command's counters, added to its summary line.
 	serve *telemetry.ServeSummary
+	// backend is where the command keeps its state: "postgres" for a
+	// command that uses the database, else the JSONL snapshot. pgTel holds
+	// the Postgres store counters of such a command.
+	backend string
+	pgTel   *pgstore.Telemetry
 }
 
 // Usage is the top-level help text.
@@ -380,7 +388,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func(
 		_, _ = fmt.Fprintf(stderr, "simple-change %s: unexpected argument %q\n", cmd.Name, fs.Arg(0))
 		return 2
 	}
-	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, now: now, args: args, command: cmd.Name, started: now(), rules: rs,
+	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, now: now, args: redactArgs(args), command: cmd.Name, started: now(), rules: rs,
 		log: slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	c := commonOf(opts)
 	if c.cpuprofile != "" {
@@ -427,6 +435,8 @@ func commonOf(o any) *common {
 	case *attributeOpts:
 		return &v.common
 	case *serveOpts:
+		return &v.common
+	case *dbMigrateOpts:
 		return &v.common
 	}
 	panic("cli: unknown options type")
@@ -502,6 +512,11 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 		s.TerraformStates = e.tfStates
 	}
 	s.Serve = e.serve
+	s.Store = map[string]any{"backend": "jsonl"}
+	if e.backend != "" {
+		s.Store["backend"] = e.backend
+	}
+	maps.Copy(s.Store, e.pgTel.Snapshot())
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}

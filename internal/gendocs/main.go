@@ -18,6 +18,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/cli"
 	"github.com/LuD1161/SimpleChange/internal/config"
+	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/server"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -197,7 +198,7 @@ func Telemetry() string {
 	fmt.Fprintf(&b, "# Telemetry\n\nEvery `simple-change` command except `version` appends one JSON line (schema `%s`) to `--telemetry` (default `%s`) when it exits. Counters are in-memory atomics; nothing is written per event and nothing is sent anywhere. `--telemetry off` disables it, `-` writes the line to stderr.\n\n", telemetry.SchemaVersion, cli.DefaultTelemetry)
 	b.WriteString("Each line records its inputs so the numbers can be regenerated: `run.run_id`, `run.command`, `run.args`, `run.version` (VCS revision), `run.machine` (OS, architecture, CPUs, Go version; never the hostname), `normalizer_version` and `ingest_mode`.\n\n")
 	b.WriteString("| Field | Meaning |\n|---|---|\n")
-	for _, f := range slices.Concat(telemetry.Fields(), attrib.TelemetryFields(), tfstate.TelemetryFields()) {
+	for _, f := range slices.Concat(telemetry.Fields(), attrib.TelemetryFields(), tfstate.TelemetryFields(), pgstore.TelemetryFields()) {
 		fmt.Fprintf(&b, "| `%s` | %s |\n", f[0], cell(f[1]))
 	}
 	fmt.Fprintf(&b, "\n## Onboarding log\n\nThe time-to-first-insight metric lives in `%s`, beside the state file: one JSON line (schema `%s`) per event, at most one of each event per org. `timeline ingest` writes `connected` the first time it runs for an org; `serve` writes `first_unexplained_shown` the first time the page or the API shows that org an unexplained change. `--telemetry off` writes neither. Nothing is sent anywhere.\n\n", cli.OnboardingFile, telemetry.OnboardingSchema)
@@ -218,6 +219,7 @@ func Config() string {
 	for _, f := range config.Fields() {
 		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", f[0], f[1], cell(f[2]))
 	}
+	fmt.Fprintf(&b, "\n## Database\n\nThe `database` keys tune the Postgres connection of `simple-change db migrate` (docs/postgres.md). The database URL is not a config key: it carries a password, so it comes from `%s` (or `--db`) and is never logged or written to telemetry.\n", pgstore.URLEnv)
 	b.WriteString("\n## Terraform state index\n\nThe states are read once, when a command that attributes starts (`serve` reads them at start and does not re-read them while it runs; a scheduled refresh is later work). A state that cannot be read or parsed fails the command: skipping it would turn its resources into false \"not in code\" answers. Only state format version 4 (Terraform 0.12 and later) is read.\n\n")
 	b.WriteString("Of each managed `aws_*` resource instance the index keeps its type, its address (such as `module.net.aws_security_group.web[\"a\"]`), its `arn` and its `id`, plus each state's serial and lineage. Every other attribute is skipped while the JSON is decoded and never held, logged or written; an `arn` or `id` the state marks sensitive is dropped too. Data sources are not indexed: Terraform reads them but does not manage them.\n\n")
 	b.WriteString("A changed resource is looked up by its ARN, normalised as timeline subjects are (an IAM role's path is ignored, since CloudTrail rows name roles without it). When the state has no `arn` for it, these types are matched by Terraform type and id, within the accounts their state covers:\n\n| ARN service | ARN resource prefix | Terraform type |\n|---|---|---|\n")

@@ -1,0 +1,79 @@
+package pgstore
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+// Telemetry holds the Postgres store counters of one run, in memory, for
+// the run's summary line (docs/telemetry.md). Nothing is written per call.
+// All methods accept a nil receiver and then do nothing.
+type Telemetry struct {
+	MigrationsApplied atomic.Uint64 // migrations db migrate applied
+	SchemaVersion     atomic.Int64  // schema version after db migrate
+	RuntimeGrants     atomic.Uint64 // tables the runtime role was granted rights on
+	AccountUpserts    atomic.Uint64 // accounts inserted or updated
+	GenerationBumps   atomic.Uint64 // org generation increments
+
+	// Cursor saves happen once per page read, not per event, so a
+	// mutex-guarded map is cheap enough here.
+	mu              sync.Mutex
+	cursorSaves     map[string]uint64 // scope -> successful saves
+	cursorSaveFails uint64
+}
+
+func (t *Telemetry) cursorSave(scope string, failed bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if failed {
+		t.cursorSaveFails++
+		return
+	}
+	if t.cursorSaves == nil {
+		t.cursorSaves = map[string]uint64{}
+	}
+	t.cursorSaves[scope]++
+}
+
+// Snapshot is the counters for the summary line's store object; nil for a
+// nil receiver.
+func (t *Telemetry) Snapshot() map[string]any {
+	if t == nil {
+		return nil
+	}
+	s := map[string]any{
+		"migrations_applied": t.MigrationsApplied.Load(),
+		"runtime_grants":     t.RuntimeGrants.Load(),
+		"account_upserts":    t.AccountUpserts.Load(),
+		"generation_bumps":   t.GenerationBumps.Load(),
+	}
+	if v := t.SchemaVersion.Load(); v > 0 {
+		s["schema_version"] = v
+	}
+	t.mu.Lock()
+	saves := make(map[string]uint64, len(t.cursorSaves))
+	for k, v := range t.cursorSaves {
+		saves[k] = v
+	}
+	s["cursor_save_errors"] = t.cursorSaveFails
+	t.mu.Unlock()
+	s["cursor_saves"] = saves
+	return s
+}
+
+// TelemetryFields documents the counters, for docs/telemetry.md.
+func TelemetryFields() [][2]string {
+	return [][2]string{
+		{"store.backend", "Where the command keeps its state: `jsonl` (the snapshot file) or `postgres`. Every summary line has it."},
+		{"store.migrations_applied", "Postgres only: migrations `db migrate` applied in this run; 0 when the schema was already current."},
+		{"store.schema_version", "Postgres only: the schema version after `db migrate`."},
+		{"store.runtime_grants", "Postgres only: tables `db migrate` granted the runtime role (`database.runtime_role`) rights on."},
+		{"store.account_upserts", "Postgres only: connected AWS accounts inserted or updated."},
+		{"store.cursor_saves.<scope>", "Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`)."},
+		{"store.cursor_save_errors", "Postgres only: cursor saves that failed."},
+		{"store.generation_bumps", "Postgres only: increments of the organisation's store generation (one per committed write batch)."},
+	}
+}

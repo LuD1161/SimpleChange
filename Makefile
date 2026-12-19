@@ -48,3 +48,4 @@ bench:
 	go test -run '^$$' -bench BenchmarkIngest -benchtime 3s -count 6 ./internal/ingest
 	go test -run '^$$' -bench BenchmarkAttribute -benchtime 3s -count 6 ./internal/attrib
 	go test -run '^$$' -bench BenchmarkLookup -benchtime 1s -count 6 ./internal/tfstate
+	go test -run '^$$' -bench BenchmarkSaveCursor -benchtime 2s -count 6 ./internal/pgstore # skipped without SIMPLE_CHANGE_TEST_DATABASE_URL

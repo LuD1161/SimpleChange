@@ -12,7 +12,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/tfstate"
 )
@@ -24,6 +26,78 @@ const Default = ".simple-change/config.json"
 // Config is the whole file.
 type Config struct {
 	Terraform Terraform `json:"terraform"`
+	Database  Database  `json:"database"`
+}
+
+// Database tunes the Postgres connection (docs/postgres.md). The database
+// URL is never a config key: it holds a password, so it comes from the
+// environment (or --db).
+type Database struct {
+	// MaxConns caps the connection pool; 0 uses DefaultMaxConns.
+	MaxConns int32 `json:"max_conns"`
+	// ConnectTimeout bounds one connection attempt, as a Go duration.
+	ConnectTimeout string `json:"connect_timeout"`
+	// MigrateLockTimeout bounds the wait for another `db migrate` to finish.
+	MigrateLockTimeout string `json:"migrate_lock_timeout"`
+	// RuntimeRole is granted DML on the sc_* tables after each migrate.
+	RuntimeRole string `json:"runtime_role"`
+}
+
+// Database defaults, used when a key is absent.
+const (
+	DefaultMaxConns           = 4
+	DefaultConnectTimeout     = 10 * time.Second
+	DefaultMigrateLockTimeout = time.Minute
+)
+
+// Timeouts returns the connect and migrate-lock timeouts, defaults filled
+// in. Parse has already validated both.
+func (d Database) Timeouts() (connect, migrateLock time.Duration) {
+	connect, _ = durationOr(d.ConnectTimeout, DefaultConnectTimeout)
+	migrateLock, _ = durationOr(d.MigrateLockTimeout, DefaultMigrateLockTimeout)
+	return connect, migrateLock
+}
+
+// Conns is MaxConns, or DefaultMaxConns when unset.
+func (d Database) Conns() int32 {
+	if d.MaxConns <= 0 {
+		return DefaultMaxConns
+	}
+	return d.MaxConns
+}
+
+func durationOr(s string, def time.Duration) (time.Duration, error) {
+	if s == "" {
+		return def, nil
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if v <= 0 {
+		return 0, errors.New("must be positive")
+	}
+	return v, nil
+}
+
+// roleName is a plain Postgres role name; anything else is refused rather
+// than quoted, so the config cannot smuggle SQL into a GRANT.
+var roleName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+func (d Database) validate() error {
+	if d.MaxConns < 0 {
+		return errors.New("database.max_conns must not be negative")
+	}
+	if _, err := durationOr(d.ConnectTimeout, DefaultConnectTimeout); err != nil {
+		return fmt.Errorf("database.connect_timeout %q: %w", d.ConnectTimeout, err)
+	}
+	if _, err := durationOr(d.MigrateLockTimeout, DefaultMigrateLockTimeout); err != nil {
+		return fmt.Errorf("database.migrate_lock_timeout %q: %w", d.MigrateLockTimeout, err)
+	}
+	if d.RuntimeRole != "" && !roleName.MatchString(d.RuntimeRole) {
+		return fmt.Errorf("database.runtime_role %q: want a lower-case role name (letters, digits, _)", d.RuntimeRole)
+	}
+	return nil
 }
 
 // Terraform configures the Terraform state index.
@@ -39,6 +113,10 @@ func Fields() [][3]string {
 		{"terraform.states[].source", "string", "A local path (relative paths are relative to the config file's folder) or `s3://bucket/key` for a state in an S3 backend. S3 is read with GetObject only, with the AWS SDK default credential chain (environment, shared config and credentials files, SSO, web identity, container and instance roles)."},
 		{"terraform.states[].region", "string", "The S3 bucket's region, for `s3://` sources. Empty uses the SDK default (`AWS_REGION`, then the profile's region)."},
 		{"terraform.states[].accounts", "list of strings", "The 12-digit AWS account ids the state covers. A change in a covered account whose resource is not in any state is `managed_in_code: no`; a change in an account no state covers stays `unknown`. Omitted, the accounts are taken from the account field of the ARNs in the state, which misses an account whose resources in state all lack one (S3 buckets): list it then. List every state that manages a covered account: a state left out makes its resources read `managed_in_code: no`."},
+		{"database.max_conns", "integer", "Most connections SimpleChange opens to Postgres at once. Default 4."},
+		{"database.connect_timeout", "duration", "How long one connection attempt may take before the command fails, as a Go duration (`10s`, `1m`). Default `10s`."},
+		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
+		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table and `SELECT` on `schema_migrations` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
 	}
 }
 
@@ -82,7 +160,7 @@ func Parse(r io.Reader, c *Config) error {
 			return err
 		}
 	}
-	return nil
+	return c.Database.validate()
 }
 
 // Example is a complete config file, for the docs.
@@ -92,6 +170,12 @@ const Example = `{
       {"source": "states/network.tfstate"},
       {"source": "s3://example-tfstate/prod/terraform.tfstate", "region": "us-east-1", "accounts": ["111111111111"]}
     ]
+  },
+  "database": {
+    "max_conns": 4,
+    "connect_timeout": "10s",
+    "migrate_lock_timeout": "1m",
+    "runtime_role": "simplechange_runtime"
   }
 }
 `

@@ -1,0 +1,100 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/config"
+	"github.com/LuD1161/SimpleChange/internal/pgstore"
+)
+
+// dbMigrateOpts are the flags of `db migrate`. It reads no timeline state,
+// so of the common flags it takes only --telemetry and --cpuprofile.
+type dbMigrateOpts struct {
+	common
+	db     string
+	config string
+}
+
+func dbMigrateCommand() *Command {
+	return &Command{
+		Name: "db migrate",
+		Summary: "Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation) with the migrations built into the binary. " +
+			"Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).",
+		Example: pgstore.URLEnv + "=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate",
+		flags: func(fs *flag.FlagSet) any {
+			o := &dbMigrateOpts{}
+			fs.StringVar(&o.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
+			fs.StringVar(&o.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
+			fs.StringVar(&o.db, "db", "", "Postgres URL; overrides "+pgstore.URLEnv+". Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): the database keys tune the connection and name the runtime role to grant. A missing default file means no config")
+			return o
+		},
+		run: runDBMigrate,
+	}
+}
+
+func runDBMigrate(e *env, o any) (err error) {
+	opts := o.(*dbMigrateOpts)
+	e.backend, e.pgTel = "postgres", &pgstore.Telemetry{}
+	defer func() { e.writeTelemetry(&opts.common, "", nil, nil, err) }()
+	cfg, err := config.Load(opts.config, opts.config != config.Default)
+	if err != nil {
+		return err
+	}
+	raw, err := pgstore.ResolveURL(opts.db, os.Getenv)
+	if errors.Is(err, pgstore.ErrNoURL) {
+		return usageError{err.Error()}
+	}
+	connect, lockWait := cfg.Database.Timeouts()
+	d, err := pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: cfg.Database.Conns(), ConnectTimeout: connect, MigrateLockTimeout: lockWait, Tel: e.pgTel})
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	res, err := d.Migrate(e.ctx, cfg.Database.RuntimeRole)
+	for _, m := range res.Applied {
+		_, _ = fmt.Fprintf(e.stdout, "applied %s (%s)\n", m.File, m.Duration.Round(time.Millisecond))
+	}
+	if err != nil {
+		return err
+	}
+	if len(res.Applied) == 0 {
+		_, _ = fmt.Fprintf(e.stdout, "schema is up to date at version %d\n", res.Version)
+	} else {
+		_, _ = fmt.Fprintf(e.stdout, "schema is now at version %d\n", res.Version)
+	}
+	if len(res.Granted) > 0 {
+		_, _ = fmt.Fprintf(e.stdout, "granted %s: SELECT, INSERT, UPDATE, DELETE on %s; SELECT on %s\n",
+			cfg.Database.RuntimeRole, strings.Join(res.Granted[:len(res.Granted)-1], ", "), res.Granted[len(res.Granted)-1])
+	}
+	return nil
+}
+
+// redactedArg stands in for a flag value that must never be recorded.
+const redactedArg = "[redacted]"
+
+// redactArgs returns the command line with the value of --db replaced, so
+// the database URL (and its password) never reaches telemetry, which
+// records the arguments of every run.
+func redactArgs(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out); i++ {
+		a := out[i]
+		switch {
+		case a == "--db" || a == "-db":
+			if i+1 < len(out) {
+				out[i+1] = redactedArg
+				i++
+			}
+		case strings.HasPrefix(a, "--db=") || strings.HasPrefix(a, "-db="):
+			out[i] = a[:strings.IndexByte(a, '=')+1] + redactedArg
+		}
+	}
+	return out
+}

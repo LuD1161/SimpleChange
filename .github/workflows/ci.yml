@@ -16,8 +16,23 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    # A throwaway Postgres for the store's integration tests (docs/postgres.md).
+    # Its password exists only inside this job.
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       COVERAGE_MIN: 90
+      SIMPLE_CHANGE_TEST_DATABASE_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

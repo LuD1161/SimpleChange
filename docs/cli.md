@@ -12,6 +12,7 @@ Usage:
   simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, re-reading it as a running ingest saves, so results show while the backfill is still reading.
+  simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation) with the migrations built into the binary.
   simple-change version          print the build version and rule-set version
 
 Run `simple-change <command> -h` for a command's flags.
@@ -188,6 +189,25 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
     	how often to check the state file for new rows (default 2s)
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change db migrate
+
+Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation) with the migrations built into the binary. Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).
+
+```bash
+SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate
+```
+
+```text
+  -config string
+    	config file (docs/config.md): the database keys tune the connection and name the runtime role to grant. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	Postgres URL; overrides SIMPLE_CHANGE_DATABASE_URL. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```

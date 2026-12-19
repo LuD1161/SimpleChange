@@ -101,6 +101,14 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `terraform_state.misses` | Lookups in an account a state covers that are not in state: not managed in code. |
 | `terraform_state.unknown` | Lookups in an account no loaded state covers, or of a subject that is not an ARN: managed in code stays unknown. |
 | `terraform_states[]` | One entry per state read: source (path or s3:// URI), serial, lineage, terraform_version, instances indexed, accounts covered and whether they were derived from the state's ARNs. Never any attribute value. |
+| `store.backend` | Where the command keeps its state: `jsonl` (the snapshot file) or `postgres`. Every summary line has it. |
+| `store.migrations_applied` | Postgres only: migrations `db migrate` applied in this run; 0 when the schema was already current. |
+| `store.schema_version` | Postgres only: the schema version after `db migrate`. |
+| `store.runtime_grants` | Postgres only: tables `db migrate` granted the runtime role (`database.runtime_role`) rights on. |
+| `store.account_upserts` | Postgres only: connected AWS accounts inserted or updated. |
+| `store.cursor_saves.<scope>` | Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`). |
+| `store.cursor_save_errors` | Postgres only: cursor saves that failed. |
+| `store.generation_bumps` | Postgres only: increments of the organisation's store generation (one per committed write batch). |
 
 ## Onboarding log
 

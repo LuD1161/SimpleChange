@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, body string) string {
@@ -50,13 +51,33 @@ func TestInvalid(t *testing.T) {
 		`{"terraform":{"states":[{}]}}`:                  "needs a source",
 		`{} {}`:                                          "more than one",
 		`{"terraform":{"states":[{"source":"a","accounts":["1"]}]}}`: "12 digits",
-		`[`: "unexpected EOF",
+		`[`:                             "unexpected EOF",
+		`{"database":{"max_conns":-1}}`: "max_conns",
+		`{"database":{"connect_timeout":"soon"}}`:         "connect_timeout",
+		`{"database":{"migrate_lock_timeout":"-1s"}}`:     "must be positive",
+		`{"database":{"runtime_role":"x; DROP TABLE y"}}`: "runtime_role",
 	} {
 		if _, err := Load(write(t, body), true); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 4 {
+	if len(Fields()) != 8 {
 		t.Error("fields")
+	}
+}
+
+func TestDatabase(t *testing.T) {
+	var d Database
+	if c, l := d.Timeouts(); c != DefaultConnectTimeout || l != DefaultMigrateLockTimeout || d.Conns() != DefaultMaxConns {
+		t.Errorf("defaults: %v %v %d", c, l, d.Conns())
+	}
+	c, err := Load(write(t, Example), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = c.Database
+	d.ConnectTimeout, d.MaxConns = "3s", 9
+	if c, l := d.Timeouts(); c != 3*time.Second || l != time.Minute || d.Conns() != 9 || d.RuntimeRole != "simplechange_runtime" {
+		t.Errorf("set: %v %v %d %q", c, l, d.Conns(), d.RuntimeRole)
 	}
 }

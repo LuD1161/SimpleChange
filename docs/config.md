@@ -11,6 +11,12 @@ Settings that describe a deployment rather than one run live in a JSON file: `--
       {"source": "states/network.tfstate"},
       {"source": "s3://example-tfstate/prod/terraform.tfstate", "region": "us-east-1", "accounts": ["111111111111"]}
     ]
+  },
+  "database": {
+    "max_conns": 4,
+    "connect_timeout": "10s",
+    "migrate_lock_timeout": "1m",
+    "runtime_role": "simplechange_runtime"
   }
 }
 ```
@@ -21,6 +27,14 @@ Settings that describe a deployment rather than one run live in a JSON file: `--
 | `terraform.states[].source` | string | A local path (relative paths are relative to the config file's folder) or `s3://bucket/key` for a state in an S3 backend. S3 is read with GetObject only, with the AWS SDK default credential chain (environment, shared config and credentials files, SSO, web identity, container and instance roles). |
 | `terraform.states[].region` | string | The S3 bucket's region, for `s3://` sources. Empty uses the SDK default (`AWS_REGION`, then the profile's region). |
 | `terraform.states[].accounts` | list of strings | The 12-digit AWS account ids the state covers. A change in a covered account whose resource is not in any state is `managed_in_code: no`; a change in an account no state covers stays `unknown`. Omitted, the accounts are taken from the account field of the ARNs in the state, which misses an account whose resources in state all lack one (S3 buckets): list it then. List every state that manages a covered account: a state left out makes its resources read `managed_in_code: no`. |
+| `database.max_conns` | integer | Most connections SimpleChange opens to Postgres at once. Default 4. |
+| `database.connect_timeout` | duration | How long one connection attempt may take before the command fails, as a Go duration (`10s`, `1m`). Default `10s`. |
+| `database.migrate_lock_timeout` | duration | How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`. |
+| `database.runtime_role` | string | The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table and `SELECT` on `schema_migrations` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md). |
+
+## Database
+
+The `database` keys tune the Postgres connection of `simple-change db migrate` (docs/postgres.md). The database URL is not a config key: it carries a password, so it comes from `SIMPLE_CHANGE_DATABASE_URL` (or `--db`) and is never logged or written to telemetry.
 
 ## Terraform state index
 

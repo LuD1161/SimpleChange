@@ -272,6 +272,10 @@ type Summary struct {
 	TerraformStates any               `json:"terraform_states,omitempty"`
 	// Serve is set on `simple-change serve` lines.
 	Serve *ServeSummary `json:"serve,omitempty"`
+	// Store says where the command keeps its state (backend) and, for
+	// Postgres, the store counters (documented with the pgstore package's
+	// fields).
+	Store map[string]any `json:"store,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
 	Error string `json:"error,omitempty"`

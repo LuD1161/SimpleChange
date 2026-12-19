@@ -16,6 +16,7 @@ First release. Everything below is new.
 - **Unexplained changes page and API:** `simple-change serve` shows `% unexplained`, coverage per account and region, and the time to the first unexplained change ([docs/openapi.json](docs/openapi.json)).
 - **`timeline export`** writes predictions in the public SimpleEvents timeline format, so the ground-truth harness can score this tool (`make harness`, `make harness-all`).
 - **Local telemetry:** each run appends one line to `.simple-change/telemetry.jsonl`; nothing is sent anywhere ([docs/telemetry.md](docs/telemetry.md)). `make bench` compares ingest with telemetry on and off.
+- **Postgres store, first step:** `simple-change db migrate` creates the tables for connected AWS accounts, per-account, region and event class ingest cursors, and the store generation, from SQL built into the binary; a re-run changes nothing. The URL comes from `SIMPLE_CHANGE_DATABASE_URL` and is never logged or recorded. Separate migrate and runtime roles keep DDL away from every other command ([docs/postgres.md](docs/postgres.md), [ADR-0005](docs/adr/0005-postgres-store.md)). The timeline itself still uses the JSONL snapshot.
 - **`simple-change version`** prints the release version, or the commit for a source build, and the rule-set version.
 - **Releases:** signed checksums (cosign keyless), an SBOM per archive, and `install.sh`.
 
