@@ -26,6 +26,18 @@ There are no other actions. `cloudtrail:LookupEvents`, `DescribeTrails`, and
 when you pass `TrailBucketArn` / `TfStateBucketArn`, and only for those exact
 buckets. Omit them and the role gets no S3 access at all.
 
+**Terraform state scope.** State files can hold plaintext secrets (database
+passwords, generated keys). **SimpleChange reads only resource addresses from
+state** — never secret values — but the IAM grant should still be as narrow as
+possible. Pass `TfStateKeyPrefix` (e.g. `prod/`) to scope reads to one prefix:
+`GetObject` is then limited to `${TfStateBucketArn}/${TfStateKeyPrefix}*` and
+`ListBucket` is conditioned on `s3:prefix`.
+
+**Encrypted CloudTrail buckets.** If the trail bucket uses SSE-KMS, pass
+`TrailKmsKeyArn`. The role then gets `kms:Decrypt` on that one key only, and only
+when used through S3 (`kms:ViaService` is `s3.<region>.amazonaws.com`). Without
+it, `GetObject` on an SSE-KMS object would simply fail.
+
 ## Trust: who can assume it
 
 The role trusts **one** principal — the Simplified Security platform ARN we give

@@ -3,11 +3,12 @@
 # same permissions, no write/modify/delete actions anywhere.
 
 locals {
-  # The S3 buckets we were given read access to, if any.
-  s3_bucket_arns = compact([var.trail_bucket_arn, var.tfstate_bucket_arn])
-  s3_object_arns = [for arn in local.s3_bucket_arns : "${arn}/*"]
-  grant_s3_read  = length(local.s3_bucket_arns) > 0
+  has_trail     = var.trail_bucket_arn != ""
+  has_tfstate   = var.tfstate_bucket_arn != ""
+  has_trail_kms = var.trail_kms_key_arn != ""
 }
+
+data "aws_region" "current" {}
 
 data "aws_iam_policy_document" "assume" {
   statement {
@@ -41,22 +42,62 @@ data "aws_iam_policy_document" "ingest" {
   }
 
   dynamic "statement" {
-    for_each = local.grant_s3_read ? [1] : []
+    for_each = local.has_trail ? [1] : []
     content {
-      sid       = "S3BucketList"
+      sid       = "TrailBucketGet"
       effect    = "Allow"
-      actions   = ["s3:ListBucket"]
-      resources = local.s3_bucket_arns
+      actions   = ["s3:GetObject"]
+      resources = ["${var.trail_bucket_arn}/*"]
     }
   }
 
   dynamic "statement" {
-    for_each = local.grant_s3_read ? [1] : []
+    for_each = local.has_trail ? [1] : []
     content {
-      sid       = "S3ObjectGet"
+      sid       = "TrailBucketList"
+      effect    = "Allow"
+      actions   = ["s3:ListBucket"]
+      resources = [var.trail_bucket_arn]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.has_tfstate ? [1] : []
+    content {
+      sid       = "TfStateBucketGet"
       effect    = "Allow"
       actions   = ["s3:GetObject"]
-      resources = local.s3_object_arns
+      resources = ["${var.tfstate_bucket_arn}/${var.tfstate_key_prefix}*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.has_tfstate ? [1] : []
+    content {
+      sid       = "TfStateBucketList"
+      effect    = "Allow"
+      actions   = ["s3:ListBucket"]
+      resources = [var.tfstate_bucket_arn]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["${var.tfstate_key_prefix}*"]
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.has_trail_kms ? [1] : []
+    content {
+      sid       = "TrailBucketKmsDecrypt"
+      effect    = "Allow"
+      actions   = ["kms:Decrypt"]
+      resources = [var.trail_kms_key_arn]
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["s3.${data.aws_region.current.name}.amazonaws.com"]
+      }
     }
   }
 }

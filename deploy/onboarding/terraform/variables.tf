@@ -51,3 +51,20 @@ variable "tfstate_bucket_arn" {
     error_message = "tfstate_bucket_arn must be empty or a single S3 bucket ARN (no wildcards or paths)."
   }
 }
+
+variable "tfstate_key_prefix" {
+  description = "Optional. Key prefix inside the Terraform state bucket to scope reads to (e.g. \"prod/\"). Empty means the whole bucket. SimpleChange reads only resource addresses from state."
+  type        = string
+  default     = ""
+}
+
+variable "trail_kms_key_arn" {
+  description = "Optional. If the CloudTrail bucket is SSE-KMS encrypted, the ARN of that KMS key. Grants kms:Decrypt on that one key only, used through S3. Empty grants no KMS access."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.trail_kms_key_arn == "" || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]+$", var.trail_kms_key_arn))
+    error_message = "trail_kms_key_arn must be empty or a single KMS key ARN."
+  }
+}
