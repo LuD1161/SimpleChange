@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
@@ -31,6 +32,23 @@ const migrateLockID int64 = 0x53436d6967726174 // "SCmigrat"
 
 // ErrSchemaBehind means the database lacks migrations this binary needs.
 var ErrSchemaBehind = errors.New("the database schema is older than this binary: run `simple-change db migrate` with the migrate role")
+
+// ErrNotMigrateRole means db migrate ran as a role that may not change the
+// schema or the migrations table, such as the runtime role.
+var ErrNotMigrateRole = errors.New("this role may not change the schema: run `simple-change db migrate` as the migrate role (the one with DDL rights, docs/postgres.md)")
+
+// insufficientPrivilege is the SQLSTATE of "permission denied".
+const insufficientPrivilege = "42501"
+
+// migrateErr adds the ErrNotMigrateRole hint to a permission error, such
+// as "permission denied for table schema_migrations", and keeps the cause.
+func migrateErr(err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == insufficientPrivilege {
+		return fmt.Errorf("%w: %w", err, ErrNotMigrateRole)
+	}
+	return err
+}
 
 // Migration is one applied migration.
 type Migration struct {
@@ -104,7 +122,7 @@ func (d *DB) Migrate(ctx context.Context, runtimeRole string) (MigrateResult, er
 		d.tel.MigrationsApplied.Add(uint64(len(res.Applied)))
 	}
 	if err != nil {
-		return res, d.wrap("migrate", err)
+		return res, d.wrap("migrate", migrateErr(err))
 	}
 	if res.Version, err = p.GetDBVersion(ctx); err != nil {
 		return res, d.wrap("migrate: read schema version", err)

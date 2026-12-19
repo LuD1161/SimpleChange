@@ -72,8 +72,8 @@ func TelemetryFields() [][2]string {
 		{"store.schema_version", "Postgres only: the schema version after `db migrate`."},
 		{"store.runtime_grants", "Postgres only: tables `db migrate` granted the runtime role (`database.runtime_role`) rights on."},
 		{"store.account_upserts", "Postgres only: connected AWS accounts inserted or updated."},
-		{"store.cursor_saves.<scope>", "Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`)."},
+		{"store.cursor_saves.<scope>", "Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`). The key includes the AWS account id."},
 		{"store.cursor_save_errors", "Postgres only: cursor saves that failed."},
-		{"store.generation_bumps", "Postgres only: increments of the organisation's store generation (one per committed write batch)."},
+		{"store.generation_bumps", "Postgres only: increments of the organisation's store generation (one per write batch). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`."},
 	}
 }

@@ -28,6 +28,31 @@ type Account struct {
 	ConnectedAt time.Time
 }
 
+// accountFields has Account's fields without its methods, so String can
+// format a copy without calling itself.
+type accountFields Account
+
+// String formats the account as %+v would, with the external ID replaced
+// the way RedactURL replaces a password. The external ID is the shared
+// value the role's trust policy checks; it never belongs in logs or error
+// messages. %v, %+v and %s all use this.
+func (a Account) String() string {
+	return fmt.Sprintf("%+v", a.masked())
+}
+
+// GoString is %#v, with the external ID masked as in String.
+func (a Account) GoString() string {
+	return "pgstore.Account" + strings.TrimPrefix(fmt.Sprintf("%#v", a.masked()), "pgstore.accountFields")
+}
+
+func (a Account) masked() accountFields {
+	f := accountFields(a)
+	if f.ExternalID != "" {
+		f.ExternalID = redacted
+	}
+	return f
+}
+
 var (
 	accountID = regexp.MustCompile(`^[0-9]{12}$`)
 	// arn:<partition>:iam::<account>:role/<path/name>

@@ -201,6 +201,7 @@ func Telemetry() string {
 	for _, f := range slices.Concat(telemetry.Fields(), attrib.TelemetryFields(), tfstate.TelemetryFields(), pgstore.TelemetryFields()) {
 		fmt.Fprintf(&b, "| `%s` | %s |\n", f[0], cell(f[1]))
 	}
+	b.WriteString("\n## What a line can reveal\n\nThe line stays on the machine that ran the command: it is written only where `--telemetry` points and is never sent anywhere. Even so, treat the file as you would the state it describes. With the Postgres store, the `store.cursor_saves.<scope>` keys include the AWS account id of each stream read, and the `error` field can include the database host, port, user and database name when the database refused or dropped a connection. It never includes the database password: the password is removed from every error, including from any URL the error quotes.\n")
 	fmt.Fprintf(&b, "\n## Onboarding log\n\nThe time-to-first-insight metric lives in `%s`, beside the state file: one JSON line (schema `%s`) per event, at most one of each event per org. `timeline ingest` writes `connected` the first time it runs for an org; `serve` writes `first_unexplained_shown` the first time the page or the API shows that org an unexplained change. `--telemetry off` writes neither. Nothing is sent anywhere.\n\n", cli.OnboardingFile, telemetry.OnboardingSchema)
 	b.WriteString("| Field | Meaning |\n|---|---|\n")
 	for _, f := range telemetry.OnboardingFields() {

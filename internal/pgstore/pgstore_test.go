@@ -3,6 +3,7 @@ package pgstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -439,5 +440,160 @@ func BenchmarkSaveCursor(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// Cursor saves and generation bumps run inside a caller's transaction: a
+// rollback leaves nothing, a commit makes both visible, and the counters
+// are recorded on the transaction path as on the pool path.
+func TestCursorAndGenerationInTx(t *testing.T) {
+	d, _ := migrated(t)
+	ctx := context.Background()
+	scope, _ := Scope(acct, "us-east-1", "management")
+	c := Cursor{OrgID: org, Source: src, Scope: scope, Cursor: "page-2"}
+
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveCursorTx(ctx, tx, c); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := d.BumpGenerationTx(ctx, tx, org); err != nil || g != 1 {
+		t.Fatalf("bump in tx: %d %v", g, err)
+	}
+	// The transaction sees its own writes; the pool does not yet.
+	if got, ok, err := d.GetCursorTx(ctx, tx, org, src, scope); err != nil || !ok || got.Cursor != "page-2" {
+		t.Fatalf("read in tx: %+v %v %v", got, ok, err)
+	}
+	if list, err := d.CursorsTx(ctx, tx, org, src); err != nil || len(list) != 1 {
+		t.Fatalf("list in tx: %+v %v", list, err)
+	}
+	if g, err := d.GenerationTx(ctx, tx, org); err != nil || g != 1 {
+		t.Fatalf("generation in tx: %d %v", g, err)
+	}
+	if _, ok, _ := d.GetCursor(ctx, org, src, scope); ok {
+		t.Error("uncommitted cursor visible outside the transaction")
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := d.GetCursor(ctx, org, src, scope); err != nil || ok {
+		t.Errorf("cursor after rollback: %v %v", ok, err)
+	}
+	if g, err := d.Generation(ctx, org); err != nil || g != 0 {
+		t.Errorf("generation after rollback: %d %v", g, err)
+	}
+
+	tx, err = d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Cursor = "page-3"
+	if err := d.SaveCursorTx(ctx, tx, c); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := d.BumpGenerationTx(ctx, tx, org); err != nil || g != 1 {
+		t.Fatalf("bump after rollback: %d %v, want 1", g, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := d.GetCursor(ctx, org, src, scope); err != nil || !ok || got.Cursor != "page-3" {
+		t.Errorf("cursor after commit: %+v %v %v", got, ok, err)
+	}
+	if g, err := d.Generation(ctx, org); err != nil || g != 1 {
+		t.Errorf("generation after commit: %d %v", g, err)
+	}
+
+	// A failed statement aborts the transaction; the failure is counted.
+	tx, err = d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1/0`); err == nil {
+		t.Fatal("division by zero succeeded")
+	}
+	if err := d.SaveCursorTx(ctx, tx, c); err == nil {
+		t.Error("save in an aborted transaction succeeded")
+	}
+	if _, err := d.BumpGenerationTx(ctx, tx, org); err == nil {
+		t.Error("bump in an aborted transaction succeeded")
+	}
+	if _, _, err := d.GetCursorTx(ctx, tx, org, src, scope); err == nil {
+		t.Error("read in an aborted transaction succeeded")
+	}
+	if _, err := d.CursorsTx(ctx, tx, org, src); err == nil {
+		t.Error("list in an aborted transaction succeeded")
+	}
+	if _, err := d.GenerationTx(ctx, tx, org); err == nil {
+		t.Error("generation read in an aborted transaction succeeded")
+	}
+	_ = tx.Rollback(ctx)
+
+	// Counters count successful statements, committed or not.
+	snap := d.tel.Snapshot()
+	if snap["cursor_saves"].(map[string]uint64)[scope] != 2 || snap["generation_bumps"] != uint64(2) || snap["cursor_save_errors"] != uint64(1) {
+		t.Errorf("telemetry on the transaction path: %v", snap)
+	}
+
+	d.Close()
+	if _, err := d.Begin(ctx); err == nil {
+		t.Error("begin on a closed pool succeeded")
+	}
+}
+
+// Formatting an account never shows its external ID.
+func TestAccountStringMasksExternalID(t *testing.T) {
+	a := account(org, acct, "us-east-1")
+	a.ExternalID = "ext-id-secret-1234"
+	for _, f := range []string{"%v", "%+v", "%s", "%#v"} {
+		for _, v := range []any{a, &a} {
+			out := fmt.Sprintf(f, v)
+			if strings.Contains(out, a.ExternalID) {
+				t.Errorf("%s shows the external ID: %s", f, out)
+			}
+			if !strings.Contains(out, "xxxxx") || !strings.Contains(out, acct) || !strings.Contains(out, a.RoleARN) {
+				t.Errorf("%s: %s", f, out)
+			}
+		}
+	}
+	if out := fmt.Sprintf("%#v", a); !strings.HasPrefix(out, "pgstore.Account{") {
+		t.Errorf("%%#v type name: %s", out)
+	}
+	if a.ExternalID != "ext-id-secret-1234" {
+		t.Error("formatting changed the account")
+	}
+	empty := Account{AccountID: acct}
+	if strings.Contains(empty.String(), "xxxxx") {
+		t.Errorf("an empty external ID is shown as masked: %s", empty)
+	}
+}
+
+// db migrate as the runtime role, on a database whose migrations table it
+// has no rights on, fails with a hint to use the migrate role.
+func TestMigrateAsRuntimeRoleHints(t *testing.T) {
+	db := freshDB(t)
+	ctx := context.Background()
+	if _, err := open(t, db.migrateURL, nil).Migrate(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err := open(t, db.runtimeURL, nil).Migrate(ctx, "")
+	if err == nil {
+		t.Fatal("runtime role migrated")
+	}
+	if !errors.Is(err, ErrNotMigrateRole) || sqlState(err) != "42501" {
+		t.Errorf("want the migrate-role hint and the cause: %v (SQLSTATE %q)", err, sqlState(err))
+	}
+	for _, want := range []string{"permission denied for table " + MigrationsTable, "run `simple-change db migrate` as the migrate role"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), testCluster.runtimePW) {
+		t.Errorf("error shows the password: %v", err)
+	}
+	if e := migrateErr(errors.New("other")); errors.Is(e, ErrNotMigrateRole) {
+		t.Error("hint added to a non-permission error")
 	}
 }
