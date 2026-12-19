@@ -1,5 +1,9 @@
-# Self-contained CI (ADR-0003: SimpleChange depends on no other repo, its CI
-# included). Same checks as the org's shared go-module-ci workflow. The Go
+# The `go` job is self-contained: SimpleChange's product code and its unit
+# tests depend on no other repo. The separate `harness` job is the one
+# deliberate exception (ADR-0004): it fetches a pinned SimpleEvents release at
+# CI time only, as a test tool, to score the CloudTrail timeline against
+# generated ground truth. It is a dev/CI-time dependency, not a runtime or
+# module import, so the backbone-only rule (brief §12) still holds. The Go
 # toolchain is pinned in one place: go.mod's `toolchain` line.
 name: ci
 on:
@@ -59,3 +63,32 @@ jobs:
           go generate ./...
           git add -A
           git diff --cached --exit-code
+
+  # Ground-truth harness (ADR-0004): generate synthetic CloudTrail with a
+  # pinned SimpleEvents build, ingest it (forward and reverse), and score it.
+  # `make harness` scores the timeline and actor links (fails on any wrong
+  # merge, wrong lifetime, wrong before value, missed row, or wrong/
+  # self-asserted/missing actor link); `make harness-attribution` scores the
+  # attribution labels (ClickOps, planned-in-code, per rule). Bump
+  # SIMPLE_EVENTS_VERSION deliberately.
+  harness:
+    runs-on: ubuntu-latest
+    env:
+      # Pinned to a SimpleEvents commit, not the v0.3.1 tag (Dec 12): that tag
+      # predates the access-key entity, the three verbs, and the related/after
+      # and stopped-trail work SimpleChange now depends on, so it would score
+      # only 48 rows / 5 stories and miss regressions in exactly those. This
+      # commit scores 78 rows / 6 stories. `go install` resolves the hash to a
+      # pseudo-version. Bump deliberately as SimpleEvents moves.
+      SIMPLE_EVENTS_VERSION: aed104fd134a
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install pinned SimpleEvents (CI-time test tool)
+        run: go install github.com/LuD1161/SimpleEvents/cmd/simple-events@${SIMPLE_EVENTS_VERSION}
+      - name: Harness — timeline + actor links (score-timeline gate)
+        run: make harness SIMPLE_EVENTS_BIN="$(go env GOPATH)/bin/simple-events"
+      - name: Harness — attribution labels (ClickOps, planned-in-code, per rule)
+        run: make harness-attribution SIMPLE_EVENTS_BIN="$(go env GOPATH)/bin/simple-events"

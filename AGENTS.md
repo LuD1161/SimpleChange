@@ -15,7 +15,7 @@ Guidelines for AI agents (and humans) working in this repository.
 ## Go conventions
 
 - **Toolchain:** pinned in `go.mod` (`go` + `toolchain` lines) and used by CI. Module path `github.com/LuD1161/SimpleChange`.
-- **Quality gates (CI):** `gofmt`, `go vet`, golangci-lint, `go test -race -cover ./...` with a coverage gate, and `go generate ./... && git diff --exit-code`. Stale generated code or docs fail the build. `make check` runs them all locally.
+- **Quality gates (CI):** `gofmt`, `go vet`, golangci-lint, `go test -race -cover ./...` with a coverage gate, and `go generate ./... && git diff --exit-code`. Stale generated code or docs fail the build. `make check` runs these self-contained gates locally. A separate CI job (ADR-0004) runs the ground-truth harness (`make harness`) against a pinned SimpleEvents build and fails on any timeline or attribution regression; it is not part of `make check` because it needs the SimpleEvents binary.
 - **Types are the contract.** Use vendor-maintained types where they exist (official SDK types) rather than hand-written structs, so a wrong field is a compile error. Resource keys are built only in `internal/entitykey`, never by string concatenation.
 - **Docs are generated.** CLI reference, config reference, and any table that lists rules, fields or telemetry are produced by `go generate` from the code that defines them. Never hand-edit generated files; they say so in a header comment.
 - **Telemetry the Go way:** `sync/atomic` counters and in-memory histograms, written locally at exit or on demand. Prove the overhead with `testing.B` benchmarks run with telemetry on and off (`make bench`).
