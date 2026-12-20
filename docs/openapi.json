@@ -429,7 +429,7 @@
           },
           "actor_is_platform": {
             "type": "boolean",
-            "description": "The actor is the platform's own remediation role: the session was issued by a role ARN registered with --platform-role."
+            "description": "The actor is your own remediation automation's role: the session was issued by a role ARN registered with --platform-role."
           },
           "managed_in_code": {
             "type": "string",

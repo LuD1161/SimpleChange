@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// An access key has its own ID and lifetime, so it is the noun of its rows
-// (hub ADR-0002, "Noun and verb", rules 1 and 4, and its example table):
+// An access key has its own ID and lifetime, so it is the noun of its rows:
 // CreateAccessKey is create on the key, UpdateAccessKey is update with path
 // status, DeleteAccessKey is delete, and the user goes in related. Before
 // rule set v11 the rows landed on the user (grant/revoke accessKeys), so a
@@ -82,7 +81,7 @@ func TestAccessKeyIsItsOwnEntity(t *testing.T) {
 
 // The eight calls rule set v7 gave richer verbs (grant, revoke, enable,
 // disable, add_member, remove_member) are update on their parent, with a
-// path (hub ADR-0002 review v3.2 #3, and "Noun and verb" rules 2, 3 and 5).
+// path.
 // Records are the drift-audit repro (D02), synthetic.
 func TestRicherVerbsAreUpdates(t *testing.T) {
 	const (

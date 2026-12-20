@@ -177,7 +177,7 @@ func TestStoreIAMPathSubjects(t *testing.T) {
 }
 
 // An IAM user created under a path (user/eng/dave) with an owner tag is
-// attributed to the owner at low confidence, as design-v1 §5 says for an
+// attributed to the owner at low confidence, as for any
 // IAM user mapped to a person by tag. The owner map is keyed by the
 // name-only user, as the timeline keys IAM users, while the user's own
 // calls carry the pathed ARN; the lookup used to compare the two as they

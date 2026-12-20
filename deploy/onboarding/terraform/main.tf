@@ -1,4 +1,4 @@
-# Read-only ingest role for Simplified Security.
+# Read-only role for SimpleChange, in your own account.
 # Mirrors deploy/onboarding/cloudformation/ingest-role.yaml exactly: same trust,
 # same permissions, no write/modify/delete actions anywhere.
 
@@ -18,7 +18,7 @@ data "aws_iam_policy_document" "assume" {
 
     principals {
       type        = "AWS"
-      identifiers = [var.platform_principal_arn]
+      identifiers = [var.trusted_principal_arn]
     }
 
     condition {
@@ -104,7 +104,7 @@ data "aws_iam_policy_document" "ingest" {
 
 resource "aws_iam_role" "ingest" {
   name                 = var.role_name
-  description          = "Read-only role for Simplified Security change-ingest (CloudTrail only)."
+  description          = "Read-only role for SimpleChange (CloudTrail only)."
   max_session_duration = 3600
   assume_role_policy   = data.aws_iam_policy_document.assume.json
 }

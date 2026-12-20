@@ -44,10 +44,9 @@ rows / 6 stories.
   row_precision = row_recall = 1.0, actor_link_accuracy = 1.0, 0 errors across
   all gates (78 AWS CloudTrail truth rows, 6 change stories).
 - The dependency is **CI-time test tooling, not runtime**. SimpleChange imports
-  no SimpleEvents code and reads no SimpleEvents store; the backbone-only rule
-  (hub `AGENTS.md` fixed constraints — "Modules communicate only through the
-  backbone: `sec.*` topics + `packages/sec-envelope`") is about module
-  communication at runtime and is unaffected.
+  no SimpleEvents code and reads no SimpleEvents store, so SimpleChange's
+  runtime stays independent of it: the harness only feeds SimpleEvents output
+  in as CloudTrail records, as any user's trail would be fed in.
 - **Pinned, not floating.** A fixed release keeps the gate deterministic and
   makes SimpleEvents format changes an explicit, reviewed version bump rather
   than a surprise red build. The harness also version-detects the truth format

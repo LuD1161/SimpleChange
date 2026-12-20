@@ -70,16 +70,23 @@ Changes per release: [CHANGELOG.md](CHANGELOG.md).
 <a id="quick-start"></a>
 ## 🚀 Quick start
 
-**1. Ingest CloudTrail.** Files or stdin; JSON lines, a CloudTrail log file, a LookupEvents response or EventBridge events, plain or gzip. Ingest needs no AWS credentials.
+**1. Ingest CloudTrail you already have.** No AWS access needed: give it files or stdin. A file ending in `.json` is read as one document (a CloudTrail log file, a `LookupEvents` response or EventBridge events); anything else is read as JSON lines. Gzip (`.gz`) is fine, and `--in` repeats.
 
 ```bash
-simple-change timeline ingest --in cloudtrail.jsonl
+# One CloudTrail log file, as delivered to S3
+simple-change timeline ingest --in 111111111111_CloudTrail_us-east-1_20261220T1205Z_abc.json.gz
+
+# A whole folder of them
+for f in logs/*.json.gz; do echo --in "$f"; done | xargs simple-change timeline ingest
+
+# A pipe (--stdin-format json|jsonl says what stdin holds)
+aws cloudtrail lookup-events --max-results 50 | simple-change timeline ingest --in - --stdin-format json
 ```
 
-No CloudTrail export at hand? `backfill` pulls the last 90 days (`--days`) from your account. It uses your AWS credentials to assume a read-only role that you create from [deploy/onboarding](deploy/onboarding/README.md) (set its trusted principal to the identity you run as, and pick an external ID), walks `LookupEvents` per region and writes raw JSONL:
+**Optional: pull the last 90 days directly.** `backfill` reads `LookupEvents` (`--days`, default 90) from your account. It uses your AWS credentials to assume a read-only role that you create in your own account from [deploy/onboarding](deploy/onboarding/README.md) (it trusts the IAM user or role you run as, with an external ID you pick), walks each region and writes raw JSONL:
 
 ```bash
-simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimplifiedSecurityIngest \
+simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeReadOnly \
   --external-id "$EXTERNAL_ID" --account 111111111111 --region us-east-1 --out - \
   | simple-change timeline ingest --in -
 ```

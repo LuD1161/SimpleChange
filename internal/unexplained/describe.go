@@ -81,7 +81,7 @@ func who(c *Change) string {
 	case a.ActorKind == ActorAutomation:
 		return "the AWS service " + a.ActorID
 	case a.ActorKind == ActorPlatform:
-		return "this platform's own remediation role " + a.ActorID
+		return "your own remediation automation's role " + a.ActorID
 	case a.ActorKind == ActorRoot:
 		return "the root user of account " + c.Account + " (shared, not tied to one person)"
 	}

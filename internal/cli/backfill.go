@@ -37,9 +37,9 @@ var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
 func backfillCommand() *Command {
 	return &Command{
 		Name: "backfill",
-		Summary: "Pull the last 90 days of CloudTrail into the timeline, newest first. Assumes the read-only onboarding role (deploy/onboarding) with your external ID, then for each region walks LookupEvents backwards, rate-limited under the ~2 TPS cap, and writes each raw record as JSONL for `timeline ingest`. " +
+		Summary: "Pull the last 90 days of CloudTrail into the timeline, newest first. Assumes the read-only role you created from deploy/onboarding with your external ID, then for each region walks LookupEvents backwards, rate-limited under the ~2 TPS cap, and writes each raw record as JSONL for `timeline ingest`. " +
 			"Per region it runs a management-events stream plus one stream per session-issuing STS call (AssumeRole and friends), so changes made with a role's temporary credentials keep their attribution. Regions are walked concurrently, so with more than one --region the output records are interleaved across regions, not grouped by region; the event id in each record keeps ingest idempotent regardless of order.",
-		Example: "simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimplifiedSecurityIngest --external-id $EXTERNAL_ID --account 111111111111 --region us-east-1 --out - | simple-change timeline ingest --in -",
+		Example: "simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeReadOnly --external-id $EXTERNAL_ID --account 111111111111 --region us-east-1 --out - | simple-change timeline ingest --in -",
 		flags: func(fs *flag.FlagSet) any {
 			o := &backfillOpts{}
 			fs.StringVar(&o.org, "org", "local", "org id the rows belong to (telemetry)")
@@ -120,7 +120,7 @@ var assumeRoleClientsFn = assumeRoleClients
 
 // assumeRoleClients returns a factory that builds a CloudTrail client per
 // region, all sharing credentials from assuming roleArn with externalID. The
-// base config comes from the ambient environment (the platform principal).
+// base config comes from the ambient environment (the principal you run as).
 func assumeRoleClients(ctx context.Context, roleArn, externalID string) (func(region string) awsingest.Lookup, error) {
 	base, err := awscfg.LoadDefaultConfig(ctx)
 	if err != nil {

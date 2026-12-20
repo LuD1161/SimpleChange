@@ -91,7 +91,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -owners string
     	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
   -platform-role value
-    	ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
+    	ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
@@ -148,7 +148,7 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
   -owners string
     	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
   -platform-role value
-    	ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
+    	ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
@@ -206,7 +206,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
   -owners string
     	JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it
   -platform-role value
-    	ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
+    	ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -reload duration
     	how often to check the state file for new rows (default 2s)
   -state string
@@ -261,10 +261,10 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
 
 ## simple-change backfill
 
-Pull the last 90 days of CloudTrail into the timeline, newest first. Assumes the read-only onboarding role (deploy/onboarding) with your external ID, then for each region walks LookupEvents backwards, rate-limited under the ~2 TPS cap, and writes each raw record as JSONL for `timeline ingest`. Per region it runs a management-events stream plus one stream per session-issuing STS call (AssumeRole and friends), so changes made with a role's temporary credentials keep their attribution. Regions are walked concurrently, so with more than one --region the output records are interleaved across regions, not grouped by region; the event id in each record keeps ingest idempotent regardless of order.
+Pull the last 90 days of CloudTrail into the timeline, newest first. Assumes the read-only role you created from deploy/onboarding with your external ID, then for each region walks LookupEvents backwards, rate-limited under the ~2 TPS cap, and writes each raw record as JSONL for `timeline ingest`. Per region it runs a management-events stream plus one stream per session-issuing STS call (AssumeRole and friends), so changes made with a role's temporary credentials keep their attribution. Regions are walked concurrently, so with more than one --region the output records are interleaved across regions, not grouped by region; the event id in each record keeps ingest idempotent regardless of order.
 
 ```bash
-simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimplifiedSecurityIngest --external-id $EXTERNAL_ID --account 111111111111 --region us-east-1 --out - | simple-change timeline ingest --in -
+simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeReadOnly --external-id $EXTERNAL_ID --account 111111111111 --region us-east-1 --out - | simple-change timeline ingest --in -
 ```
 
 ```text

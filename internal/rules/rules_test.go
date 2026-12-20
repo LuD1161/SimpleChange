@@ -454,8 +454,7 @@ func TestIAMPath(t *testing.T) {
 	}
 }
 
-// The noun and verb rule (hub ADR-0002, "Noun and verb", and its "How it is
-// kept"): every action is create, update or delete (Load enforces it), and
+// The noun and verb rule: every action is create, update or delete (Load enforces it), and
 // create and delete are used only on the noun the call creates or deletes.
 // The check here is mechanical: a create or delete row must come from a call
 // whose name starts with a create or delete verb and names the row's entity
@@ -501,7 +500,7 @@ func TestCreateDeleteOnTheirNoun(t *testing.T) {
 	}
 }
 
-// T100: two AwsServiceEvents EC2 writes on its own. AutomatedDefaultVpcCreation
+// Two AwsServiceEvents EC2 writes on its own. AutomatedDefaultVpcCreation
 // is AWS creating a region's default VPC: a create row on the VPC, its id from
 // serviceEventDetails. SharedSnapshotVolumeCreated tells the snapshot's owner
 // that another account made a volume from a shared snapshot: nothing in this

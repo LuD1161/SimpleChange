@@ -17,7 +17,7 @@ Decision: **B**.
 
 ## How rules combine
 
-Rules are tried in the order shown in the generated table. Proven identities come first: AWS services, root, the platform's own remediation role, Identity Center sessions, and OIDC or SAML sessions whose issuing call was read. Weaker identities come after them: the session-name convention, a known CI role, IAM user owner tags. When nothing matches, the result is **unattributed**, with a reason.
+Rules are tried in the order shown in the generated table. Proven identities come first: AWS services, root, your own remediation automation's role (registered with `--platform-role`), Identity Center sessions, and OIDC or SAML sessions whose issuing call was read. Weaker identities come after them: the session-name convention, a known CI role, IAM user owner tags. When nothing matches, the result is **unattributed**, with a reason.
 
 - **Unattributed is a result, not a gap.** It always carries a reason (`self_asserted_session_name`, `iam_user_no_owner`, and so on) and the evidence that was there. The engine never turns weak evidence into a low-confidence name. The harness gate `guesses = 0` enforces this.
 - **Sessions are joined by access key, at read time.** Ingest stores every successful STS credential call as a session fact. The fact holds the key, the issue and expiry times, the caller, and the OIDC or SAML subject; the session token is never stored. A later call's `accessKeyId` is joined to its session when the timeline is read. A call that arrived before its `AssumeRoleWithWebIdentity` record therefore resolves on the next read, with no reprocessing. A call dated before its session was issued is not joined. A call dated after expiry is joined, with a note in the evidence: key ids are unique, and AWS refuses expired keys.
@@ -45,9 +45,9 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 `AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>` or, for repos created, renamed or transferred after 2026-07-15 and for repos that opt in, the immutable `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>`. Both forms give the repo as `owner/repo` and the ref, at high confidence. The immutable form also gives `owner_id` and `repo_id`, which GitHub never reuses, so they tell a re-created repo apart from the old one ([real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)). If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
 
-## The platform's own changes
+## Your own remediation's changes
 
-The platform's remediation role is registered by its ARN (`--platform-role arn:aws:iam::<account>:role/<name>`, once per account), as design-v1 §6 asks. A session whose issuer is a registered ARN is attributed to the platform (actor kind `platform`, rule `platform_role`, high) and the result carries `actor_is_platform: true`, so detection can ignore the platform's own fixes. The match is on the full ARN: a role with the same name in another account, or under another path, is not the platform.
+If you run remediation automation of your own, register its role by ARN (`--platform-role arn:aws:iam::<account>:role/<name>`, once per account). A session whose issuer is a registered ARN is attributed to that role (actor kind `platform`, rule `platform_role`, high) and the result carries `actor_is_platform: true`, so detection can ignore your remediation's own fixes. The match is on the full ARN: a role with the same name in another account, or under another path, does not match.
 
 ## Path, ClickOps and planned in code
 

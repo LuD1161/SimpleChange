@@ -137,11 +137,11 @@ type Options struct {
 	Sessions []timeline.Session
 	Managed  ManagedIndex // nil means NoState
 	Owners   Owners       // nil means no IAM user has an owner
-	// PlatformRoleARNs are the registered ARNs of the roles the platform's
-	// own remediation automation uses (design-v1 §6, "No fighting itself"):
+	// PlatformRoleARNs are the registered ARNs of the roles your own
+	// remediation automation uses, so it never alerts on its own fixes:
 	// arn:aws:iam::<account>:role/<path><name>, one per account. A session
 	// matches only when its issuer is one of these ARNs; a role of the same
-	// name in another account, or under another path, is not the platform.
+	// name in another account, or under another path, does not match.
 	// Use PlatformRoleKey to check one.
 	PlatformRoleARNs []string
 	Tel              *Telemetry // nil switches telemetry off
@@ -264,7 +264,7 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 			Evidence: []string{"the account root user of " + acct + " made the call; root is a shared credential, so the person is not known"}}
 	case e.isPlatform(a.IssuerARN):
 		return Result{ActorKind: KindPlatform, ActorID: roleName(a.IssuerARN), Confidence: High, Rule: RulePlatformRole, ActorIsPlatform: true,
-			Evidence: []string{"a session of " + a.IssuerARN + ", the registered ARN of the platform's own remediation role"}}
+			Evidence: []string{"a session of " + a.IssuerARN + ", the registered ARN of your own remediation automation's role"}}
 	}
 	if r, ok := ssoSession(a); ok {
 		return r
@@ -341,7 +341,7 @@ func (e *Engine) awsService(a *timeline.Actor) Result {
 }
 
 // ssoReserved is the IAM path IAM Identity Center creates its roles under.
-// IAM reserves /aws-reserved/ for AWS, so a customer cannot create a role
+// IAM reserves /aws-reserved/ for AWS, so an account owner cannot create a role
 // there; that, not the AWSReservedSSO_ name, is what makes the session name
 // trustworthy (confirmed on a real trail; see docs/real-cloudtrail-shapes.md).
 const ssoReserved = ":role/aws-reserved/sso.amazonaws.com/"

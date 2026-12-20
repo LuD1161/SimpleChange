@@ -525,7 +525,7 @@ func Bulk(n int, version string) [][]store.EventBatch {
 	return out
 }
 
-// T025 acceptance: the same events inserted twice give one row each, and
+// Idempotent insert: the same events inserted twice give one row each, and
 // the second pass is all deduplicated.
 func testInsertTwice(t *testing.T, m store.Store, n int) {
 	sum := func() store.Result {

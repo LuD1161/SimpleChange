@@ -1,15 +1,15 @@
-variable "platform_principal_arn" {
-  description = "ARN of the Simplified Security platform principal allowed to assume this role (e.g. arn:aws:iam::111111111111:role/SimplifiedSecurityPlatform)."
+variable "trusted_principal_arn" {
+  description = "ARN of the one principal allowed to assume this role: the IAM user or role you run simple-change backfill as (e.g. arn:aws:iam::111111111111:role/SecurityTeam)."
   type        = string
 
   validation {
-    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(root|role/.+|user/.+)$", var.platform_principal_arn))
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(root|role/.+|user/.+)$", var.trusted_principal_arn))
     error_message = "Must be an IAM principal ARN: account root, a role, or a user."
   }
 }
 
 variable "external_id" {
-  description = "External ID unique to this account. Required: the role can only be assumed when this exact value is presented (confused-deputy protection)."
+  description = "External ID you pick (e.g. openssl rand -hex 16). Required: the role can only be assumed when this exact value is presented (confused-deputy protection when the trusted principal is shared)."
   type        = string
   sensitive   = true
 
@@ -22,7 +22,7 @@ variable "external_id" {
 variable "role_name" {
   description = "Name of the IAM role to create."
   type        = string
-  default     = "SimplifiedSecurityIngest"
+  default     = "SimpleChangeReadOnly"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.role_name))

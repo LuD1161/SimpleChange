@@ -116,9 +116,9 @@ type Entity struct {
 	Rows         []RowView     `json:"rows"`
 	Incarnations []Incarnation `json:"incarnations"`
 	// RelatedRows are rows of other entities that name this one in related,
-	// such as an access key's create, update and delete for its user (hub
-	// ADR-0002: the owner of a nested noun goes in related, "so the user's
-	// timeline still lists the key"). They are shown with the entity, but
+	// such as an access key's create, update and delete for its user (the
+	// owner of a nested noun goes in related, so the user's timeline still
+	// lists the key). They are shown with the entity, but
 	// are not its rows: they never start or end its lifetimes, never give
 	// its before values, and export and attribution never read them. Only
 	// Reader.WithRelated fills them.

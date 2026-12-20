@@ -122,7 +122,7 @@ type attribFlags struct {
 
 func (a *attribFlags) registerAttrib(fs *flag.FlagSet, configPath *string) {
 	a.config = configPath
-	fs.Var(&a.platformRoles, "platform-role", "ARN of the role the platform's own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account")
+	fs.Var(&a.platformRoles, "platform-role", "ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account")
 	fs.StringVar(&a.owners, "owners", "", "JSON object of IAM user ARN to the person its owner tag names, from an IAM inventory; owner tags of users created in the timeline are read without it")
 }
 

@@ -100,8 +100,8 @@ func loadWorld(t *testing.T, dir string, tel *tfstate.Telemetry) (*tfstate.Index
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The platform role is registered by ARN, one per account of the world
-	// (design-v1 §6).
+	// The remediation role is registered by ARN, one per account of the
+	// world (--platform-role).
 	var platform []string
 	for a := range w.Accounts {
 		platform = append(platform, "arn:aws:iam::"+a+":role/"+w.RemediationRole)

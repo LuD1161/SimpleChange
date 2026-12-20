@@ -1,10 +1,11 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >-
-  Simplified Security read-only ingest role. Grants our platform a role it can
-  assume (with a required external ID) to read CloudTrail management history and,
-  optionally, a trail S3 bucket and a Terraform state bucket. The role has no
-  write, modify, or delete permissions of any kind.
+  SimpleChange read-only role. Creates a role in your own account that one
+  principal you choose (the IAM user or role you run `simple-change backfill`
+  as) can assume with an external ID you pick, to read CloudTrail management
+  history and, optionally, a trail S3 bucket and a Terraform state bucket. The
+  role has no write, modify, or delete permissions of any kind.
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -12,7 +13,7 @@ Metadata:
       - Label:
           default: Trust (who may assume this role)
         Parameters:
-          - PlatformPrincipalArn
+          - TrustedPrincipalArn
           - ExternalId
       - Label:
           default: Role
@@ -24,10 +25,10 @@ Metadata:
           - TrailBucketArn
           - TfStateBucketArn
     ParameterLabels:
-      PlatformPrincipalArn:
-        default: Platform principal ARN (given to you by Simplified Security)
+      TrustedPrincipalArn:
+        default: Trusted principal ARN (the IAM user or role you run simple-change as)
       ExternalId:
-        default: External ID (unique to your account; given to you)
+        default: External ID (a secret value you pick)
       RoleName:
         default: Role name to create
       TrailBucketArn:
@@ -36,20 +37,22 @@ Metadata:
         default: Terraform state S3 bucket ARN (optional)
 
 Parameters:
-  PlatformPrincipalArn:
+  TrustedPrincipalArn:
     Type: String
     Description: >-
-      The ARN of the Simplified Security platform principal allowed to assume
-      this role. Example: arn:aws:iam::111111111111:role/SimplifiedSecurityPlatform
+      The ARN of the one principal allowed to assume this role: the IAM user or
+      role you run `simple-change backfill` as. Example:
+      arn:aws:iam::111111111111:role/SecurityTeam
     AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:(root|role/.+|user/.+)$"
     ConstraintDescription: Must be an IAM principal ARN (account root, a role, or a user).
 
   ExternalId:
     Type: String
     Description: >-
-      The external ID unique to your account. Required: the role can only be
-      assumed when this exact value is presented, which stops a confused-deputy
-      attack. Given to you by Simplified Security.
+      An external ID you pick (for example `openssl rand -hex 16`). Required:
+      the role can only be assumed when this exact value is presented, which
+      guards against a confused-deputy attack when the trusted principal is
+      shared, such as a central security account.
     MinLength: 8
     MaxLength: 256
     AllowedPattern: "^[A-Za-z0-9+=,.@:/_-]+$"
@@ -59,7 +62,7 @@ Parameters:
   RoleName:
     Type: String
     Description: Name of the IAM role to create.
-    Default: SimplifiedSecurityIngest
+    Default: SimpleChangeReadOnly
     AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
 
   TrailBucketArn:
@@ -110,14 +113,14 @@ Resources:
     Properties:
       RoleName: !Ref RoleName
       Description: >-
-        Read-only role for Simplified Security change-ingest (CloudTrail only).
+        Read-only role for SimpleChange (CloudTrail only).
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
           - Effect: Allow
             Principal:
-              AWS: !Ref PlatformPrincipalArn
+              AWS: !Ref TrustedPrincipalArn
             Action: sts:AssumeRole
             Condition:
               StringEquals:
@@ -179,6 +182,5 @@ Resources:
 Outputs:
   RoleArn:
     Description: >-
-      ARN of the created role. Paste this back into Simplified Security to finish
-      onboarding.
+      ARN of the created role. Pass it to `simple-change backfill --role-arn`.
     Value: !GetAtt IngestRole.Arn

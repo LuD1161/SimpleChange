@@ -1,5 +1,5 @@
 output "role_arn" {
-  description = "ARN of the created role. Paste this back into Simplified Security to finish onboarding."
+  description = "ARN of the created role. Pass it to simple-change backfill --role-arn."
   value       = aws_iam_role.ingest.arn
 }
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted (2026-12-19). This repo's copy of the platform decision; this file records what SimpleChange builds and the dependencies it adds.
+accepted (2026-12-19). This file records what SimpleChange builds and the dependencies it adds.
 
 ## Context
 
@@ -11,9 +11,9 @@ SimpleChange keeps all of its state in memory and saves it as one JSONL snapshot
 ## Options
 
 - **Keep JSONL only.** Nothing to run, but memory stays proportional to history, every run rewrites the file, and per-account cursors do not fit the format.
-- **Embedded SQLite.** One file and real indexes, but one writer at a time, and either a slower pure-Go driver or cgo, which breaks the single static binary. The hosted product would still need a server database.
-- **Postgres.** Already part of the platform's `change-lite` profile (the binary, Postgres and one page). Unique keys give idempotent upserts, transactions give all-or-nothing batches. Costs: a server to run past the trial, a migration tool, and a CI job with a database.
-- **ClickHouse.** Cheapest for years of CloudTrail, but significant new infrastructure that is not approved, and its eventual deduplication complicates exact counts. More than this milestone needs.
+- **Embedded SQLite.** One file and real indexes, but one writer at a time, and either a slower pure-Go driver or cgo, which breaks the single static binary. Several machines writing at once would still need a server database.
+- **Postgres.** Widely available, packaged everywhere and offered by every cloud, with mature Go drivers. Unique keys give idempotent upserts, transactions give all-or-nothing batches. Costs: a server to run past the trial, a migration tool, and a CI job with a database.
+- **ClickHouse.** Cheapest for years of CloudTrail, but a significant extra server to run, and its eventual deduplication complicates exact counts. More than this change needs.
 
 ## Decision
 
@@ -30,7 +30,7 @@ All are compatible with this repo's Apache 2.0 licence. The `simple-change` bina
 
 ## Consequences
 
-- `change-lite` becomes the binary plus Postgres; trials and CI pipes keep working with no database.
+- A deployment that wants durable state runs the binary plus Postgres; trials and CI pipes keep working with no database.
 - CI gains a Postgres service container so the integration tests run there; without `SIMPLE_CHANGE_TEST_DATABASE_URL` they skip, so `go test ./...` still passes with no database.
 - Two backends must give identical results once the timeline moves; the store tests will run against both.
-- Revisit when one organisation passes about 50M timeline rows, or a ClickHouse store is approved.
+- Revisit when one organisation passes about 50M timeline rows, or a different store is needed for that scale.

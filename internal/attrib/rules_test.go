@@ -233,9 +233,8 @@ func TestInputOf(t *testing.T) {
 	}
 }
 
-// The platform role is matched on its registered ARN (design-v1 §6: "the
-// platform's remediation role ARN is registered; CloudTrail events from it
-// get actor_is_platform=true"). Drift-audit repro D10: a role named
+// The remediation role is matched on its registered ARN: CloudTrail events
+// from it get actor_is_platform=true. Drift-audit repro D10: a role named
 // remediation-bot in a foreign account wrote to our bucket and was taken for
 // the platform, because only the role name was compared. Synthetic ids.
 func TestPlatformRoleByARN(t *testing.T) {

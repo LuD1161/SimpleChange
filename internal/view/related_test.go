@@ -12,8 +12,7 @@ import (
 )
 
 // An access key's create, update and delete are rows on the key, with its
-// user in related (hub ADR-0002 rule 4: "so the user's timeline still lists
-// the key"). The user's timeline lists them, marked as related, and they
+// user in related, so the user's timeline still lists the key. The user's timeline lists them, marked as related, and they
 // change nothing of the user's own timeline: rows, lifetimes and before
 // values are those the user's rows alone give, and Reader.All (what export
 // reads) does not add them. A group membership, which writes a row on each

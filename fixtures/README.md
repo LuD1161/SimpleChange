@@ -21,7 +21,7 @@ Synthetic test data for SimpleChange's normalizer and attribution tests. Everyth
 | `confidence` | `high`, `medium`, `low` or `none`: how sure a perfect system could be |
 | `clickops` | A console session made a write to a resource Terraform manages |
 | `planned_in_code` | A write to a Terraform-managed resource by a CI role. `null` for reads |
-| `actor_is_platform` | The actor is the platform's own remediation role |
+| `actor_is_platform` | The actor is your own remediation automation's role (registered with `--platform-role`) |
 | `via` | Role hops walked to reach the person (role chaining only) |
 | `session_name` | Session name that looks like a username but is not evidence of one |
 | `detections` | Detection ids the generator expects the event to trigger, for reference. SimpleChange does not read them |
@@ -53,7 +53,7 @@ Synthetic test data for SimpleChange's normalizer and attribution tests. Everyth
 | `aws_service_assume_role` | `AssumeRole` by an `AWSService` principal (ECS tasks) for its workload role, no `tlsDetails` | aws_service `ecs-tasks.amazonaws.com`, high; read | `userIdentity.type` is `AWSService`: a service, not a person. Replaces v0.2.0's `aws_service_describe_noise`: real logs show `AWSService` callers only on a few call types such as `AssumeRole` |
 | `aws_account_cross_account_assume` | `AssumeRole` called from another account: `userIdentity.type` is `AWSAccount` | none, confidence none; read | The record names only the other account and a principal id, so nobody can be attributed from it |
 | `asg_run_instances` | EC2 `RunInstances` by Auto Scaling through `AWSServiceRoleForAutoScaling` (`invokedBy`, service DNS `sourceIPAddress`, no `tlsDetails`) | aws_service `autoscaling.amazonaws.com`, high; planned false | A service-linked role launching capacity: not a person and not CI. The identity type is `AssumedRole`, so a rule keyed only on `AWSService` misses it |
-| `platform_remediation` | `PutBucketPublicAccessBlock` by the platform's `remediation-bot` role | platform `remediation-bot`, high; **actor_is_platform true** | Our own remediation; must never raise an alert |
+| `platform_remediation` | `PutBucketPublicAccessBlock` by the `remediation-bot` role registered with `--platform-role` | platform `remediation-bot`, high; **actor_is_platform true** | Your own remediation; must never raise an alert |
 | `role_chaining_write` | `UpdateFunctionCode` by `ops-deploy-role`, assumed from `ops-entry-role`, assumed from an SSO session | person `diego.hernandez@example.com`, **medium**; via `ops-entry-role`, `ops-deploy-role` | `sessionIssuer` shows only the last role; the person is found by walking the chain, which lowers confidence to medium |
 | `username_session_write` | `UpdateFunctionCode` by an `AssumedRole` whose session name is `priya.sharma` but with no mapping | none, confidence none; `session_name` `priya.sharma` | A session name that looks like a username is not evidence of one; do not guess |
 

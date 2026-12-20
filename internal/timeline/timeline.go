@@ -38,8 +38,8 @@ const (
 	ModeLive     Mode = "live"
 )
 
-// Actions are the only verbs a row may carry (docs/adr/0003, "Actions"; hub
-// ADR-0002, "Noun and verb"): create and delete start and end the subject's
+// Actions are the only verbs a row may carry (docs/adr/0003, "Actions"):
+// create and delete start and end the subject's
 // lifetime, and update is every other change, its paths saying what changed.
 var Actions = []string{"create", "update", "delete"}
 

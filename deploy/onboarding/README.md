@@ -1,8 +1,8 @@
-# Onboarding: read-only ingest role
+# Read-only role for `simple-change backfill`
 
-Simplified Security reads your change history from CloudTrail. To do that it
-assumes a role **in your account** that you create and control. This directory
-has two equivalent ways to create that role — pick one:
+`simple-change backfill` reads your change history from CloudTrail. To do that
+it assumes a role **in your own account** that you create and control. This
+directory has two equivalent ways to create that role — pick one:
 
 - [`cloudformation/ingest-role.yaml`](cloudformation/ingest-role.yaml) — one stack.
 - [`terraform/`](terraform/) — a Terraform module.
@@ -40,75 +40,89 @@ it, `GetObject` on an SSE-KMS object would simply fail.
 
 ## Trust: who can assume it
 
-The role trusts **one** principal — the Simplified Security platform ARN we give
-you — and only when it presents your unique **external ID**:
+The role trusts **one** principal you choose — the IAM user or role you run
+`simple-change backfill` as — and only when it presents the **external ID**
+you pick:
 
 ```json
 "Condition": { "StringEquals": { "sts:ExternalId": "<your external id>" } }
 ```
 
-The external ID is **required** (no default). It stops a
+Pick the external ID yourself, for example with `openssl rand -hex 16`, and
+pass the same value to `backfill --external-id`. It is **required** (no
+default). It still guards against a
 [confused-deputy](https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html)
-attack: another customer of ours cannot have our platform assume your role,
-because they do not know your external ID. We give you both the platform ARN and
-the external ID when you start onboarding.
+attack when the trusted principal is shared, such as a role in a central
+security account that assumes roles in many accounts: someone else who can
+steer that principal cannot use it to reach your role without your external ID.
 
 ## CloudFormation
-
-### One-click "Launch Stack" URL
-
-Build a console URL in this shape (host the template at a URL the customer's
-browser can reach — e.g. your public S3 bucket or raw Git host):
-
-```
-https://console.aws.amazon.com/cloudformation/home?region=<REGION>#/stacks/create/review
-  ?templateURL=<HTTPS URL to ingest-role.yaml>
-  &stackName=SimplifiedSecurityIngest
-  &param_PlatformPrincipalArn=<PLATFORM ARN>
-  &param_ExternalId=<EXTERNAL ID>
-```
-
-The customer reviews the stack, including the exact permissions, before they
-create it. After the stack finishes, the **`RoleArn`** output is what they paste
-back to us.
 
 ### CLI
 
 ```bash
 aws cloudformation deploy \
   --template-file cloudformation/ingest-role.yaml \
-  --stack-name SimplifiedSecurityIngest \
+  --stack-name SimpleChangeReadOnly \
   --capabilities CAPABILITY_NAMED_IAM \
   --parameter-overrides \
-    PlatformPrincipalArn=arn:aws:iam::111111111111:role/SimplifiedSecurityPlatform \
-    ExternalId=example-external-id-0000
+    TrustedPrincipalArn=arn:aws:iam::111111111111:role/SecurityTeam \
+    ExternalId="$EXTERNAL_ID"
 ```
+
+### Optional: "Launch Stack" URL
+
+If your team hosts the template itself (for example in an S3 bucket or on a Git
+host the browser can reach), a console URL in this shape opens the stack with
+its parameters filled in:
+
+```
+https://console.aws.amazon.com/cloudformation/home?region=<REGION>#/stacks/create/review
+  ?templateURL=<HTTPS URL to ingest-role.yaml>
+  &stackName=SimpleChangeReadOnly
+  &param_TrustedPrincipalArn=<TRUSTED PRINCIPAL ARN>
+  &param_ExternalId=<EXTERNAL ID>
+```
+
+The console shows the stack, including the exact permissions, before anything
+is created.
 
 ## Terraform
 
 ```hcl
-module "simplified_security_ingest" {
+module "simple_change_read_only" {
   source = "github.com/LuD1161/SimpleChange//deploy/onboarding/terraform"
 
-  platform_principal_arn = "arn:aws:iam::111111111111:role/SimplifiedSecurityPlatform"
-  external_id            = var.simplified_security_external_id # keep in a tfvar/secret
+  trusted_principal_arn = "arn:aws:iam::111111111111:role/SecurityTeam"
+  external_id           = var.simple_change_external_id # keep in a tfvar/secret
 
   # Optional S3 read access — omit for CloudTrail-only:
   # trail_bucket_arn   = "arn:aws:s3:::example-cloudtrail-bucket"
   # tfstate_bucket_arn = "arn:aws:s3:::example-tfstate-bucket"
 }
 
-output "ingest_role_arn" {
-  value = module.simplified_security_ingest.role_arn
+output "simple_change_role_arn" {
+  value = module.simple_change_read_only.role_arn
 }
 ```
 
-Give us the `role_arn` output to finish onboarding.
+## Use the role
+
+Pass the role's ARN (the CloudFormation `RoleArn` output or the Terraform
+`role_arn` output) and your external ID to `backfill`, running as the trusted
+principal:
+
+```bash
+simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeReadOnly \
+  --external-id "$EXTERNAL_ID" --account 111111111111 --region us-east-1 --out - \
+  | simple-change timeline ingest --in -
+```
 
 ## Notes
 
 - All example account IDs (`111111111111`), ARNs, and external IDs here are
-  **placeholders**. Use the real values we give you.
+  **placeholders**. Use your own values.
 - The role's `MaxSessionDuration` is one hour.
-- This role is for **ingest only**. Any future remediation is a separate,
-  narrower, opt-in role (board T083) — never this one.
+- This role is **read-only** and only for reading history. Anything that
+  changes resources would need a separate, narrower role that you create on
+  purpose — never this one.

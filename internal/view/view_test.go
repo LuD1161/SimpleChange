@@ -1051,7 +1051,7 @@ func TestFailedRowAtLifetimeBoundary(t *testing.T) {
 
 // Stop windows come from the logging path's value, not from the verb: since
 // rule set v12 StopLogging and StartLogging are update rows that set logging
-// to false and true (hub ADR-0002 allows only create, update and delete).
+// to false and true (a row's action is only create, update or delete).
 // The windows, and so the gaps, are the same as when the rows carried the
 // verbs disable and enable, which states written by rule sets up to v11
 // still hold. An update of another trail path, or of logging with no known
