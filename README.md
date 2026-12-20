@@ -70,14 +70,15 @@ Changes per release: [CHANGELOG.md](CHANGELOG.md).
 <a id="quick-start"></a>
 ## 🚀 Quick start
 
-**1. Ingest CloudTrail you already have.** No AWS access needed: give it files or stdin. A file ending in `.json` is read as one document (a CloudTrail log file, a `LookupEvents` response or EventBridge events); anything else is read as JSON lines. Gzip (`.gz`) is fine, and `--in` repeats.
+**1. Ingest CloudTrail you already have.** No AWS access needed: give it files, a folder or stdin. A file ending in `.json` is read as one document (a CloudTrail log file, a `LookupEvents` response or EventBridge events); anything else is read as JSON lines. Gzip (`.gz`) is fine, and `--in` repeats.
 
 ```bash
 # One CloudTrail log file, as delivered to S3
 simple-change timeline ingest --in 111111111111_CloudTrail_us-east-1_20261220T1205Z_abc.json.gz
 
-# A whole folder of them
-for f in logs/*.json.gz; do echo --in "$f"; done | xargs simple-change timeline ingest
+# A whole folder of them, read recursively (the AWSLogs/ tree as synced from S3;
+# CloudTrail-Digest files are skipped)
+simple-change timeline ingest --in logs/
 
 # A pipe (--stdin-format json|jsonl says what stdin holds)
 aws cloudtrail lookup-events --max-results 50 | simple-change timeline ingest --in - --stdin-format json

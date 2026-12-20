@@ -42,7 +42,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
   -db simple-change db migrate
     	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -in value
-    	input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
+    	input file, directory (read recursively: .json, .jsonl, optionally .gz; CloudTrail-Digest skipped), or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
   -late-grace duration
     	at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends (default 15m0s)
   -mode string

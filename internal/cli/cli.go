@@ -200,7 +200,7 @@ func Commands() []*Command {
 			flags: func(fs *flag.FlagSet) any {
 				o := &ingestOpts{}
 				o.register(fs)
-				fs.Var(&o.in, "in", "input file, or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)")
+				fs.Var(&o.in, "in", "input file, directory (read recursively: .json, .jsonl, optionally .gz; CloudTrail-Digest skipped), or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)")
 				fs.StringVar(&o.stdinFormat, "stdin-format", "jsonl", "shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file)")
 				fs.DurationVar(&o.checkpoint, "checkpoint", 0, "with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130")
 				fs.IntVar(&o.checkpointRecs, "checkpoint-records", 0, "with --in -: also save after this many records; 0 turns it off")
@@ -615,6 +615,12 @@ func runIngest(e *env, o any) (err error) {
 		tel = telemetry.NewIngest(e.started)
 	}
 	defer func() { e.writeTelemetry(&opts.common, string(mode), tel, nil, err) }()
+	// Directories are listed before the state is opened, so an empty one
+	// fails without touching it.
+	inputs, err := expandInputs(opts.in)
+	if err != nil {
+		return err
+	}
 	e.newStoreTel(&opts.common)
 	db, err := e.openDB(&opts.common)
 	if err != nil {
@@ -663,7 +669,7 @@ func runIngest(e *env, o any) (err error) {
 		cp = &ingest.Checkpoints{Every: opts.checkpoint, Records: opts.checkpointRecs, Grace: opts.lateGrace,
 			Save: save, Stop: e.ctx.Done()}
 	}
-	err = ingestAll(e, r, opts.in, opts.stdinFormat == "json", cp)
+	err = ingestAll(e, r, inputs, opts.stdinFormat == "json", cp)
 	if errors.Is(err, ingest.ErrInterrupted) {
 		// The last checkpoint is saved already; nothing after it is claimed.
 		where := opts.state
