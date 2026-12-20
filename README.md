@@ -108,6 +108,7 @@ It listens on loopback by default and re-reads the state as a running ingest sav
 - Everything SimpleChange stores is in `.simple-change/` (or the paths you pass): the timeline snapshot, the fingerprint key (mode 0600), and a run log.
 - The run log, `.simple-change/telemetry.jsonl`, is one JSON line per command with counters and timings, so you can see what a run did. Every field is documented in [docs/telemetry.md](docs/telemetry.md). It stays on your disk; `--telemetry off` turns it off.
 - SimpleChange connects to your AWS account only when you run `backfill` or list an `s3://` Terraform state, and to Postgres only when you set a database URL. Both are yours.
+- Release binaries check once per run for a newer version: one `GET` that sends only `simple-change/<version> (<os>/<arch>)`, nothing about your data, with a 1-second timeout and at most one notice a day on stderr. Turn it off with `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or `"update_check": false` in the config file; it is off when `CI` is set, and builds from source never check ([ADR-0007](docs/adr/0007-update-check.md)).
 - The Unexplained page is self-contained: no external scripts, fonts or images (its Content-Security-Policy is `default-src 'none'`).
 - It only reads from AWS. It never asks for, or uses, write permissions.
 

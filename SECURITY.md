@@ -16,4 +16,4 @@ Only the latest release gets fixes while SimpleChange is pre-alpha.
 - It writes only to its state folder (`.simple-change/` by default): the timeline snapshot, telemetry and the fingerprint key (mode 0600).
 - Secret values from CloudTrail records are never stored; only a hint and a keyed fingerprint are ([docs/secret-hints.md](docs/secret-hints.md)).
 - `simple-change serve` listens on a loopback address unless you set `SIMPLE_CHANGE_API_TOKENS`; on any other address every request must carry a token for its org. It serves plain HTTP, so put TLS in front of it before exposing it beyond your own machine.
-- It sends no telemetry anywhere.
+- It sends none of your data anywhere. Its run log stays in the state folder. Release binaries make one update check per run that sends only the version and OS/architecture; `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`, `CI` or `"update_check": false` turns it off ([ADR-0007](docs/adr/0007-update-check.md)).
