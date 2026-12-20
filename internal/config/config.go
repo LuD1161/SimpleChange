@@ -28,6 +28,31 @@ type Config struct {
 	Terraform Terraform `json:"terraform"`
 	Database  Database  `json:"database"`
 	Retention Retention `json:"retention"`
+	// UpdateCheck turns the release builds' update check off when false
+	// (ADR-0007); absent means on.
+	UpdateCheck *bool `json:"update_check"`
+}
+
+// UpdateCheckAllowed reports whether the config file at path allows the
+// update check. It reads only that one key, leniently, so it can run before
+// the command loads the full file. A missing default file allows it; a file
+// that cannot be read or decoded counts as false, so a broken file never
+// sends anything.
+func UpdateCheckAllowed(path string, explicit bool) bool {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) && !explicit {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	var v struct {
+		UpdateCheck *bool `json:"update_check"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return false
+	}
+	return v.UpdateCheck == nil || *v.UpdateCheck
 }
 
 // Retention sets how much history `db prune` keeps (ADR-0005, "Retention").
@@ -149,6 +174,7 @@ func Fields() [][3]string {
 		{"database.connect_timeout", "duration", "How long one connection attempt may take before the command fails, as a Go duration (`10s`, `1m`). Default `10s`."},
 		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
 		{"retention.months", "integer", "How many whole months of history `simple-change db prune` keeps, counted back from the current month (UTC): 13 on 2026-12-19 keeps everything from 2025-11-01. Older months of timeline rows are dropped whole, sessions one month later, and coverage is trimmed to the window start. Default 13; 0 turns retention off. The window applies to every org in the database, since a monthly partition holds every org's rows of that month."},
+		{"update_check", "boolean", "Whether a release build checks once per run for a newer simple-change (one `GET` that sends only the version and OS/arch; docs/adr/0007-update-check.md). Default `true`; `false` turns it off for runs that use this file. `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or `CI` turn it off for every run. Builds without a linked-in endpoint (`go install`, `go build`) never check."},
 		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table, `SELECT` on `schema_migrations` and the `DEFAULT` partitions, and `EXECUTE` on `sc_ensure_month` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
 	}
 }

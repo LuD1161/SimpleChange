@@ -61,7 +61,7 @@ func TestInvalid(t *testing.T) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 9 {
+	if len(Fields()) != 10 {
 		t.Error("fields")
 	}
 }
@@ -94,5 +94,29 @@ func TestRetention(t *testing.T) {
 		if err := Parse(strings.NewReader(doc), &c); err == nil {
 			t.Errorf("%s accepted", doc)
 		}
+	}
+}
+
+func TestUpdateCheckAllowed(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none.json")
+	for _, c := range []struct {
+		path     string
+		explicit bool
+		want     bool
+	}{
+		{missing, false, true}, // the default file, absent
+		{missing, true, false}, // an explicit file that is missing
+		{write(t, `{}`), true, true},
+		{write(t, `{"update_check": true}`), true, true},
+		{write(t, `{"update_check": false}`), true, false},
+		{write(t, `{"update_check": `), true, false}, // broken: never send
+	} {
+		if got := UpdateCheckAllowed(c.path, c.explicit); got != c.want {
+			t.Errorf("%s explicit=%v: %v, want %v", c.path, c.explicit, got, c.want)
+		}
+	}
+	var cfg Config
+	if err := Parse(strings.NewReader(`{"update_check": false}`), &cfg); err != nil || cfg.UpdateCheck == nil || *cfg.UpdateCheck {
+		t.Errorf("parse: %+v %v", cfg.UpdateCheck, err)
 	}
 }

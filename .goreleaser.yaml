@@ -21,6 +21,10 @@ builds:
     ldflags:
       # internal/telemetry.Version is a plain string (no leading "v"), which is what {{.Version}} yields.
       - -s -w -X github.com/LuD1161/SimpleChange/internal/telemetry.Version={{.Version}}
+      # Base URL of the update check (internal/update, docs/adr/0007-update-check.md), from the environment variable
+      # SIMPLE_CHANGE_UPDATE_ENDPOINT at release time (for example https://updates.simplifiedsecurity.dev/simple-change).
+      # Unset, the variable stays empty and the check is inert: the binary never makes the request.
+      - -X github.com/LuD1161/SimpleChange/internal/update.Endpoint={{ index .Env "SIMPLE_CHANGE_UPDATE_ENDPOINT" }}
     # Reproducible: file times come from the commit, not from the build clock.
     mod_timestamp: "{{ .CommitTimestamp }}"
 

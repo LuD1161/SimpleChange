@@ -59,6 +59,8 @@ jobs:
           args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Base URL of the update check; a repository variable (not a secret: it is in every binary). Unset, the check is inert.
+          SIMPLE_CHANGE_UPDATE_ENDPOINT: ${{ vars.SIMPLE_CHANGE_UPDATE_ENDPOINT }}
       - name: Set the release notes on the draft
         # .goreleaser.yaml disables GoReleaser's own changelog, which also drops the --release-notes file from the
         # release body, so the CHANGELOG section is set here instead.

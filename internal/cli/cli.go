@@ -422,6 +422,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func(
 		}
 		defer func() { pprof.StopCPUProfile(); _ = f.Close() }()
 	}
+	pending := startUpdateCheck(e, c)
+	defer pending.Finish()
+	if cmd.Name == "serve" {
+		// serve runs until stopped: print any notice as soon as the
+		// answer is in (Finish acts once; the deferred call is then a no-op).
+		go pending.Finish()
+	}
 	if err := cmd.run(e, opts); err != nil {
 		_, _ = fmt.Fprintf(stderr, "simple-change %s: %v\n", cmd.Name, err)
 		var ue usageError
