@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -40,11 +41,25 @@ type Lookup interface {
 // time, newest first. Returning an error stops the run.
 type Sink func(ctx context.Context, raw []byte) error
 
-// Event classes, used as the last segment of a cursor scope (account/region/class).
-const (
-	classManagement = "management"
-	classSTS        = "sts"
-)
+// classManagement is the last scope segment for the management-writes stream.
+const classManagement = "management"
+
+// stsSessionEvents are the STS calls that issue a session, and so carry the
+// attribution for anything done with temporary credentials. Each gets its own
+// stream, filtered by EventName.
+//
+// We deliberately do NOT filter the STS streams by EventSource=sts.amazonaws.com:
+// that also matches GetCallerIdentity, which nearly every SDK and tool calls
+// constantly. In a busy account those calls would dominate the per-region rate
+// budget and slow the backfill badly, yet they carry no attribution. Naming the
+// session-issuing events keeps the streams to what attribution needs.
+var stsSessionEvents = []string{
+	"AssumeRole",
+	"AssumeRoleWithWebIdentity",
+	"AssumeRoleWithSAML",
+	"GetSessionToken",
+	"GetFederationToken",
+}
 
 const (
 	defaultPageSize = 50
@@ -63,16 +78,23 @@ type stream struct {
 }
 
 func regionStreams(region string) []stream {
-	return []stream{
-		{region: region, class: classManagement, attr: cttypes.LookupAttribute{
+	streams := []stream{{
+		region: region, class: classManagement,
+		attr: cttypes.LookupAttribute{
 			AttributeKey:   cttypes.LookupAttributeKeyReadOnly,
 			AttributeValue: aws.String("false"),
-		}},
-		{region: region, class: classSTS, attr: cttypes.LookupAttribute{
-			AttributeKey:   cttypes.LookupAttributeKeyEventSource,
-			AttributeValue: aws.String("sts.amazonaws.com"),
-		}},
+		},
+	}}
+	for _, name := range stsSessionEvents {
+		streams = append(streams, stream{
+			region: region, class: "sts-" + name,
+			attr: cttypes.LookupAttribute{
+				AttributeKey:   cttypes.LookupAttributeKeyEventName,
+				AttributeValue: aws.String(name),
+			},
+		})
 	}
+	return streams
 }
 
 // Config configures a Backfiller.
@@ -143,23 +165,51 @@ func (b *Backfiller) scope(s stream) string {
 	return b.cfg.Account + "/" + s.region + "/" + s.class
 }
 
-// Run backfills every region (management + STS streams). A stream rate-limiter
-// is per region, shared by that region's two streams, so both together stay
-// under the regional API cap. A failure stops the run and is returned; any
-// cursors saved by a store-backed sink let a rerun resume.
+// Run backfills every region concurrently. Each region has its own rate
+// limiter, shared by that region's streams, so a region stays under its own API
+// cap while the regions run in parallel — a 17-region backfill is not 17 times
+// slower than one. The Sink and Stats are called from several goroutines, so a
+// Sink must be safe for concurrent use (the CLI's is). The first stream error
+// cancels the rest and is returned; cursors saved by a store-backed sink let a
+// rerun resume.
 func (b *Backfiller) Run(ctx context.Context) error {
 	end := b.now()
 	start := end.AddDate(0, 0, -b.cfg.Days)
-	for _, region := range b.regions() {
-		lim := newLimiter(b.cfg.TPS, defaultBurst, b.now, b.sleep)
-		api := b.api(region)
-		for _, s := range regionStreams(region) {
-			if err := b.runStream(ctx, api, lim, s, start, end); err != nil {
-				return fmt.Errorf("backfill %s: %w", b.scope(s), err)
-			}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	fail := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
 		}
+		mu.Unlock()
 	}
-	return nil
+
+	for _, region := range b.regions() {
+		region := region
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lim := newLimiter(b.cfg.TPS, defaultBurst, b.now, b.sleep)
+			api := b.api(region)
+			for _, s := range regionStreams(region) {
+				if err := b.runStream(ctx, api, lim, s, start, end); err != nil {
+					fail(fmt.Errorf("backfill %s: %w", b.scope(s), err))
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 // runStream pages one stream backward over [start,end], rate-limited, emitting
@@ -172,6 +222,7 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 	backoff := minBackoff
 	var streamEvents int64
 	oldest := end
+	windowEnd := end
 
 	for {
 		if err := lim.wait(ctx); err != nil {
@@ -179,7 +230,7 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 		}
 		out, err := api.LookupEvents(ctx, &cloudtrail.LookupEventsInput{
 			StartTime:        aws.Time(start),
-			EndTime:          aws.Time(end),
+			EndTime:          aws.Time(windowEnd),
 			LookupAttributes: []cttypes.LookupAttribute{s.attr},
 			MaxResults:       aws.Int32(defaultPageSize),
 			NextToken:        token,
@@ -193,6 +244,16 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 				backoff = nextBackoff(backoff)
 				continue
 			}
+			if isExpiredToken(err) {
+				// A NextToken is only valid for a while. If it ages out mid-walk,
+				// restart the stream from the oldest event seen so far with no
+				// token; the event-id dedupe downstream absorbs the overlap.
+				b.stats.Resumes.Add(1)
+				token = nil
+				windowEnd = oldest
+				backoff = minBackoff
+				continue
+			}
 			return err
 		}
 		backoff = minBackoff
@@ -200,6 +261,7 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 		for i := range out.Events {
 			ev := out.Events[i]
 			if ev.CloudTrailEvent == nil {
+				b.stats.MissingRecord.Add(1)
 				continue
 			}
 			if err := b.sink(ctx, []byte(*ev.CloudTrailEvent)); err != nil {
@@ -238,6 +300,19 @@ func isThrottle(err error) bool {
 		case "ThrottlingException", "Throttling", "TooManyRequestsException":
 			return true
 		}
+	}
+	return false
+}
+
+// isExpiredToken reports whether err is CloudTrail's expired-pagination-token error.
+func isExpiredToken(err error) bool {
+	var te *cttypes.InvalidNextTokenException
+	if errors.As(err, &te) {
+		return true
+	}
+	var ae interface{ ErrorCode() string }
+	if errors.As(err, &ae) && ae.ErrorCode() == "InvalidNextTokenException" {
+		return true
 	}
 	return false
 }

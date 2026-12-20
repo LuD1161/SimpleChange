@@ -138,21 +138,23 @@ func TestBackfillFullRunThroughCLI(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("code = %d, want 0; stderr %q", r.code, r.stderr)
 	}
-	// Default regions means just us-east-1: management + STS = two records.
+	// Default regions means just us-east-1, which runs the management stream plus
+	// one stream per STS session event: 1 + 5 = six records, one per stream.
+	const wantRecords = 6
 	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("stdout lines = %d, want 2:\n%s", len(lines), r.stdout)
+	if len(lines) != wantRecords {
+		t.Fatalf("stdout lines = %d, want %d:\n%s", len(lines), wantRecords, r.stdout)
 	}
-	if !strings.Contains(r.stdout, "e-false") || !strings.Contains(r.stdout, "e-sts.amazonaws.com") {
-		t.Fatalf("stdout missing a stream's record:\n%s", r.stdout)
+	if !strings.Contains(r.stdout, "e-false") || !strings.Contains(r.stdout, "e-AssumeRole") {
+		t.Fatalf("stdout missing the management or a session stream's record:\n%s", r.stdout)
 	}
 	s := readSummaries(t, tel)[0]
 	bf, ok := s.Store["backfill"].(map[string]any)
 	if !ok {
 		t.Fatalf("no backfill telemetry in Store: %+v", s.Store)
 	}
-	if bf["events"].(float64) != 2 {
-		t.Fatalf("backfill events = %v, want 2", bf["events"])
+	if bf["events"].(float64) != wantRecords {
+		t.Fatalf("backfill events = %v, want %d", bf["events"], wantRecords)
 	}
 }
 

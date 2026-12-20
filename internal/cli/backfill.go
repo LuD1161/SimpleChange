@@ -38,7 +38,7 @@ func backfillCommand() *Command {
 	return &Command{
 		Name: "backfill",
 		Summary: "Pull the last 90 days of CloudTrail into the timeline, newest first. Assumes the read-only onboarding role (deploy/onboarding) with your external ID, then for each region walks LookupEvents backwards, rate-limited under the ~2 TPS cap, and writes each raw record as JSONL for `timeline ingest`. " +
-			"Two streams per region cover management writes and STS sessions, so changes made with a role's temporary credentials keep their attribution.",
+			"Per region it runs a management-events stream plus one stream per session-issuing STS call (AssumeRole and friends), so changes made with a role's temporary credentials keep their attribution. Regions are walked concurrently, so with more than one --region the output records are interleaved across regions, not grouped by region; the event id in each record keeps ingest idempotent regardless of order.",
 		Example: "simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimplifiedSecurityIngest --external-id $EXTERNAL_ID --account 111111111111 --region us-east-1 --out - | simple-change timeline ingest --in -",
 		flags: func(fs *flag.FlagSet) any {
 			o := &backfillOpts{}
@@ -90,8 +90,8 @@ func runBackfill(e *env, o any) (err error) {
 		}
 	}()
 
-	// The sink is called from one goroutine today, but guard it so a future
-	// parallel-region change cannot interleave half-written lines.
+	// Regions run concurrently, so the sink is called from several goroutines
+	// at once; the lock keeps one record's bytes from interleaving another's.
 	var mu sync.Mutex
 	sink := func(_ context.Context, raw []byte) error {
 		mu.Lock()

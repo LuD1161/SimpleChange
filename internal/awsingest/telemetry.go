@@ -18,6 +18,9 @@ type Stats struct {
 	Events    atomic.Int64
 	Throttles atomic.Int64
 	Resumes   atomic.Int64
+	// MissingRecord counts events a page returned with no CloudTrailEvent body,
+	// which are skipped. A non-zero value flags a decode or API surprise.
+	MissingRecord atomic.Int64
 
 	mu       sync.Mutex
 	coverage map[string]*Coverage // cursor scope -> how far back it reached
@@ -67,11 +70,12 @@ func (s *Stats) Coverage() []Coverage {
 // the standard per-run telemetry summary (under Store["backfill"]).
 func (s *Stats) Snapshot() map[string]any {
 	return map[string]any{
-		"pages":     s.Pages.Load(),
-		"events":    s.Events.Load(),
-		"throttles": s.Throttles.Load(),
-		"resumes":   s.Resumes.Load(),
-		"coverage":  s.Coverage(),
+		"pages":                 s.Pages.Load(),
+		"events":                s.Events.Load(),
+		"throttles":             s.Throttles.Load(),
+		"resumes":               s.Resumes.Load(),
+		"events_missing_record": s.MissingRecord.Load(),
+		"coverage":              s.Coverage(),
 	}
 }
 
@@ -88,23 +92,25 @@ func (s *Stats) WriteTelemetry(w io.Writer, started time.Time, now func() time.T
 		eps = float64(events) / elapsed
 	}
 	rec := struct {
-		Op           string     `json:"op"`
-		Pages        int64      `json:"pages"`
-		Events       int64      `json:"events"`
-		EventsPerSec float64    `json:"events_per_sec"`
-		Throttles    int64      `json:"throttles"`
-		Resumes      int64      `json:"resumes"`
-		ElapsedSec   float64    `json:"elapsed_seconds"`
-		Coverage     []Coverage `json:"coverage"`
+		Op            string     `json:"op"`
+		Pages         int64      `json:"pages"`
+		Events        int64      `json:"events"`
+		EventsPerSec  float64    `json:"events_per_sec"`
+		Throttles     int64      `json:"throttles"`
+		Resumes       int64      `json:"resumes"`
+		MissingRecord int64      `json:"events_missing_record"`
+		ElapsedSec    float64    `json:"elapsed_seconds"`
+		Coverage      []Coverage `json:"coverage"`
 	}{
-		Op:           "backfill",
-		Pages:        s.Pages.Load(),
-		Events:       events,
-		EventsPerSec: eps,
-		Throttles:    s.Throttles.Load(),
-		Resumes:      s.Resumes.Load(),
-		ElapsedSec:   elapsed,
-		Coverage:     s.Coverage(),
+		Op:            "backfill",
+		Pages:         s.Pages.Load(),
+		Events:        events,
+		EventsPerSec:  eps,
+		Throttles:     s.Throttles.Load(),
+		Resumes:       s.Resumes.Load(),
+		MissingRecord: s.MissingRecord.Load(),
+		ElapsedSec:    elapsed,
+		Coverage:      s.Coverage(),
 	}
 	return json.NewEncoder(w).Encode(&rec)
 }

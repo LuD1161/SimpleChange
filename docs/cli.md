@@ -14,6 +14,7 @@ Usage:
   simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
   simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary.
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
+  simple-change backfill         Pull the last 90 days of CloudTrail into the timeline, newest first.
   simple-change version          print the build version and rule-set version
 
 Run `simple-change <command> -h` for a command's flags.
@@ -256,4 +257,35 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -yes
     	drop: without it the command only prints what it would drop
+```
+
+## simple-change backfill
+
+Pull the last 90 days of CloudTrail into the timeline, newest first. Assumes the read-only onboarding role (deploy/onboarding) with your external ID, then for each region walks LookupEvents backwards, rate-limited under the ~2 TPS cap, and writes each raw record as JSONL for `timeline ingest`. Per region it runs a management-events stream plus one stream per session-issuing STS call (AssumeRole and friends), so changes made with a role's temporary credentials keep their attribution. Regions are walked concurrently, so with more than one --region the output records are interleaved across regions, not grouped by region; the event id in each record keeps ingest idempotent regardless of order.
+
+```bash
+simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimplifiedSecurityIngest --external-id $EXTERNAL_ID --account 111111111111 --region us-east-1 --out - | simple-change timeline ingest --in -
+```
+
+```text
+  -account string
+    	the 12-digit AWS account id being backfilled; recorded in each ingest cursor's scope (required)
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -days int
+    	how many days back to walk (default 90)
+  -external-id string
+    	the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history
+  -org string
+    	org id the rows belong to (telemetry) (default "local")
+  -out string
+    	output file for the raw JSONL records, - for stdout (default "-")
+  -region value
+    	an AWS region to cover; repeat for several. us-east-1 is always covered (global services, including STS, log there)
+  -role-arn string
+    	ARN of the read-only ingest role to assume (required; see deploy/onboarding)
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+  -tps float
+    	LookupEvents calls per second per region; keep it under the ~2 TPS service cap (default 1.8)
 ```

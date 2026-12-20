@@ -17,6 +17,8 @@ import (
 	ct "github.com/LuD1161/SimpleChange/internal/cloudtrail"
 )
 
+const testAccount = "111111111111"
+
 // --- test doubles -----------------------------------------------------------
 
 // fakeClock advances only when sleep is called, so a test can assert how much
@@ -49,14 +51,14 @@ type fakePage struct {
 // fakeLookup serves recorded pages keyed by the LookupAttribute value, and
 // records every call so a test can assert which streams ran.
 type fakeLookup struct {
-	mu          sync.Mutex
-	pagesByAttr map[string][]fakePage
-	calls       []recordedCall
-	failOnce    map[string]error // attr value -> error to return once (e.g. throttle)
+	mu            sync.Mutex
+	pagesByAttr   map[string][]fakePage
+	calls         []recordedCall
+	failOnce      map[string]error // attr value -> error to return once (e.g. throttle)
+	failTokenOnce map[string]error // NextToken value -> error to return once
 }
 
 type recordedCall struct {
-	attrKey string
 	attrVal string
 	token   string
 }
@@ -67,16 +69,22 @@ func (f *fakeLookup) LookupEvents(_ context.Context, in *cloudtrail.LookupEvents
 	attr := in.LookupAttributes[0]
 	val := aws.ToString(attr.AttributeValue)
 	tok := aws.ToString(in.NextToken)
-	f.calls = append(f.calls, recordedCall{attrKey: string(attr.AttributeKey), attrVal: val, token: tok})
+	f.calls = append(f.calls, recordedCall{attrVal: val, token: tok})
 
 	if err := f.failOnce[val]; err != nil {
 		delete(f.failOnce, val)
 		return nil, err
 	}
+	if err := f.failTokenOnce[tok]; err != nil {
+		delete(f.failTokenOnce, tok)
+		return nil, err
+	}
 
 	idx := 0
 	if tok != "" {
-		fmt.Sscanf(tok, "p%d", &idx)
+		if _, err := fmt.Sscanf(tok, "p%d", &idx); err != nil {
+			idx = 0
+		}
 	}
 	pages := f.pagesByAttr[val]
 	if idx >= len(pages) {
@@ -117,10 +125,13 @@ func makeEvents(prefix string, n int, newest time.Time) []cttypes.Event {
 	return evs
 }
 
-func paginate(evs []cttypes.Event, size int) []fakePage {
+// paginate splits events into pages of pageSize, chaining a NextToken ("p1",
+// "p2", ...) between them and leaving the last page's token nil.
+func paginate(evs []cttypes.Event) []fakePage {
+	const pageSize = 50
 	var pages []fakePage
-	for start := 0; start < len(evs); start += size {
-		end := start + size
+	for start := 0; start < len(evs); start += pageSize {
+		end := start + pageSize
 		if end > len(evs) {
 			end = len(evs)
 		}
@@ -147,9 +158,9 @@ func eventID(t *testing.T, raw []byte) string {
 	return rec.EventID
 }
 
-func testConfig(clock *fakeClock, account string, regions ...string) Config {
+func testConfig(clock *fakeClock, regions ...string) Config {
 	return Config{
-		Account: account,
+		Account: testAccount,
 		Regions: regions,
 		Days:    90,
 		TPS:     1.8,
@@ -157,6 +168,9 @@ func testConfig(clock *fakeClock, account string, regions ...string) Config {
 		sleep:   clock.sleep,
 	}
 }
+
+// streamsPerRegion is the management stream plus one per STS session event.
+var streamsPerRegion = 1 + len(stsSessionEvents)
 
 // --- tests ------------------------------------------------------------------
 
@@ -173,11 +187,11 @@ func TestRegionsAlwaysIncludeUSEast1(t *testing.T) {
 	}
 }
 
-func TestBackfillEmitsBothStreams(t *testing.T) {
+func TestBackfillEmitsManagementAndSTS(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
 	fake := &fakeLookup{pagesByAttr: map[string][]fakePage{
-		"false":             paginate(makeEvents("mgmt", 120, clock.t), 50),
-		"sts.amazonaws.com": paginate(makeEvents("sts", 30, clock.t), 50),
+		"false":      paginate(makeEvents("mgmt", 120, clock.t)),
+		"AssumeRole": paginate(makeEvents("sts", 30, clock.t)),
 	}}
 
 	var mu sync.Mutex
@@ -190,12 +204,12 @@ func TestBackfillEmitsBothStreams(t *testing.T) {
 		return nil
 	}
 
-	b := New(testConfig(clock, "111111111111"), func(string) Lookup { return fake }, sink)
+	b := New(testConfig(clock), func(string) Lookup { return fake }, sink)
 	if err := b.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	// Only us-east-1 configured by default: 150 unique events, none duplicated.
+	// us-east-1 only: 120 management + 30 AssumeRole = 150 unique, none duplicated.
 	if len(seen) != 150 {
 		t.Fatalf("unique events = %d, want 150", len(seen))
 	}
@@ -205,17 +219,22 @@ func TestBackfillEmitsBothStreams(t *testing.T) {
 		}
 	}
 
-	// Both the ReadOnly=false and the EventSource=sts streams must have run.
+	// The management stream and a session stream both ran; crucially the STS
+	// streams filter by EventName, never EventSource=sts.amazonaws.com.
 	if fake.callsFor("false") == 0 {
 		t.Error("management stream (ReadOnly=false) never called")
 	}
-	if fake.callsFor("sts.amazonaws.com") == 0 {
-		t.Error("STS stream (EventSource=sts.amazonaws.com) never called")
+	if fake.callsFor("AssumeRole") == 0 {
+		t.Error("AssumeRole session stream never called")
+	}
+	if n := fake.callsFor("sts.amazonaws.com"); n != 0 {
+		t.Errorf("EventSource=sts.amazonaws.com was queried %d times; it must not be (GetCallerIdentity flood)", n)
 	}
 
+	// One coverage scope per stream: management + one per session event.
 	cov := b.Stats().Coverage()
-	if len(cov) != 2 {
-		t.Fatalf("coverage scopes = %d, want 2 (%v)", len(cov), cov)
+	if len(cov) != streamsPerRegion {
+		t.Fatalf("coverage scopes = %d, want %d: %v", len(cov), streamsPerRegion, cov)
 	}
 	for _, c := range cov {
 		if !c.Complete {
@@ -230,10 +249,7 @@ func TestBackfillEmitsBothStreams(t *testing.T) {
 func TestResumeAfterKillNoGapsNoDupes(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
 	full := makeEvents("mgmt", 230, clock.t)
-	pages := map[string][]fakePage{
-		"false":             paginate(full, 50),
-		"sts.amazonaws.com": paginate(nil, 50),
-	}
+	pages := map[string][]fakePage{"false": paginate(full)}
 
 	// store models the idempotent downstream (ADR-0005: keyed by event id, a
 	// re-commit is a no-op). commits counts every attempt, so the test can show
@@ -249,8 +265,8 @@ func TestResumeAfterKillNoGapsNoDupes(t *testing.T) {
 	}
 
 	// Run 1: the sink "dies" after 80 events (simulated process kill).
-	var killErr = fmt.Errorf("process killed")
-	count := 0
+	killErr := fmt.Errorf("process killed")
+	var count int
 	sink1 := func(_ context.Context, raw []byte) error {
 		id := eventID(t, raw)
 		count++
@@ -260,7 +276,7 @@ func TestResumeAfterKillNoGapsNoDupes(t *testing.T) {
 		commit(id)
 		return nil
 	}
-	b1 := New(testConfig(clock, "111111111111"), func(string) Lookup { return &fakeLookup{pagesByAttr: pages} }, sink1)
+	b1 := New(testConfig(clock), func(string) Lookup { return &fakeLookup{pagesByAttr: pages} }, sink1)
 	if err := b1.Run(context.Background()); err == nil {
 		t.Fatal("run 1 expected to fail from the simulated kill")
 	}
@@ -270,7 +286,7 @@ func TestResumeAfterKillNoGapsNoDupes(t *testing.T) {
 		commit(eventID(t, raw))
 		return nil
 	}
-	b2 := New(testConfig(clock, "111111111111"), func(string) Lookup { return &fakeLookup{pagesByAttr: pages} }, sink2)
+	b2 := New(testConfig(clock), func(string) Lookup { return &fakeLookup{pagesByAttr: pages} }, sink2)
 	if err := b2.Run(context.Background()); err != nil {
 		t.Fatalf("run 2: %v", err)
 	}
@@ -299,8 +315,7 @@ func TestFirst500WithinTwoMinutes(t *testing.T) {
 	start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	clock := &fakeClock{t: start}
 	fake := &fakeLookup{pagesByAttr: map[string][]fakePage{
-		"false":             paginate(makeEvents("mgmt", 2000, clock.t), 50),
-		"sts.amazonaws.com": paginate(nil, 50),
+		"false": paginate(makeEvents("mgmt", 2000, clock.t)),
 	}}
 
 	var elapsed500 time.Duration
@@ -316,7 +331,7 @@ func TestFirst500WithinTwoMinutes(t *testing.T) {
 		return nil
 	}
 
-	b := New(testConfig(clock, "111111111111"), func(string) Lookup { return fake }, sink)
+	b := New(testConfig(clock), func(string) Lookup { return fake }, sink)
 	if err := b.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -328,14 +343,77 @@ func TestFirst500WithinTwoMinutes(t *testing.T) {
 	}
 }
 
+// TestParallelRegions runs several regions at once; each emits the same fixture,
+// so the unique set is one region's worth and the total is one per region. Run
+// under -race it also guards the shared Sink and Stats.
+func TestParallelRegions(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
+	fake := &fakeLookup{pagesByAttr: map[string][]fakePage{
+		"false": paginate(makeEvents("mgmt", 20, clock.t)),
+	}}
+	var mu sync.Mutex
+	seen := map[string]int{}
+	sink := func(_ context.Context, raw []byte) error {
+		id := eventID(t, raw)
+		mu.Lock()
+		seen[id]++
+		mu.Unlock()
+		return nil
+	}
+	// us-east-1 is always added, so this is three regions.
+	b := New(testConfig(clock, "eu-west-1", "ap-south-1"), func(string) Lookup { return fake }, sink)
+	if err := b.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(seen) != 20 {
+		t.Fatalf("unique events = %d, want 20", len(seen))
+	}
+	total := 0
+	for _, n := range seen {
+		total += n
+	}
+	if total != 60 {
+		t.Fatalf("total emissions = %d, want 60 (3 regions x 20)", total)
+	}
+}
+
+// TestExpiredTokenRecovery: when a NextToken ages out mid-walk, the stream
+// restarts from the oldest event seen and still delivers every event.
+func TestExpiredTokenRecovery(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
+	full := makeEvents("mgmt", 150, clock.t) // three pages
+	fake := &fakeLookup{
+		pagesByAttr:   map[string][]fakePage{"false": paginate(full)},
+		failTokenOnce: map[string]error{"p1": &cttypes.InvalidNextTokenException{Message: aws.String("expired")}},
+	}
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	sink := func(_ context.Context, raw []byte) error {
+		mu.Lock()
+		seen[eventID(t, raw)] = true
+		mu.Unlock()
+		return nil
+	}
+	b := New(testConfig(clock), func(string) Lookup { return fake }, sink)
+	if err := b.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(seen) != len(full) {
+		t.Fatalf("saw %d unique events, want %d (gap after token expiry)", len(seen), len(full))
+	}
+	if got := b.Stats().Resumes.Load(); got < 1 {
+		t.Fatalf("resumes = %d, want >= 1", got)
+	}
+}
+
 func TestWriteTelemetry(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
 	start := clock.t
 	fake := &fakeLookup{pagesByAttr: map[string][]fakePage{
-		"false":             paginate(makeEvents("mgmt", 60, clock.t), 50),
-		"sts.amazonaws.com": paginate(makeEvents("sts", 10, clock.t), 50),
+		"false":      paginate(makeEvents("mgmt", 60, clock.t)),
+		"AssumeRole": paginate(makeEvents("sts", 10, clock.t)),
 	}}
-	b := New(testConfig(clock, "111111111111"), func(string) Lookup { return fake }, func(context.Context, []byte) error { return nil })
+	b := New(testConfig(clock), func(string) Lookup { return fake }, func(context.Context, []byte) error { return nil })
 	if err := b.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -345,10 +423,11 @@ func TestWriteTelemetry(t *testing.T) {
 		t.Fatalf("WriteTelemetry: %v", err)
 	}
 	var rec struct {
-		Op       string     `json:"op"`
-		Pages    int64      `json:"pages"`
-		Events   int64      `json:"events"`
-		Coverage []Coverage `json:"coverage"`
+		Op            string     `json:"op"`
+		Pages         int64      `json:"pages"`
+		Events        int64      `json:"events"`
+		MissingRecord int64      `json:"events_missing_record"`
+		Coverage      []Coverage `json:"coverage"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
 		t.Fatalf("telemetry is not valid JSON: %v\n%s", err, buf.String())
@@ -356,39 +435,37 @@ func TestWriteTelemetry(t *testing.T) {
 	if rec.Op != "backfill" || rec.Events != 70 || rec.Pages == 0 {
 		t.Fatalf("telemetry = %+v, want op=backfill events=70 pages>0", rec)
 	}
-	if len(rec.Coverage) != 2 {
-		t.Fatalf("coverage scopes = %d, want 2", len(rec.Coverage))
+	if len(rec.Coverage) != streamsPerRegion {
+		t.Fatalf("coverage scopes = %d, want %d", len(rec.Coverage), streamsPerRegion)
 	}
 }
 
 func TestSkipsAndSinkError(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
-	// A page with one event that has no CloudTrailEvent body: it must be skipped.
+	// A page with one event that has no CloudTrailEvent body: it must be skipped
+	// and counted.
 	withNil := []cttypes.Event{
 		{EventId: aws.String("ok"), EventTime: aws.Time(clock.t), CloudTrailEvent: aws.String(
 			`{"eventID":"ok","eventTime":"2026-06-01T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"PutObject"}`)},
 		{EventId: aws.String("nobody"), EventTime: aws.Time(clock.t)}, // nil CloudTrailEvent
 	}
-	fake := &fakeLookup{pagesByAttr: map[string][]fakePage{
-		"false":             {{events: withNil}},
-		"sts.amazonaws.com": paginate(nil, 50),
-	}}
+	fake := &fakeLookup{pagesByAttr: map[string][]fakePage{"false": {{events: withNil}}}}
 	var got int
-	b := New(testConfig(clock, "111111111111"), func(string) Lookup { return fake }, func(context.Context, []byte) error { got++; return nil })
+	b := New(testConfig(clock), func(string) Lookup { return fake }, func(context.Context, []byte) error { got++; return nil })
 	if err := b.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got != 1 {
 		t.Fatalf("emitted %d events, want 1 (the nil-body event skipped)", got)
 	}
+	if n := b.Stats().MissingRecord.Load(); n != 1 {
+		t.Fatalf("missing-record counter = %d, want 1", n)
+	}
 
 	// A sink error stops the run and is returned.
 	sinkErr := fmt.Errorf("downstream closed")
-	fake2 := &fakeLookup{pagesByAttr: map[string][]fakePage{
-		"false":             {{events: withNil[:1]}},
-		"sts.amazonaws.com": paginate(nil, 50),
-	}}
-	b2 := New(testConfig(clock, "111111111111"), func(string) Lookup { return fake2 }, func(context.Context, []byte) error { return sinkErr })
+	fake2 := &fakeLookup{pagesByAttr: map[string][]fakePage{"false": {{events: withNil[:1]}}}}
+	b2 := New(testConfig(clock), func(string) Lookup { return fake2 }, func(context.Context, []byte) error { return sinkErr })
 	if err := b2.Run(context.Background()); !errors.Is(err, sinkErr) {
 		t.Fatalf("Run error = %v, want it to wrap the sink error", err)
 	}
@@ -410,6 +487,24 @@ func TestIsThrottle(t *testing.T) {
 	for _, c := range cases {
 		if got := isThrottle(c.err); got != c.want {
 			t.Errorf("isThrottle(%s) = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestIsExpiredToken(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"typed", &cttypes.InvalidNextTokenException{Message: aws.String("x")}, true},
+		{"coded", apiErr{"InvalidNextTokenException"}, true},
+		{"other", apiErr{"AccessDenied"}, false},
+		{"nil", nil, false},
+	}
+	for _, c := range cases {
+		if got := isExpiredToken(c.err); got != c.want {
+			t.Errorf("isExpiredToken(%s) = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -454,18 +549,13 @@ func (e apiErr) ErrorCode() string { return e.code }
 func TestThrottleIsRetried(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
 	fake := &fakeLookup{
-		pagesByAttr: map[string][]fakePage{
-			"false":             paginate(makeEvents("mgmt", 10, clock.t), 50),
-			"sts.amazonaws.com": paginate(nil, 50),
-		},
-		failOnce: map[string]error{
-			"false": &cttypes.ThrottlingException{Message: aws.String("slow down")},
-		},
+		pagesByAttr: map[string][]fakePage{"false": paginate(makeEvents("mgmt", 10, clock.t))},
+		failOnce:    map[string]error{"false": &cttypes.ThrottlingException{Message: aws.String("slow down")}},
 	}
 
 	var count int
 	sink := func(_ context.Context, _ []byte) error { count++; return nil }
-	b := New(testConfig(clock, "111111111111"), func(string) Lookup { return fake }, sink)
+	b := New(testConfig(clock), func(string) Lookup { return fake }, sink)
 	if err := b.Run(context.Background()); err != nil {
 		t.Fatalf("Run after a single throttle should succeed: %v", err)
 	}
