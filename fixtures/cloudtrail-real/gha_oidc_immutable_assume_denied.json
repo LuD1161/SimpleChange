@@ -16,7 +16,7 @@
   "requestParameters": null,
   "resources": [
     {
-      "ARN": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+      "ARN": "arn:aws:iam::111111111111:role/example-gha-oidc",
       "accountId": "111111111111",
       "type": "AWS::IAM::Role"
     },

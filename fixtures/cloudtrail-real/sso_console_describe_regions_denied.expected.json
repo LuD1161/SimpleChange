@@ -1,11 +1,11 @@
 {
   "event_id": "7e570000-0000-4000-8000-00000000010c",
-  "scenario": "t035_real_capture",
+  "scenario": "real_capture",
   "why": "A non-S3 call from the same console session: it carries sessionCredentialFromConsole true, which the S3 calls of that session do not",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "t035.tester@example.com"
+    "value": "probe.tester@example.com"
   },
   "confidence": "high",
   "clickops": false,

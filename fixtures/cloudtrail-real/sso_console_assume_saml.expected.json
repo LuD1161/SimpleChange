@@ -1,11 +1,11 @@
 {
   "event_id": "7e570000-0000-4000-8000-00000000010a",
-  "scenario": "t035_real_capture",
+  "scenario": "real_capture",
   "why": "AssumeRoleWithSAML that IAM Identity Center made for the console session; same shape as the CLI one",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "t035.tester@example.com"
+    "value": "probe.tester@example.com"
   },
   "confidence": "high",
   "clickops": false,

@@ -21,20 +21,20 @@
   "requestID": "7e570000-0000-4000-8000-000000000002",
   "requestParameters": {
     "durationSeconds": 3600,
-    "roleArn": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+    "roleArn": "arn:aws:iam::111111111111:role/example-gha-oidc",
     "roleSessionName": "GitHubActions",
     "webIdentityTokenId": "7e570000-0000-4000-8000-000000000001"
   },
   "resources": [
     {
-      "ARN": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+      "ARN": "arn:aws:iam::111111111111:role/example-gha-oidc",
       "accountId": "111111111111",
       "type": "AWS::IAM::Role"
     }
   ],
   "responseElements": {
     "assumedRoleUser": {
-      "arn": "arn:aws:sts::111111111111:assumed-role/t035-gha-oidc/GitHubActions",
+      "arn": "arn:aws:sts::111111111111:assumed-role/example-gha-oidc/GitHubActions",
       "assumedRoleId": "AROAEXAMPLE000000001:GitHubActions"
     },
     "audience": "sts.amazonaws.com",

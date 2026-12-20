@@ -13,7 +13,7 @@
   },
   "awsRegion": "us-east-1",
   "errorCode": "AccessDenied",
-  "errorMessage": "User: arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_T035Probe_0123456789abcdef/t035.tester@example.com is not authorized to perform: s3:TagResource on resource: \"arn:aws:s3:::example-t035-probe\" because no identity-based policy allows the s3:TagResource action",
+  "errorMessage": "User: arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_ExampleProbe_0123456789abcdef/probe.tester@example.com is not authorized to perform: s3:TagResource on resource: \"arn:aws:s3:::example-probe\" because no identity-based policy allows the s3:TagResource action",
   "eventCategory": "Management",
   "eventID": "7e570000-0000-4000-8000-000000000106",
   "eventName": "TagResource",
@@ -30,18 +30,18 @@
     "TagResourceRequest": {
       "Tags": {
         "Tag": {
-          "Key": "t035-console",
+          "Key": "probe-console",
           "Value": "sso-console"
         }
       },
       "xmlns": "http://awss3control.amazonaws.com/doc/2018-08-20/"
     },
-    "bucketName": "example-t035-probe",
-    "resource": "arn:aws:s3:::example-t035-probe"
+    "bucketName": "example-probe",
+    "resource": "arn:aws:s3:::example-probe"
   },
   "resources": [
     {
-      "ARN": "arn:aws:s3:::example-t035-probe",
+      "ARN": "arn:aws:s3:::example-probe",
       "accountId": "111111111111",
       "type": "AWS::S3::Bucket"
     }
@@ -58,13 +58,13 @@
   "userIdentity": {
     "accessKeyId": "ASIAEXAMPLE000000103",
     "accountId": "111111111111",
-    "arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_T035Probe_0123456789abcdef/t035.tester@example.com",
+    "arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_ExampleProbe_0123456789abcdef/probe.tester@example.com",
     "onBehalfOf": {
       "identityCenterInstanceArn": "arn:aws:sso:::instance/ssoins-1111111111111111",
       "identityStoreArn": "arn:aws:identitystore::111111111111:identitystore/d-1111111111",
       "userId": "7e570000-0000-4000-8000-000000000104"
     },
-    "principalId": "AROAEXAMPLE000000101:t035.tester@example.com",
+    "principalId": "AROAEXAMPLE000000101:probe.tester@example.com",
     "sessionContext": {
       "attributes": {
         "creationDate": "2026-12-15T07:14:00Z",
@@ -72,10 +72,10 @@
       },
       "sessionIssuer": {
         "accountId": "111111111111",
-        "arn": "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_T035Probe_0123456789abcdef",
+        "arn": "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_ExampleProbe_0123456789abcdef",
         "principalId": "AROAEXAMPLE000000101",
         "type": "Role",
-        "userName": "AWSReservedSSO_T035Probe_0123456789abcdef"
+        "userName": "AWSReservedSSO_ExampleProbe_0123456789abcdef"
       }
     },
     "type": "AssumedRole"

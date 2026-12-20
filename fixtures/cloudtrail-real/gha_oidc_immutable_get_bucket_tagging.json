@@ -24,13 +24,13 @@
   "recipientAccountId": "111111111111",
   "requestID": "EXAMPLEREQ0000000002",
   "requestParameters": {
-    "Host": "example-t035-probe.s3.us-east-1.amazonaws.com",
-    "bucketName": "example-t035-probe",
+    "Host": "example-probe.s3.us-east-1.amazonaws.com",
+    "bucketName": "example-probe",
     "tagging": ""
   },
   "resources": [
     {
-      "ARN": "arn:aws:s3:::example-t035-probe",
+      "ARN": "arn:aws:s3:::example-probe",
       "accountId": "111111111111",
       "type": "AWS::S3::Bucket"
     }
@@ -39,7 +39,7 @@
   "sourceIPAddress": "192.0.2.11",
   "tlsDetails": {
     "cipherSuite": "TLS_AES_128_GCM_SHA256",
-    "clientProvidedHostHeader": "example-t035-probe.s3.us-east-1.amazonaws.com",
+    "clientProvidedHostHeader": "example-probe.s3.us-east-1.amazonaws.com",
     "keyExchange": "X25519MLKEM768",
     "tlsVersion": "TLSv1.3"
   },
@@ -47,7 +47,7 @@
   "userIdentity": {
     "accessKeyId": "ASIAEXAMPLE000000001",
     "accountId": "111111111111",
-    "arn": "arn:aws:sts::111111111111:assumed-role/t035-gha-oidc/GitHubActions",
+    "arn": "arn:aws:sts::111111111111:assumed-role/example-gha-oidc/GitHubActions",
     "principalId": "AROAEXAMPLE000000001:GitHubActions",
     "sessionContext": {
       "attributes": {
@@ -56,10 +56,10 @@
       },
       "sessionIssuer": {
         "accountId": "111111111111",
-        "arn": "arn:aws:iam::111111111111:role/t035-gha-oidc",
+        "arn": "arn:aws:iam::111111111111:role/example-gha-oidc",
         "principalId": "AROAEXAMPLE000000001",
         "type": "Role",
-        "userName": "t035-gha-oidc"
+        "userName": "example-gha-oidc"
       },
       "webIdFederationData": {
         "attributes": {},

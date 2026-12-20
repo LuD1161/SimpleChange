@@ -1,11 +1,11 @@
 {
   "event_id": "7e570000-0000-4000-8000-000000000106",
-  "scenario": "t035_real_capture",
+  "scenario": "real_capture",
   "why": "S3 console tag add before the permission set allowed s3:TagResource: refused, so nothing changed",
   "write": false,
   "actor": {
     "kind": "person",
-    "value": "t035.tester@example.com"
+    "value": "probe.tester@example.com"
   },
   "confidence": "high",
   "clickops": false,
