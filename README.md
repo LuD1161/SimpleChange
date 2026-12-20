@@ -8,21 +8,34 @@
   </picture>
 </h1>
 
+### Someone changed prod. Who was it, and was it planned?
 
-### Who changed what, and was it planned?
+A bucket went public. A security group opened SSH to the world. Was that a Terraform apply, a pipeline, or someone clicking in the console?<br>SimpleChange reads your CloudTrail and tells you who made each change, how sure it is, and which changes nobody can explain.
 
-Point it at your CloudTrail and see which changes nobody can explain.
+![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![input](https://img.shields.io/badge/input-AWS%20CloudTrail-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge) ![data](https://img.shields.io/badge/your%20data-stays%20local-16a34a?style=for-the-badge)
 
-![status](https://img.shields.io/badge/status-pre--alpha-f97316?style=for-the-badge) ![input](https://img.shields.io/badge/input-AWS%20CloudTrail-0891b2?style=for-the-badge) ![lang](https://img.shields.io/badge/lang-Go-00ADD8?style=for-the-badge)
-
-[Install](#install) · [What it does](#what-it-does) · [Architecture](#architecture) · [Contract](#contract) · [Contributing](#contributing)
+[Use cases](#use-cases) · [Install](#install) · [Quick start](#quick-start) · [Your data stays local](#local) · [How it works](#architecture) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
----
+<p align="center">
+  <img src="docs/demo.gif" alt="Terminal demo: simple-change ingests synthetic CloudTrail records, lists who made each change with a confidence level and ClickOps flag, then shows a security group opened to 0.0.0.0/0 on port 22 from the AWS console by a named person" width="800">
+</p>
 
 > [!NOTE]
-> **Pre-alpha, AWS only.** The `simple-change` binary works on CloudTrail records you already have: it builds an entity change timeline, says who made each change and how sure it is, flags console changes (ClickOps), reads Terraform state to say which resources are managed in code, and serves the Unexplained changes page and its API. It does not connect to an AWS account or read an S3 trail by itself: you give it the records, as files or on stdin.
+> **Pre-alpha, AWS only.** One Go binary. Give it CloudTrail records as files or on stdin, or let `simple-change backfill` pull the last 90 days from your account through a read-only role. No account to sign up for, no SaaS, no agent to install.
+
+<a id="use-cases"></a>
+## 🎯 Use cases
+
+- **"Who opened this bucket to the public?"** `timeline show` prints a resource's full history: each change, its before and after value, and who made it. In the demo data you see the public access block removed and a `Principal: "*"` policy added, both by a named person at high confidence.
+- **ClickOps on Terraform-managed resources.** List your Terraform states, and every console write to a resource declared in code is flagged as *ClickOps on code*, with its Terraform address. CI writes to those resources are marked *planned in code*.
+- **Incident response: what did that key or session do?** Attribution walks role chains (up to 5 hops) and links temporary credentials back to the `AssumeRole`, OIDC or SAML call that issued them. `timeline attribute` gives one JSON line per change with the caller, the source identity and the evidence, so you can filter everything one principal touched.
+- **Audit evidence: planned or not?** Every change carries an explicit confidence (`high`, `medium`, `low`, or `none` with a reason) and the plain-sentence evidence behind it. Unattributed is a first-class result, never hidden or guessed.
+- **"Where else was this secret set?"** Secret values are never stored, only a hint and a keyed fingerprint. `timeline find --fp fp:3f9c` lists every change that set a value with that fingerprint.
+- **Measure what nobody can explain.** `simple-change serve` shows `% unexplained` as the headline number, with coverage per account and region, grouped by resource, newest first.
+
+SimpleChange explains changes. It does not judge whether a setting is secure and does not raise alerts.
 
 <a id="install"></a>
 ## 📦 Install
@@ -31,7 +44,18 @@ Point it at your CloudTrail and see which changes nobody can explain.
 curl -fsSL https://raw.githubusercontent.com/LuD1161/SimpleChange/main/install.sh | sh
 ```
 
-The script downloads the release archive for your OS and CPU from GitHub Releases, checks it against the release's `checksums.txt`, and installs `simple-change` into `/usr/local/bin` when that folder is writable, else `~/.local/bin`. It never runs sudo. Set `SIMPLE_CHANGE_INSTALL_DIR` to choose the folder, and `SIMPLE_CHANGE_VERSION=0.1.0` to pin a version. `checksums.txt` is signed with cosign (keyless), and each archive comes with an SBOM. To check the signature yourself:
+The script downloads the archive for your OS and CPU from [GitHub Releases](https://github.com/LuD1161/SimpleChange/releases), so it works from the first published release on. It checks the archive against the release's `checksums.txt` and installs `simple-change` into `/usr/local/bin` when that folder is writable, else `~/.local/bin`. It never runs sudo. `SIMPLE_CHANGE_INSTALL_DIR` picks the folder; `SIMPLE_CHANGE_VERSION` pins a version.
+
+Or build from source with Go 1.27 or later:
+
+```bash
+go install github.com/LuD1161/SimpleChange/cmd/simple-change@latest
+```
+
+<details>
+<summary>Verify the download (cosign)</summary>
+
+`checksums.txt` is signed with cosign (keyless), and each archive comes with an SBOM. To check the signature yourself:
 
 ```bash
 cosign verify-blob checksums.txt --certificate checksums.txt.pem --signature checksums.txt.sig \
@@ -39,25 +63,56 @@ cosign verify-blob checksums.txt --certificate checksums.txt.pem --signature che
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-With Go 1.27 or later you can also build from source:
+</details>
+
+Changes per release: [CHANGELOG.md](CHANGELOG.md).
+
+<a id="quick-start"></a>
+## 🚀 Quick start
+
+**1. Ingest CloudTrail.** Files or stdin; JSON lines, a CloudTrail log file, a LookupEvents response or EventBridge events, plain or gzip. Ingest needs no AWS credentials.
 
 ```bash
-go install github.com/LuD1161/SimpleChange/cmd/simple-change@latest
+simple-change timeline ingest --in cloudtrail.jsonl
 ```
 
-Then: `simple-change timeline ingest --in cloudtrail.jsonl` and `simple-change serve`. Changes per release: [CHANGELOG.md](CHANGELOG.md).
+No CloudTrail export at hand? `backfill` pulls the last 90 days (`--days`) from your account. It uses your AWS credentials to assume a read-only role that you create from [deploy/onboarding](deploy/onboarding/README.md) (set its trusted principal to the identity you run as, and pick an external ID), walks `LookupEvents` per region and writes raw JSONL:
 
-<a id="what-it-does"></a>
-## ✨ What it does
+```bash
+simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimplifiedSecurityIngest \
+  --external-id "$EXTERNAL_ID" --account 111111111111 --region us-east-1 --out - \
+  | simple-change timeline ingest --in -
+```
 
-- **Reads CloudTrail you already have:** files or stdin, as JSON lines, a JSON document (a CloudTrail log file or a LookupEvents response) or EventBridge events, plain or gzip. Ingest needs no AWS credentials.
-- **Entity change timeline:** each resource's lifetimes, changes, values and before values, derived when read ([below](#timeline)). Secret values are never stored, only a hint.
-- **Attribution with confidence:** an ordered list of rules where the first match decides. An IAM Identity Center session names a person and a GitHub Actions OIDC session names a repo and ref, both at high confidence; weaker evidence gives medium or low. Every result lists its evidence.
-- **ClickOps and planned in code:** every write that carries a console signal is flagged as ClickOps. With Terraform states configured, a console write to a resource in state is ClickOps on code, and a CI write to one is planned in code.
-- **Unattributed is a first-class result**, never hidden, and always carries a reason. `simple-change serve` shows `% unexplained` as the headline number, coverage per account and region, and the time to the first unexplained change.
+**2. See who changed what.**
+
+```bash
+simple-change timeline show --entity arn:aws:s3:::example-bucket    # one resource's history, with who and how sure
+simple-change timeline attribute --out attribution.jsonl            # one JSON line per change: actor, confidence, evidence, ClickOps
+```
+
+**3. Open the Unexplained changes page.**
+
+```bash
+simple-change serve    # then open http://127.0.0.1:8080/unexplained
+```
+
+It listens on loopback by default and re-reads the state as a running ingest saves, so results show while a backfill is still reading. The API is under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). To say which resources are managed in Terraform, list your states in `.simple-change/config.json` ([docs/config.md](docs/config.md)). Every command and flag: [docs/cli.md](docs/cli.md).
+
+<a id="local"></a>
+## 🔒 Your data stays local
+
+> [!IMPORTANT]
+> **Your CloudTrail records, timeline and run log never leave your machine.** No account, no SaaS, no data upload.
+
+- Everything SimpleChange stores is in `.simple-change/` (or the paths you pass): the timeline snapshot, the fingerprint key (mode 0600), and a run log.
+- The run log, `.simple-change/telemetry.jsonl`, is one JSON line per command with counters and timings, so you can see what a run did. Every field is documented in [docs/telemetry.md](docs/telemetry.md). It stays on your disk; `--telemetry off` turns it off.
+- SimpleChange connects to your AWS account only when you run `backfill` or list an `s3://` Terraform state, and to Postgres only when you set a database URL. Both are yours.
+- The Unexplained page is self-contained: no external scripts, fonts or images (its Content-Security-Policy is `default-src 'none'`).
+- It only reads from AWS. It never asks for, or uses, write permissions.
 
 <a id="architecture"></a>
-## 🏗️ Architecture
+## 🏗️ How it works
 
 One binary, `simple-change`, with its code in `internal/`. Ingest writes facts to a snapshot file; everything else (lifetimes, before values, attribution, the Unexplained index) is derived when the state is read.
 
@@ -138,7 +193,7 @@ flowchart TD
 
 The engine decides only from the records it has read. A role session whose only identity is the session name the caller chose is unattributed (`self_asserted_session_name`), never a low-confidence guess.
 
-Runs as one binary: `simple-change timeline ingest` writes a JSONL state file (`.simple-change/timeline.jsonl`), and `simple-change serve` serves the Unexplained changes page and its API from it. No database, queue or search cluster.
+Runs as one binary: `simple-change timeline ingest` writes a JSONL state file (`.simple-change/timeline.jsonl`), and `simple-change serve` serves the Unexplained changes page and its API from it. No database, queue or search cluster is needed; Postgres is optional ([docs/postgres.md](docs/postgres.md)).
 
 <a id="contract"></a>
 ## 🔌 Contract
@@ -151,24 +206,6 @@ Runs as one binary: `simple-change timeline ingest` writes a JSONL state file (`
 | ➡️ Out | JSON lines | `timeline attribute` (who, path, confidence, evidence, ClickOps and planned-in-code flags per event), `timeline export` (SimpleEvents predictions format) |
 
 <a id="scope"></a>
-## 🎯 Scope
-
-<table>
-<tr><th>Does</th><th>Doesn't</th></tr>
-<tr><td valign="top">
-
-- ✅ Explains changes
-- ✅ Says how sure it is
-- ✅ Shows what it couldn't explain
-
-</td><td valign="top">
-
-- 🚫 Judge posture (whether a setting is secure)
-- 🚫 Raise alerts
-
-</td></tr>
-</table>
-
 <a id="timeline"></a>
 ## 🕰️ Entity change timeline
 
@@ -228,8 +265,4 @@ State lives in `.simple-change/timeline.jsonl`. An ingest holds an exclusive loc
 <a id="contributing"></a>
 ## 🤝 Contributing
 
-- Read [AGENTS.md](AGENTS.md) first; the house rules apply to every file, commit and issue.
-- Significant choices get an ADR in [`docs/adr/`](docs/adr/).
-- Every user-visible change adds a line under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md); CI checks it on pull requests.
-- Synthetic fixtures only: `@example.com`, AWS account `111111111111`.
-- Security issues: see [SECURITY.md](SECURITY.md), not a public issue.
+See [CONTRIBUTING.md](CONTRIBUTING.md): building, `make check`, tests, the ground-truth harness and fixture rules. Security issues go through [SECURITY.md](SECURITY.md), not a public issue. Licensed under [Apache-2.0](LICENSE).
