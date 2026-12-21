@@ -2,7 +2,7 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are ISO-8601. Every user-visible change adds a line under `## Unreleased`. A release renames that heading to `## vX.Y.Z - YYYY-MM-DD`; the release workflow publishes that section as the release notes.
 
-## Unreleased
+## v0.1.0 - 2026-12-20
 
 First release. Everything below is new.
 
