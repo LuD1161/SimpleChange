@@ -47,6 +47,6 @@ The black-hole case is the worst case and the bound: a command shorter than a se
 
 ## Consequences
 
-- Release users learn of new versions; the project gets per-version, per-platform run counts and the source address of each request (which the endpoint sees in any case). The endpoint service lives outside this repository.
+- Release users learn of new versions; the project gets per-version, per-platform run counts. The endpoint service lives outside this repository.
 - A source build behaves exactly as before.
 - Tests: `internal/update` (request shape, newer/same/older version, `min_supported`, timeout, server error, every environment switch, no endpoint means no request, notice at most once a day, stderr only) and `internal/cli/updatecheck_test.go` (each opt-out, config key, `version` and help, no endpoint).

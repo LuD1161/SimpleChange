@@ -41,7 +41,7 @@ SimpleChange explains changes. It does not judge whether a setting is secure and
 ## 📦 Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LuD1161/SimpleChange/main/install.sh | sh
+curl -fsSL https://install.simplifiedsecurity.dev/simple-change.sh | sh
 ```
 
 The script downloads the archive for your OS and CPU from [GitHub Releases](https://github.com/LuD1161/SimpleChange/releases), so it works from the first published release on. It checks the archive against the release's `checksums.txt` and installs `simple-change` into `/usr/local/bin` when that folder is writable, else `~/.local/bin`. It never runs sudo. `SIMPLE_CHANGE_INSTALL_DIR` picks the folder; `SIMPLE_CHANGE_VERSION` pins a version.
