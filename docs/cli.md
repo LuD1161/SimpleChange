@@ -270,20 +270,26 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
 ```text
   -account string
     	the 12-digit AWS account id being backfilled; recorded in each ingest cursor's scope (required)
+  -config string
+    	config file (docs/config.md): its database keys tune the Postgres connection in store mode. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -days int
     	how many days back to walk (default 90)
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, backfill writes straight to Postgres (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run simple-change db migrate first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -external-id string
     	the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history
   -org string
     	org id the rows belong to (telemetry) (default "local")
   -out string
-    	output file for the raw JSONL records, - for stdout (default "-")
+    	output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode (default "-")
   -region value
     	an AWS region to cover; repeat for several. us-east-1 is always covered (global services, including STS, log there)
   -role-arn string
     	ARN of the read-only ingest role to assume (required; see deploy/onboarding)
+  -state string
+    	in store mode, only locates the fingerprint key (its directory); the timeline itself lives in Postgres (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -tps float

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
 
@@ -17,6 +18,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/LuD1161/SimpleChange/internal/awsingest"
+	"github.com/LuD1161/SimpleChange/internal/config"
+	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/pgstore"
+	"github.com/LuD1161/SimpleChange/internal/secret"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -51,7 +57,10 @@ func backfillCommand() *Command {
 			fs.Var(&o.regions, "region", "an AWS region to cover; repeat for several. us-east-1 is always covered (global services, including STS, log there)")
 			fs.IntVar(&o.days, "days", 90, "how many days back to walk")
 			fs.Float64Var(&o.tps, "tps", 1.8, "LookupEvents calls per second per region; keep it under the ~2 TPS service cap")
-			fs.StringVar(&o.out, "out", "-", "output file for the raw JSONL records, - for stdout")
+			fs.StringVar(&o.out, "out", "-", "output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode")
+			fs.StringVar(&o.db, "db", "", "Postgres URL of the timeline store; overrides "+pgstore.URLEnv+". With either set, backfill writes straight to Postgres (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run `simple-change db migrate` first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): its database keys tune the Postgres connection in store mode. A missing default file means no config")
+			fs.StringVar(&o.state, "state", DefaultState, "in store mode, only locates the fingerprint key (its directory); the timeline itself lives in Postgres")
 			return o
 		},
 		run: runBackfill,
@@ -60,7 +69,8 @@ func backfillCommand() *Command {
 
 func runBackfill(e *env, o any) (err error) {
 	opts := o.(*backfillOpts)
-	defer func() { e.writeTelemetry(&opts.common, string(timeline.ModeBackfill), nil, nil, err) }()
+	var nTel *telemetry.Ingest
+	defer func() { e.writeTelemetry(&opts.common, string(timeline.ModeBackfill), nTel, nil, err) }()
 
 	if opts.roleArn == "" || opts.externalID == "" || opts.account == "" {
 		return usageError{"--role-arn, --external-id and --account are all required"}
@@ -72,6 +82,48 @@ func runBackfill(e *env, o any) (err error) {
 	api, err := assumeRoleClientsFn(e.ctx, opts.roleArn, opts.externalID)
 	if err != nil {
 		return err
+	}
+
+	cfg := awsingest.Config{
+		Account: opts.account,
+		Regions: []string(opts.regions),
+		Days:    opts.days,
+		TPS:     opts.tps,
+	}
+
+	// Store mode (ADR-0008): a database URL makes backfill write straight to
+	// Postgres, saving each stream's read position in the batch transaction so
+	// a rerun resumes. No URL keeps pipe mode (JSONL to --out), below.
+	db, err := e.openDB(&opts.common)
+	if err != nil {
+		return err
+	}
+	if db != nil {
+		defer db.Close()
+		e.newStoreTel(&opts.common)
+		// The normalizer needs a non-nil telemetry sink (an unclassified call
+		// records itself); it is only written out when telemetry is on.
+		normTel := telemetry.NewIngest(e.started)
+		if opts.telemetry != "off" {
+			nTel = normTel
+		}
+		// The fingerprint key must match the one `timeline ingest` uses for the
+		// same store, so it is loaded the same way (env, else the state dir).
+		key, kerr := secret.LoadKey(filepath.Dir(opts.state), os.Getenv)
+		if kerr != nil {
+			return kerr
+		}
+		n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: timeline.ModeBackfill, Tel: normTel, Hinter: secret.NewHinter(key)}
+		bs := newBackfillStore(db, n, opts.org, e.now, e.storeTel)
+		bf := awsingest.NewStore(cfg, api, bs)
+		runErr := bf.Run(e.ctx)
+		e.backfillTel = bf.Stats().Snapshot()
+		if runErr != nil {
+			return runErr
+		}
+		// Coverage is claimed only once the run finished every stream, so an
+		// interrupted run under-claims rather than over-claims (ADR-0008).
+		return bs.ClaimCoverage(e.ctx)
 	}
 
 	w, closeOut, err := openOutput(opts.out, e.stdout)
@@ -102,12 +154,7 @@ func runBackfill(e *env, o any) (err error) {
 		return bw.WriteByte('\n')
 	}
 
-	bf := awsingest.New(awsingest.Config{
-		Account: opts.account,
-		Regions: []string(opts.regions),
-		Days:    opts.days,
-		TPS:     opts.tps,
-	}, api, sink)
+	bf := awsingest.New(cfg, api, sink)
 
 	runErr := bf.Run(e.ctx)
 	e.backfillTel = bf.Stats().Snapshot()

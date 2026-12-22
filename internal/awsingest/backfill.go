@@ -41,6 +41,23 @@ type Lookup interface {
 // time, newest first. Returning an error stops the run.
 type Sink func(ctx context.Context, raw []byte) error
 
+// StoreWriter is backfill's store-mode consumer (ADR-0008). A Backfiller built
+// with one writes through it, a page at a time, instead of emitting to a Sink:
+// the page's records and the stream's read position are persisted together, so
+// a rerun resumes each stream where it stopped. Pipe/stdout mode has no
+// StoreWriter and saves no per-page cursor by design.
+type StoreWriter interface {
+	// Resume reports where scope (a cursor scope, <account>/<region>/<class>)
+	// stopped on an earlier run. A zero windowEnd means start from the window
+	// end (no saved position); done true means the stream was fully read and
+	// is skipped.
+	Resume(ctx context.Context, scope string) (windowEnd time.Time, done bool, err error)
+	// Page persists one page's raw records (newest first) and advances scope's
+	// cursor to oldest, atomically; done marks the stream fully read. An empty
+	// raw still advances the cursor.
+	Page(ctx context.Context, scope string, raw [][]byte, oldest time.Time, done bool) error
+}
+
 // classManagement is the last scope segment for the management-writes stream.
 const classManagement = "management"
 
@@ -114,15 +131,31 @@ type Backfiller struct {
 	cfg   Config
 	api   func(region string) Lookup
 	sink  Sink
+	store StoreWriter
 	stats *Stats
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 }
 
-// New builds a Backfiller. api returns a Lookup client for a region (the CLI
-// passes one that assumes the ingest role and targets that region); sink
-// receives raw records.
+// New builds a Backfiller that emits raw records to sink (pipe/stdout mode).
+// api returns a Lookup client for a region (the CLI passes one that assumes
+// the ingest role and targets that region).
 func New(cfg Config, api func(region string) Lookup, sink Sink) *Backfiller {
+	b := newBackfiller(cfg, api)
+	b.sink = sink
+	return b
+}
+
+// NewStore builds a Backfiller that writes through w (store mode, ADR-0008):
+// each page's records and the stream's read position are persisted together,
+// and a rerun resumes each stream from its saved cursor.
+func NewStore(cfg Config, api func(region string) Lookup, w StoreWriter) *Backfiller {
+	b := newBackfiller(cfg, api)
+	b.store = w
+	return b
+}
+
+func newBackfiller(cfg Config, api func(region string) Lookup) *Backfiller {
 	if cfg.Days <= 0 {
 		cfg.Days = defaultDays
 	}
@@ -136,7 +169,7 @@ func New(cfg Config, api func(region string) Lookup, sink Sink) *Backfiller {
 		cfg.sleep = sleepCtx
 	}
 	return &Backfiller{
-		cfg: cfg, api: api, sink: sink, stats: newStats(),
+		cfg: cfg, api: api, stats: newStats(),
 		now: cfg.now, sleep: cfg.sleep,
 	}
 }
@@ -212,17 +245,35 @@ func (b *Backfiller) Run(ctx context.Context) error {
 	return firstErr
 }
 
-// runStream pages one stream backward over [start,end], rate-limited, emitting
-// each event's raw record to the sink. ThrottlingException is retried with
-// capped exponential backoff; the window and event-id dedupe downstream make a
-// rerun safe without a per-page cursor in pipe mode.
+// runStream pages one stream backward over [start,end], rate-limited.
+// ThrottlingException is retried with capped exponential backoff; the window
+// and event-id dedupe downstream make a rerun safe.
+//
+// In pipe mode each event's raw record goes to the sink. In store mode (ADR-0008)
+// a saved cursor resumes the stream, each page's records and the stream's read
+// position are persisted together through the StoreWriter, and a stream already
+// read to the end is skipped.
 func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s stream, start, end time.Time) error {
 	scope := b.scope(s)
+	windowEnd := end
+	if b.store != nil {
+		resumeEnd, done, err := b.store.Resume(ctx, scope)
+		if err != nil {
+			return err
+		}
+		if done {
+			b.stats.StoreSkipped.Add(1)
+			return nil
+		}
+		if !resumeEnd.IsZero() && resumeEnd.Before(windowEnd) {
+			windowEnd = resumeEnd
+			b.stats.StoreResumed.Add(1)
+		}
+	}
 	var token *string
 	backoff := minBackoff
 	var streamEvents int64
-	oldest := end
-	windowEnd := end
+	oldest := windowEnd
 
 	for {
 		if err := lim.wait(ctx); err != nil {
@@ -258,13 +309,17 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 		}
 		backoff = minBackoff
 
+		var pageRaw [][]byte
 		for i := range out.Events {
 			ev := out.Events[i]
 			if ev.CloudTrailEvent == nil {
 				b.stats.MissingRecord.Add(1)
 				continue
 			}
-			if err := b.sink(ctx, []byte(*ev.CloudTrailEvent)); err != nil {
+			raw := []byte(*ev.CloudTrailEvent)
+			if b.store != nil {
+				pageRaw = append(pageRaw, raw)
+			} else if err := b.sink(ctx, raw); err != nil {
 				return err
 			}
 			streamEvents++
@@ -274,16 +329,22 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 			}
 		}
 		b.stats.Pages.Add(1)
+		done := out.NextToken == nil
 
-		if out.NextToken == nil {
+		if b.store != nil {
+			// The page's rows and the cursor advance to oldest commit together;
+			// done records the stream as fully read so a rerun skips it.
+			if err := b.store.Page(ctx, scope, pageRaw, oldest, done); err != nil {
+				return err
+			}
+		}
+
+		if done {
 			b.stats.note(scope, oldest, streamEvents, true)
 			return nil
 		}
 		token = out.NextToken
 		streamEvents = 0
-		// Store-mode checkpoint (SaveCursorTx inside the ingest batch
-		// transaction) hooks in here once that API lands; pipe/stdout mode
-		// saves no per-page cursor by design.
 		b.stats.note(scope, oldest, 0, false)
 	}
 }

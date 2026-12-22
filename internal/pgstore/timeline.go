@@ -182,9 +182,51 @@ func (d *DB) ReplaceEvents(ctx context.Context, batch []store.EventBatch) ([]sto
 			}
 		}
 	}
+	return d.replaceEvents(ctx, batch, enc, nil)
+}
+
+// ReplaceEventsCursor is ReplaceEvents that also advances a stream's read
+// cursor in the same transaction, so the cursor never names a position past
+// rows that did not commit. It is backfill store mode's write (ADR-0008): a
+// page's rows and where the reader stopped commit together or not at all. An
+// empty batch still advances the cursor, so a page that normalized to nothing
+// records its progress.
+func (d *DB) ReplaceEventsCursor(ctx context.Context, batch []store.EventBatch, cur Cursor) ([]store.Result, error) {
+	if err := cur.validate(); err != nil {
+		return nil, err
+	}
+	if len(batch) == 0 {
+		return nil, d.SaveCursor(ctx, cur)
+	}
+	enc := make([][]encodedRow, len(batch))
+	for i := range batch {
+		b := &batch[i]
+		if err := b.Validate(); err != nil {
+			return nil, &store.EventError{EventID: b.Key.EventID, Err: err}
+		}
+		if b.Key.Org == "" {
+			return nil, &store.EventError{EventID: b.Key.EventID, Err: errors.New("store: org id is empty")}
+		}
+		if b.SessionsOnly {
+			continue
+		}
+		enc[i] = make([]encodedRow, len(b.Rows))
+		for j := range b.Rows {
+			var err error
+			if enc[i][j], err = encodeRow(&b.Rows[j]); err != nil {
+				return nil, &store.EventError{EventID: b.Key.EventID, Err: err}
+			}
+		}
+	}
+	return d.replaceEvents(ctx, batch, enc, &cur)
+}
+
+// replaceEvents runs replaceTx with the batch-retry loop; cur, when set, is
+// saved in the same transaction as the batch.
+func (d *DB) replaceEvents(ctx context.Context, batch []store.EventBatch, enc [][]encodedRow, cur *Cursor) ([]store.Result, error) {
 	months := d.monthsNeeded(batch)
 	for attempt := 0; ; attempt++ {
-		res, err := d.replaceTx(ctx, batch, enc, months)
+		res, err := d.replaceTx(ctx, batch, enc, months, cur)
 		if err == nil {
 			d.monthsEnsured(months)
 			return res, nil
@@ -206,7 +248,7 @@ func retryable(err error) bool {
 	return errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01")
 }
 
-func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]encodedRow, months []string) ([]store.Result, error) {
+func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]encodedRow, months []string, cur *Cursor) ([]store.Result, error) {
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return nil, d.wrap("begin batch", err)
@@ -287,6 +329,13 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 			continue
 		}
 		if _, err := d.BumpGenerationTx(ctx, tx, o); err != nil {
+			return nil, err
+		}
+	}
+	// The cursor goes in before the commit, so the page's rows and where the
+	// reader stopped are one atomic unit (ADR-0008).
+	if cur != nil {
+		if err := d.SaveCursorTx(ctx, tx, *cur); err != nil {
 			return nil, err
 		}
 	}
