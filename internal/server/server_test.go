@@ -784,3 +784,82 @@ func BenchmarkUnexplainedAPI(b *testing.B) {
 		})
 	}
 }
+
+// lowered reports every attribution of the wrapped engine at low confidence,
+// so repository changes show up on the page as unexplained.
+type lowered struct{ unexplained.Attributor }
+
+func (l lowered) Attribute(ctx context.Context, r *timeline.Row) (unexplained.Attribution, error) {
+	a, err := l.Attributor.Attribute(ctx, r)
+	a.Confidence = unexplained.ConfidenceLow
+	return a, err
+}
+
+// TestGitHubIDs: a write from a GitHub OIDC session whose token used the
+// immutable subject carries GitHub's owner and repo ids through the API and
+// the page; a write from a plain-subject session carries neither.
+func TestGitHubIDs(t *testing.T) {
+	const (
+		immutableWrite = "7e570000-0000-4000-8000-000000000006" // fixtures/cloudtrail-real/gha_oidc_immutable_put_bucket_tagging.json
+		plainWrite     = "d6a23ec5-ebb5-49da-9bb2-919bcdfbfbd5" // fixtures/cloudtrail/gha_oidc_followup_put_role_policy.json
+	)
+	rs := mustRules(t)
+	paths, err := filepath.Glob("../../fixtures/cloudtrail-real/gha_oidc_immutable_*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths = append(paths, "../../fixtures/cloudtrail/gha_oidc_assume_role.json", "../../fixtures/cloudtrail/gha_oidc_followup_put_role_policy.json")
+	st := store.NewMemory()
+	ctx := context.Background()
+	in := ingest.New(ingest.Options{Store: st, Now: func() time.Time { return now },
+		Normalizer: &normalize.Normalizer{Rules: rs, Org: "org-a", Mode: timeline.ModeBackfill}})
+	for _, p := range paths {
+		if strings.HasSuffix(p, ".expected.json") {
+			continue
+		}
+		if err := in.File(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := in.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newServer(t, st, nil)
+	r := get(t, s, tokenA, "/sec/change/events/"+immutableWrite)
+	conforms(t, r, "Event")
+	ev := decode[EventResponse](t, r)
+	if len(ev.Changes) == 0 {
+		t.Fatalf("immutable write: %s", r.body)
+	}
+	for _, c := range ev.Changes {
+		if a := c.Attribution; a.ActorKind != unexplained.ActorRepo || a.OwnerID != "10000001" || a.RepoID != "20000001" {
+			t.Errorf("immutable write: %+v", a)
+		}
+	}
+	r = get(t, s, tokenA, "/sec/change/events/"+plainWrite)
+	conforms(t, r, "Event")
+	ev = decode[EventResponse](t, r)
+	if len(ev.Changes) == 0 || ev.Changes[0].Attribution.ActorKind != unexplained.ActorRepo {
+		t.Fatalf("plain write: %s", r.body)
+	}
+	if bytes.Contains(r.body, []byte(`"owner_id"`)) || bytes.Contains(r.body, []byte(`"repo_id"`)) {
+		t.Errorf("plain-subject write must omit the ids: %s", r.body)
+	}
+
+	// The page shows the ids only on the change that has them.
+	low := newServer(t, st, func(o *Options) {
+		at, err := DefaultAttributor(ctx, st, "org-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Attributor, o.Auth = lowered{at}, SingleOrg("org-a")
+	})
+	html := string(get(t, low, "", "/unexplained").body)
+	if !strings.Contains(html, plainWrite) || !strings.Contains(html, immutableWrite) {
+		t.Fatal("both repository writes must be listed when reported at low confidence")
+	}
+	if n := strings.Count(html, "<dt>GitHub ids</dt>"); n != 1 || !strings.Contains(html, "repository <code>20000001</code>, owner <code>10000001</code>") {
+		t.Errorf("GitHub ids shown %d times; want once, on the immutable-subject write", n)
+	}
+}

@@ -73,15 +73,21 @@ const (
 // Attribution is who made one change and how sure we are. Its fields mirror
 // the attribution engine's result type (attrib.Result) field
 // for field, so the engine plugs in through a one-line adapter: actor kind
-// and id, repository ref and commit, person key, confidence, the rule that
+// and id, repository ref and commit, GitHub owner and repo ids, person key, confidence, the rule that
 // decided, the path, the role hops walked, human-readable evidence, why
 // nothing could be attributed, the ClickOps flag, and whether the resource
 // is managed and the change planned in code.
 type Attribution struct {
-	ActorKind          string   `json:"actor_kind"`
-	ActorID            string   `json:"actor_id,omitempty"`
-	Ref                string   `json:"ref,omitempty"`
-	Commit             string   `json:"commit,omitempty"`
+	ActorKind string `json:"actor_kind"`
+	ActorID   string `json:"actor_id,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	// OwnerID and RepoID are GitHub's numeric owner and repo ids, set only
+	// when the OIDC token used the immutable subject form. A deleted and
+	// re-created repo keeps its name but gets a new repo id, so the ids tell
+	// two repos of the same name apart.
+	OwnerID            string   `json:"owner_id,omitempty"`
+	RepoID             string   `json:"repo_id,omitempty"`
 	PersonKey          string   `json:"person_key,omitempty"`
 	Confidence         string   `json:"confidence"`
 	Rule               string   `json:"rule,omitempty"`

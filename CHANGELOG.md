@@ -2,6 +2,10 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are ISO-8601. Every user-visible change adds a line under `## Unreleased`. A release renames that heading to `## vX.Y.Z - YYYY-MM-DD`; the release workflow publishes that section as the release notes.
 
+## Unreleased
+
+- The Unexplained changes API (`/sec/change/unexplained`, `/sec/change/events/{id}`) returns GitHub's `owner_id` and `repo_id` for a GitHub Actions write whose OIDC token used the immutable subject; both are optional and absent for the plain subject. The page shows them in the change's details, so two repositories of the same name can be told apart.
+
 ## v0.1.0 - 2026-12-20
 
 First public release.

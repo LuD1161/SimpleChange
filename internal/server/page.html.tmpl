@@ -116,6 +116,9 @@
           <dt>When</dt><dd>{{.Text.When}}</dd>
           <dt>How</dt><dd>{{.Text.How}}</dd>
           <dt>Evidence</dt><dd><ul>{{range .Attribution.Evidence}}<li>{{.}}</li>{{end}}</ul></dd>
+          {{- with .Attribution}}{{if or .OwnerID .RepoID}}
+          <dt>GitHub ids</dt><dd>repository <code>{{or .RepoID "not given"}}</code>, owner <code>{{or .OwnerID "not given"}}</code> (a re-created repository of the same name has a new id)</dd>
+          {{- end}}{{end}}
           <dt>Identity in the record</dt><dd><code>{{.Actor.SourceIdentity}}</code>{{if .Actor.Type}} ({{.Actor.Type}}){{end}}</dd>
           <dt>API call</dt><dd><code>{{.SourceAction}}</code></dd>
           <dt>Managed in code</dt><dd>{{if eq .Attribution.ManagedInCode "yes"}}yes{{else if eq .Attribution.ManagedInCode "no"}}no{{else}}not known yet (no Terraform state read){{end}}</dd>

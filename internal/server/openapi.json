@@ -366,6 +366,14 @@
             "type": "string",
             "description": "Commit, for a repository actor."
           },
+          "owner_id": {
+            "type": "string",
+            "description": "GitHub's numeric id of the repository owner, for a repository actor whose OIDC token used the immutable subject (repo:<owner>@<owner_id>/<repo>@<repo_id>). Absent for the plain subject."
+          },
+          "repo_id": {
+            "type": "string",
+            "description": "GitHub's numeric id of the repository, as owner_id. A deleted and re-created repository keeps its name but gets a new id, so this tells two repositories of the same name apart. Absent for the plain subject."
+          },
           "person_key": {
             "type": "string",
             "description": "person:<uuid> key, when a person is linked."
