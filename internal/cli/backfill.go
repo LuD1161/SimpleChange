@@ -11,11 +11,7 @@ import (
 	"regexp"
 	"sync"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
-	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/LuD1161/SimpleChange/internal/awsingest"
 	"github.com/LuD1161/SimpleChange/internal/config"
@@ -167,22 +163,14 @@ var assumeRoleClientsFn = assumeRoleClients
 
 // assumeRoleClients returns a factory that builds a CloudTrail client per
 // region, all sharing credentials from assuming roleArn with externalID. The
-// base config comes from the ambient environment (the principal you run as).
+// base config comes from the ambient environment (the principal you run as,
+// and any AWS_ENDPOINT_URL override).
 func assumeRoleClients(ctx context.Context, roleArn, externalID string) (func(region string) awsingest.Lookup, error) {
 	base, err := awscfg.LoadDefaultConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load AWS config: %w", err)
 	}
-	prov := stscreds.NewAssumeRoleProvider(sts.NewFromConfig(base), roleArn, func(o *stscreds.AssumeRoleOptions) {
-		o.ExternalID = aws.String(externalID)
-	})
-	creds := aws.NewCredentialsCache(prov)
-	return func(region string) awsingest.Lookup {
-		return cloudtrail.NewFromConfig(base, func(o *cloudtrail.Options) {
-			o.Region = region
-			o.Credentials = creds
-		})
-	}, nil
+	return awsingest.AssumeRoleClients(base, roleArn, externalID), nil
 }
 
 // openOutput returns a writer for path ("-" means stdout) and a close func that

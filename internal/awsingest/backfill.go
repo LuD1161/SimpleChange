@@ -7,12 +7,12 @@
 // the whole backfill with a fake that serves recorded pages — no real account
 // is needed here (the real-sandbox run is a separate task).
 //
-// Two streams run per region:
+// Several streams run per region:
 //
 //   - management writes: LookupAttributes ReadOnly=false
-//   - STS sessions:      EventSource=sts.amazonaws.com
+//   - STS sessions:      one stream per session-issuing EventName (AssumeRole, ...)
 //
-// The STS stream is not optional. AssumeRole, AssumeRoleWithWebIdentity,
+// The STS streams are not optional. AssumeRole, AssumeRoleWithWebIdentity,
 // GetSessionToken and friends are logged with readOnly=true, so a ReadOnly=false
 // filter alone drops them — and with them the "who did it" for every change
 // made through a role's temporary credentials. us-east-1 is always covered
@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 )
@@ -85,6 +86,11 @@ const (
 	defaultDays     = 90
 	minBackoff      = 200 * time.Millisecond
 	maxBackoff      = 30 * time.Second
+	// defaultMaxRetries bounds consecutive failed attempts at one page. With the
+	// backoff doubling from 200ms to a 30s cap, 12 retries wait about three
+	// minutes in total before a stream gives up, instead of retrying forever
+	// against an API that keeps refusing.
+	defaultMaxRetries = 12
 )
 
 // stream is one (region, class) pull: a single LookupAttribute walked backward.
@@ -120,6 +126,10 @@ type Config struct {
 	Regions []string // regions to cover; us-east-1 is always added
 	Days    int      // how far back to walk (default 90)
 	TPS     float64  // per-region LookupEvents rate (default 1.8)
+	// MaxRetries is how many consecutive throttled or transient failures one
+	// page may see before its stream gives up and the run fails (default 12).
+	// A saved store-mode cursor lets the rerun resume where it stopped.
+	MaxRetries int
 
 	// now and sleep are injection points for tests; both default to the real clock.
 	now   func() time.Time
@@ -161,6 +171,9 @@ func newBackfiller(cfg Config, api func(region string) Lookup) *Backfiller {
 	}
 	if cfg.TPS <= 0 {
 		cfg.TPS = defaultTPS
+	}
+	if cfg.MaxRetries <= 0 {
+		cfg.MaxRetries = defaultMaxRetries
 	}
 	if cfg.now == nil {
 		cfg.now = time.Now
@@ -229,12 +242,15 @@ func (b *Backfiller) Run(ctx context.Context) error {
 	for _, region := range b.regions() {
 		region := region
 		wg.Add(1)
+		rs := b.stats.region(b.cfg.Account, region)
 		go func() {
 			defer wg.Done()
+			began := b.now()
+			defer func() { rs.addDuration(b.now().Sub(began)) }()
 			lim := newLimiter(b.cfg.TPS, defaultBurst, b.now, b.sleep)
 			api := b.api(region)
 			for _, s := range regionStreams(region) {
-				if err := b.runStream(ctx, api, lim, s, start, end); err != nil {
+				if err := b.runStream(ctx, api, lim, rs, s, start, end); err != nil {
 					fail(fmt.Errorf("backfill %s: %w", b.scope(s), err))
 					return
 				}
@@ -246,14 +262,17 @@ func (b *Backfiller) Run(ctx context.Context) error {
 }
 
 // runStream pages one stream backward over [start,end], rate-limited.
-// ThrottlingException is retried with capped exponential backoff; the window
-// and event-id dedupe downstream make a rerun safe.
+// ThrottlingException and transient failures (5xx, dropped connections) are
+// retried with capped exponential backoff, at most MaxRetries times in a row.
+// Every retry waits for a limiter token like any other call, so retries never
+// push a region over its rate. The window and event-id dedupe downstream make
+// a rerun safe.
 //
 // In pipe mode each event's raw record goes to the sink. In store mode (ADR-0008)
 // a saved cursor resumes the stream, each page's records and the stream's read
 // position are persisted together through the StoreWriter, and a stream already
 // read to the end is skipped.
-func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s stream, start, end time.Time) error {
+func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, rs *RegionStats, s stream, start, end time.Time) error {
 	scope := b.scope(s)
 	windowEnd := end
 	if b.store != nil {
@@ -272,6 +291,7 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 	}
 	var token *string
 	backoff := minBackoff
+	failures := 0
 	var streamEvents int64
 	oldest := windowEnd
 
@@ -287,8 +307,20 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 			NextToken:        token,
 		})
 		if err != nil {
-			if isThrottle(err) {
-				b.stats.Throttles.Add(1)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if throttled := isThrottle(err); throttled || isTransient(err) {
+				if throttled {
+					b.stats.Throttles.Add(1)
+					rs.Throttles.Add(1)
+				}
+				failures++
+				if failures > b.cfg.MaxRetries {
+					return fmt.Errorf("giving up after %d retries: %w", b.cfg.MaxRetries, err)
+				}
+				b.stats.Retries.Add(1)
+				rs.Retries.Add(1)
 				if werr := b.sleep(ctx, backoff); werr != nil {
 					return werr
 				}
@@ -308,6 +340,7 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 			return err
 		}
 		backoff = minBackoff
+		failures = 0
 
 		var pageRaw [][]byte
 		for i := range out.Events {
@@ -324,11 +357,13 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, s 
 			}
 			streamEvents++
 			b.stats.Events.Add(1)
+			rs.Events.Add(1)
 			if ev.EventTime != nil && ev.EventTime.Before(oldest) {
 				oldest = *ev.EventTime
 			}
 		}
 		b.stats.Pages.Add(1)
+		rs.Pages.Add(1)
 		done := out.NextToken == nil
 
 		if b.store != nil {
@@ -363,6 +398,14 @@ func isThrottle(err error) bool {
 		}
 	}
 	return false
+}
+
+// isTransient reports whether err is worth retrying although it is not a
+// throttle: a 5xx, a dropped connection, or an error the SDK marks retryable.
+// The SDK's own retryer is off for the CloudTrail clients (AssumeRoleClients),
+// so this is where those retries live.
+func isTransient(err error) bool {
+	return retry.IsErrorRetryables(retry.DefaultRetryables).IsErrorRetryable(err) == aws.TrueTernary
 }
 
 // isExpiredToken reports whether err is CloudTrail's expired-pagination-token error.

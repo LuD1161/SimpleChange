@@ -423,11 +423,13 @@ func TestWriteTelemetry(t *testing.T) {
 		t.Fatalf("WriteTelemetry: %v", err)
 	}
 	var rec struct {
-		Op            string     `json:"op"`
-		Pages         int64      `json:"pages"`
-		Events        int64      `json:"events"`
-		MissingRecord int64      `json:"events_missing_record"`
-		Coverage      []Coverage `json:"coverage"`
+		Op            string          `json:"op"`
+		Pages         int64           `json:"pages"`
+		Events        int64           `json:"events"`
+		MissingRecord int64           `json:"events_missing_record"`
+		Retries       *int64          `json:"retries"`
+		Coverage      []Coverage      `json:"coverage"`
+		Regions       []RegionSummary `json:"regions"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
 		t.Fatalf("telemetry is not valid JSON: %v\n%s", err, buf.String())
@@ -437,6 +439,13 @@ func TestWriteTelemetry(t *testing.T) {
 	}
 	if len(rec.Coverage) != streamsPerRegion {
 		t.Fatalf("coverage scopes = %d, want %d", len(rec.Coverage), streamsPerRegion)
+	}
+	if rec.Retries == nil || len(rec.Regions) != 1 || rec.Regions[0].Region != "us-east-1" ||
+		rec.Regions[0].Events != 70 || rec.Regions[0].Pages != rec.Pages {
+		t.Fatalf("per-region telemetry = %+v (retries %v), want one us-east-1 entry with every page and event", rec.Regions, rec.Retries)
+	}
+	if _, ok := b.Stats().Snapshot()["regions"].([]RegionSummary); !ok {
+		t.Fatal("Snapshot has no per-region counters")
 	}
 }
 
