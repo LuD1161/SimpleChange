@@ -70,6 +70,36 @@ func TestAttribute(t *testing.T) {
 			t.Errorf("%s: actor_is_platform %v, the fixture says %v", name, a.ActorIsPlatform, sidecar.Platform)
 		}
 	}
+	// ClickOps is any console write, whether or not code manages the
+	// resource, so it depends on the record alone: every write's sidecar
+	// must agree with the engine.
+	sidecars, err := filepath.Glob("../../fixtures/cloudtrail/*.expected.json")
+	if err != nil || len(sidecars) == 0 {
+		t.Fatalf("sidecars: %v", err)
+	}
+	for _, p := range sidecars {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s struct {
+			EventID  string `json:"event_id"`
+			Write    bool   `json:"write"`
+			ClickOps bool   `json:"clickops"`
+		}
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Write {
+			continue
+		}
+		ev, ok := got[s.EventID]
+		if !ok {
+			t.Errorf("%s: write %s not attributed", filepath.Base(p), s.EventID)
+		} else if ev.Attribution.ClickOps != s.ClickOps {
+			t.Errorf("%s: clickops %v, the fixture says %v", filepath.Base(p), ev.Attribution.ClickOps, s.ClickOps)
+		}
+	}
 	b, _ := os.ReadFile(tel)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var last struct {

@@ -229,7 +229,8 @@ func getJSON(t *testing.T, u string, v any) {
 
 // category names the attribution category an event falls in, for the counts
 // this test pins. The first match wins, in this order: the two flags first
-// (a console write by an SSO user is ClickOps whoever made it), then who.
+// (ClickOps is any console write, whoever made it and whether or not code
+// manages the resource), then who.
 func category(a *attrib.Result) string {
 	switch {
 	case a.ClickOps:
@@ -255,6 +256,7 @@ type sidecar struct {
 		Value *string `json:"value"`
 	} `json:"actor"`
 	Confidence string `json:"confidence"`
+	ClickOps   bool   `json:"clickops"`
 }
 
 func readSidecar(t *testing.T, fixture string) sidecar {
@@ -384,7 +386,7 @@ func TestBackfillAttributeServe(t *testing.T) {
 		"sso_person":                5, // IAM Identity Center sessions, high
 		"github_oidc":               1, // a GitHub Actions write to an unmanaged bucket
 		"planned_in_code":           3, // GitHub Actions writes to Terraform-managed resources
-		"clickops":                  4, // console writes
+		"clickops":                  4, // console writes, the root user's included
 		"unattributed":              2, // nobody to attribute to: never guessed
 		"person/role_chain":         1,
 		"person/iam_user_owner_tag": 2,
@@ -439,20 +441,23 @@ func TestBackfillAttributeServe(t *testing.T) {
 	}
 	for _, c := range []struct {
 		fixture, rule, managed, planned string
-		clickops                        bool
 		reasons                         []unexplained.Reason
 	}{
 		// SSO person: the session name is the Identity Center user.
-		{"cloudtrail/sso_cli_write_not_managed", "sso_session", unexplained.No, unexplained.No, false, nil},
+		{"cloudtrail/sso_cli_write_not_managed", "sso_session", unexplained.No, unexplained.No, nil},
 		// GitHub Actions OIDC, walked back to the AssumeRoleWithWebIdentity
 		// that issued the session's key; the role is Terraform-managed.
-		{"cloudtrail/gha_oidc_followup_put_role_policy", "github_oidc", unexplained.Yes, unexplained.Yes, false, nil},
+		{"cloudtrail/gha_oidc_followup_put_role_policy", "github_oidc", unexplained.Yes, unexplained.Yes, nil},
 		// Terraform planned: the CI role writing a managed SSM parameter.
-		{"cloudtrail/terraform_ci_role_write", "github_oidc", unexplained.Yes, unexplained.Yes, false, nil},
+		{"cloudtrail/terraform_ci_role_write", "github_oidc", unexplained.Yes, unexplained.Yes, nil},
 		// ClickOps on code: a console write to a managed security group.
-		{"cloudtrail/clickops_console_write", "sso_session", unexplained.Yes, unexplained.No, true, []unexplained.Reason{unexplained.ReasonClickOps}},
+		{"cloudtrail/clickops_console_write", "sso_session", unexplained.Yes, unexplained.No, []unexplained.Reason{unexplained.ReasonClickOps}},
+		// ClickOps on a resource no Terraform state declares: the root user
+		// creating an access key in the console. ClickOps is the console
+		// write itself, whether or not code manages the resource.
+		{"cloudtrail/root_create_access_key", "root", unexplained.Unknown, unexplained.No, []unexplained.Reason{unexplained.ReasonClickOps}},
 		// Unattributed: an untagged IAM user's key, on a managed parameter.
-		{"cloudtrail/iam_user_key_put_parameter_unattributed", "unattributed", unexplained.Yes, unexplained.No, false, []unexplained.Reason{unexplained.ReasonUnattributed}},
+		{"cloudtrail/iam_user_key_put_parameter_unattributed", "unattributed", unexplained.Yes, unexplained.No, []unexplained.Reason{unexplained.ReasonUnattributed}},
 	} {
 		sc, ch := event(c.fixture)
 		a := ch.Attribution
@@ -465,10 +470,10 @@ func TestBackfillAttributeServe(t *testing.T) {
 		}
 		if a.ActorKind != wantKind ||
 			actor(&a) != wantActor || a.Confidence != sc.Confidence || a.Rule != c.rule ||
-			a.ClickOps != c.clickops || a.ManagedInCode != c.managed || a.PlannedInCode != c.planned || !slices.Equal(ch.Reasons, c.reasons) {
-			t.Errorf("%s: %s %s %s/%s clickops=%v managed=%s planned=%s reasons=%v; sidecar says %s %q %s",
+			a.ClickOps != sc.ClickOps || a.ManagedInCode != c.managed || a.PlannedInCode != c.planned || !slices.Equal(ch.Reasons, c.reasons) {
+			t.Errorf("%s: %s %s %s/%s clickops=%v managed=%s planned=%s reasons=%v; sidecar says %s %q %s clickops=%v",
 				c.fixture, ch.ID, a.ActorKind, actor(&a), a.Rule, a.ClickOps, a.ManagedInCode, a.PlannedInCode, ch.Reasons,
-				sc.Actor.Kind, wantActor, sc.Confidence)
+				sc.Actor.Kind, wantActor, sc.Confidence, sc.ClickOps)
 		}
 	}
 	// The immutable OIDC subject carries GitHub's numeric owner and repo ids.
@@ -488,7 +493,7 @@ func TestBackfillAttributeServe(t *testing.T) {
 	stop()
 	sums = readSummaries(t, tel)
 	sv := sums[len(sums)-1]
-	if sv.Run.Command != "serve" || sv.Serve == nil || sv.Serve.Routes["api_unexplained"].Requests != 1 || sv.Serve.Routes["api_event"].Requests != 8 {
+	if sv.Run.Command != "serve" || sv.Serve == nil || sv.Serve.Routes["api_unexplained"].Requests != 1 || sv.Serve.Routes["api_event"].Requests != 9 {
 		t.Errorf("serve telemetry %+v", sv.Serve)
 	}
 

@@ -19,14 +19,14 @@ Synthetic test data for SimpleChange's normalizer and attribution tests. Everyth
 | `write` | The change is state-changing |
 | `actor` | `kind` (`person`, `repo`, `aws_service`, `platform`, `root`, `none`) and `value` (an email, `repo@ref`, a service or role name; `null` for `none`) |
 | `confidence` | `high`, `medium`, `low` or `none`: how sure a perfect system could be |
-| `clickops` | A console session made a write to a resource Terraform manages |
+| `clickops` | The write was made from the AWS console, by clicking, not through code. Whether code manages the resource does not matter: a console write to a resource Terraform does not manage is ClickOps too |
 | `planned_in_code` | A write to a Terraform-managed resource by a CI role. `null` for reads |
 | `actor_is_platform` | The actor is your own remediation automation's role (registered with `--platform-role`) |
 | `via` | Role hops walked to reach the person (role chaining only) |
 | `session_name` | Session name that looks like a username but is not evidence of one |
 | `detections` | Detection ids the generator expects the event to trigger, for reference. SimpleChange does not read them |
 
-`clickops` and `planned_in_code` depend on Terraform state, which a single record does not contain. The generator labels them against its own fictional company's state, so a test that feeds a record alone cannot reproduce them; supply the matching managed-resource set.
+`clickops` is read from the record alone (its console signal), so any test can reproduce it. `planned_in_code` depends on Terraform state, which a single record does not contain. The generator labels it against its own fictional company's state, so a test that feeds a record alone cannot reproduce it; supply the matching managed-resource set.
 
 ### Scenarios
 
@@ -46,7 +46,7 @@ Synthetic test data for SimpleChange's normalizer and attribution tests. Everyth
 | `iam_user_key_create_access_key` | `CreateAccessKey` by the same kind of key | person `priya.sharma@example.com`, low; planned false | Same mapping |
 | `iam_user_key_put_parameter_unattributed` | `PutParameter` by untagged IAM user `svc-reporting` | none, confidence none | Nobody to attribute to: shown as unattributed, never guessed |
 | `root_console_login` | Root `ConsoleLogin` in account `111111111111` | root `111111111111`, high; triggers `root_activity` | `userIdentity.type` is `Root` |
-| `root_create_access_key` | Root creates an access key from the console | root `111111111111`, high; triggers `root_activity` | `userIdentity.type` is `Root`; console flag is set but no managed-resource write, so clickops false |
+| `root_create_access_key` | Root creates an access key from the console | root `111111111111`, high; triggers `root_activity` | `userIdentity.type` is `Root`; the console flag is set, so **clickops true**: ClickOps is a console write whether or not code manages the resource |
 | `sso_delete_trail` | `DeleteTrail` on the organisation trail by an SSO administrator | person `kwame.mensah@example.com`, high; triggers `logging_disabled` | SSO session name. A deleted trail is a coverage gap for the account until evidence shows it was still recorded |
 | `s3_put_bucket_policy_public` | `PutBucketPolicy` with `Principal: "*"` and `s3:GetObject` | person `amara.okafor@example.com`, high; triggers `s3_bucket_public` | SSO session name |
 | `s3_delete_public_access_block` | `DeleteBucketPublicAccessBlock` by an SSO administrator | person `amara.okafor@example.com`, high | SSO session name |

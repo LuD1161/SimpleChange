@@ -53,8 +53,12 @@ type label struct {
 		Confidence string  `json:"confidence"`
 	} `json:"attribution"`
 	PlannedInCode *bool `json:"planned_in_code"`
-	ClickOps      bool  `json:"clickops"`
-	Duplicate     bool  `json:"duplicate"`
+	// ClickOpsOnCode is SimpleEvents' "clickops" label. The generator sets
+	// it only for a console write to a Terraform-managed resource, so it is
+	// scored against ClickOps on code (Result.ClickOpsManaged), not against
+	// ClickOps itself, which is any console write.
+	ClickOpsOnCode bool `json:"clickops"`
+	Duplicate      bool `json:"duplicate"`
 }
 
 // truthKind maps SimpleEvents' attribution kinds onto the engine's.
@@ -318,7 +322,7 @@ func TestAttributionTruth(t *testing.T) {
 				f.FN++
 			}
 		}
-		count(&clickops, r.ClickOpsManaged(), l.ClickOps)
+		count(&clickops, r.ClickOpsManaged(), l.ClickOpsOnCode)
 		count(&planned, r.PlannedInCode == attrib.Yes, l.PlannedInCode != nil && *l.PlannedInCode)
 	}
 	if err := sc.Err(); err != nil {
