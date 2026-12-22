@@ -4,7 +4,7 @@
 GOLANGCI_LINT ?= golangci-lint
 SIMPLE_EVENTS_BIN ?=
 
-.PHONY: check fmt vet lint test generate-check harness harness-attribution harness-all bench
+.PHONY: check fmt vet lint test e2e generate-check harness harness-attribution harness-all bench
 
 check: fmt vet lint test generate-check
 
@@ -19,6 +19,11 @@ lint:
 
 test:
 	go test -race -count=1 -cover ./...
+
+# The end-to-end test (e2e-tests/): fake AWS API -> backfill -> attribution ->
+# API, with the built binary. Needs SIMPLE_CHANGE_TEST_DATABASE_URL (docs/postgres.md).
+e2e:
+	SIMPLE_CHANGE_E2E_REQUIRED=1 go test -race -count=1 -v ./e2e-tests
 
 generate-check:
 	go generate ./...

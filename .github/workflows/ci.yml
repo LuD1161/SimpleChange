@@ -68,11 +68,22 @@ jobs:
           version: v2.15.0
           args: --config ${{ runner.temp }}/golangci.yml
       - name: Tests with race detector and coverage gate
+        # The end-to-end package has no statements of its own; it runs in the
+        # next step, so it is listed once and its log stays readable.
         run: |
-          go test -race -count=1 -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go test -race -count=1 -coverprofile="$RUNNER_TEMP/coverage.out" $(go list ./... | grep -v '/e2e-tests$')
           total=$(go tool cover -func="$RUNNER_TEMP/coverage.out" | awk '/^total:/ {sub("%","",$3); print $3}')
           echo "total coverage: ${total}% (gate: ${COVERAGE_MIN}%)"
           awk -v t="$total" -v m="$COVERAGE_MIN" 'BEGIN { if (t + 0 < m + 0) { print "coverage " t "% is under the " m "% gate"; exit 1 } }'
+      # Milestone 1 without an AWS account (e2e-tests/): the built binary
+      # backfills from a local STS and CloudTrail stand-in into this job's
+      # Postgres, attributes, and serves the API; the test pins the count per
+      # attribution category. REQUIRED makes a missing database a failure,
+      # never a silent skip.
+      - name: End-to-end (fake AWS API, backfill, attribution, API)
+        env:
+          SIMPLE_CHANGE_E2E_REQUIRED: "1"
+        run: go test -race -count=1 -v ./e2e-tests
       - name: Generated files are up to date
         run: |
           go generate ./...
