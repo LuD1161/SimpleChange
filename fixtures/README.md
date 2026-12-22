@@ -101,3 +101,20 @@ Field names, nesting and the access-key join between records are kept exactly. S
 | `sso_console_tag_resource` | The S3 console's `TagResource`; no `sessionCredentialFromConsole` | person `probe.tester@example.com`, high, `sso_session`, ClickOps (from `additionalEventData.referrer`) |
 
 `internal/cli/real_shapes_test.go` checks them. What was verified, and the subject-parsing fix it led to, is in [docs/real-cloudtrail-shapes.md](../docs/real-cloudtrail-shapes.md).
+
+## Identity Center sign-ins from the management account (`cloudtrail-sso-management/`)
+
+Synthesized, not captured: the real capture above recorded that the management account logs `Federate` (console) and `GetRoleCredentials` (CLI) with `serviceEventDetails.role_name`, `serviceEventDetails.account_id` and `userIdentity.onBehalfOf.userId`, but kept no raw records of them. These follow that description and the member-account shapes above. The management account is `222222222222` (identity store `d-2222222222`), the member account `111111111111`, the user `probe.tester@example.com` with an invented id, permission set `ExampleProbe`. Each session's `creationDate` is one second after its sign-in.
+
+Records named `mgmt_*` are the management account's and have no sidecar; every other record has one, with the fields above plus `sso_sign_in`, the sign-in the session must join.
+
+| Fixture | What the record shows | Expected attribution |
+|---|---|---|
+| `mgmt_federate` | `Federate` for account `111111111111`, permission set `ExampleProbe` | no row (a sign-in, kept for attribution) |
+| `mgmt_get_role_credentials` | `GetRoleCredentials` for the same account and permission set, ten minutes later | no row |
+| `console_ec2_authorize_ingress` | EC2 write from the console session, with `sessionCredentialFromConsole` | person, high, `sso_session`, ClickOps, joined to `Federate` |
+| `console_s3_tag_resource` | S3 `TagResource` from the console session, console `referrer` | person, high, `sso_session`, ClickOps, joined to `Federate` |
+| `cli_ec2_authorize_ingress` | EC2 write from the CLI session | person, high, `sso_session`, not ClickOps, joined to `GetRoleCredentials` |
+| `cli_s3_put_bucket_tagging` | S3 `PutBucketTagging` from the CLI session | person, high, `sso_session`, not ClickOps, joined to `GetRoleCredentials` |
+
+`internal/cli/sso_management_test.go` checks them with and without the `mgmt_*` records (without them, every result must be what the record's own signals give), and adds a copy of the console EC2 write with `sessionCredentialFromConsole` removed: ClickOps only when `Federate` is there.

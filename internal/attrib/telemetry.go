@@ -46,11 +46,21 @@ type Telemetry struct {
 	SessionLookupRows       atomic.Uint64
 	SessionLookupsUnbounded atomic.Uint64
 	SessionLookupErrors     atomic.Uint64
-	sessionLookupUS         atomic.Uint64
-	sessionLookupLat        [telemetry.LatencyBuckets]atomic.Uint64
-	rules                   [16]atomic.Uint64
-	reasons                 [16]atomic.Uint64
-	confidence              [4]atomic.Uint64
+	// SSO* count IAM Identity Center sessions (one per user, account,
+	// permission set and creation time, each counted once per engine) by
+	// how they joined the management account's sign-in records: to a
+	// Federate (console), to a GetRoleCredentials (CLI or SDK), to nothing
+	// (the management account's trail was not read, or not that far), or
+	// to both kinds at once (ambiguous; the record's own signals decide).
+	SSOJoinedFederate        atomic.Uint64
+	SSOJoinedRoleCredentials atomic.Uint64
+	SSOUnjoined              atomic.Uint64
+	SSOAmbiguous             atomic.Uint64
+	sessionLookupUS          atomic.Uint64
+	sessionLookupLat         [telemetry.LatencyBuckets]atomic.Uint64
+	rules                    [16]atomic.Uint64
+	reasons                  [16]atomic.Uint64
+	confidence               [4]atomic.Uint64
 }
 
 func (t *Telemetry) count(r *Result) {
@@ -83,6 +93,24 @@ func (t *Telemetry) lookup(d time.Duration, rows int, unbounded, failed bool) {
 		t.sessionLookupUS.Add(uint64(d / time.Microsecond))
 	}
 	t.sessionLookupLat[telemetry.LatencyBucket(d)].Add(1)
+}
+
+// ssoSession counts one Identity Center session's join outcome; an empty
+// outcome counts nothing.
+func (t *Telemetry) ssoSession(outcome string) {
+	if t == nil {
+		return
+	}
+	switch outcome {
+	case ssoJoinedFederate:
+		t.SSOJoinedFederate.Add(1)
+	case ssoJoinedRoleCredentials:
+		t.SSOJoinedRoleCredentials.Add(1)
+	case ssoUnjoined:
+		t.SSOUnjoined.Add(1)
+	case ssoAmbiguous:
+		t.SSOAmbiguous.Add(1)
+	}
 }
 
 // CountWrite records the flags of a write's result. Attribute does not call
@@ -122,7 +150,9 @@ func (t *Telemetry) Snapshot() map[string]map[string]uint64 {
 			"session_misses": t.SessionMisses.Load(), "chain_hops": t.ChainHops.Load(),
 			"session_lookups": t.SessionLookups.Load(), "session_lookup_rows": t.SessionLookupRows.Load(),
 			"session_lookups_unbounded": t.SessionLookupsUnbounded.Load(), "session_lookup_errors": t.SessionLookupErrors.Load(),
-			"session_lookup_us_sum": t.sessionLookupUS.Load(),
+			"session_lookup_us_sum":        t.sessionLookupUS.Load(),
+			"sso_sessions_joined_federate": t.SSOJoinedFederate.Load(), "sso_sessions_joined_get_role_credentials": t.SSOJoinedRoleCredentials.Load(),
+			"sso_sessions_unjoined": t.SSOUnjoined.Load(), "sso_sessions_ambiguous": t.SSOAmbiguous.Load(),
 		},
 		"rule": {}, "confidence": {}, "unattributed_reason": {}, "session_lookup_latency_us_histogram": {},
 	}
@@ -148,18 +178,22 @@ func TelemetryFields() [][2]string {
 	return [][2]string{
 		{"attribution.totals.events", "Events attributed (each event once per run)."},
 		{"attribution.totals.writes", "Of those, successful changes."},
-		{"attribution.totals.clickops", "Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08)."},
+		{"attribution.totals.clickops", "Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate)."},
 		{"attribution.totals.clickops_on_code", "Of those, writes to a resource in Terraform state: the headline finding."},
 		{"attribution.totals.managed_unknown", "Writes whose resources no loaded Terraform state covers (all of them when no state is configured)."},
 		{"attribution.totals.planned_in_code", "Writes by CI to resources in Terraform state."},
 		{"attribution.totals.session_joins", "Access keys joined to the STS call that issued them."},
 		{"attribution.totals.session_misses", "Access keys looked up whose issuing STS call was not read (outside the window, or not yet delivered)."},
 		{"attribution.totals.chain_hops", "Session hops walked back to an earlier caller (AssumeRole, GetFederationToken)."},
-		{"attribution.totals.session_lookups", "Session lookups by access key and issue-time window (store.SessionsByKey): sessions are read per access key as events are attributed, never loaded whole."},
+		{"attribution.totals.session_lookups", "Session lookups by access key and issue-time window (store.SessionsByKey): sessions are read per access key as events are attributed, never loaded whole. Includes one lookup per Identity Center session for its management-account sign-in."},
 		{"attribution.totals.session_lookup_rows", "Sessions those lookups returned (STS access key ids are unique, so about one per lookup that finds its session)."},
 		{"attribution.totals.session_lookups_unbounded", "Of session_lookups, second lookups with no lower time bound, made when no session issued within 36 hours before the call was found (to join an expired session, or to confirm a miss)."},
 		{"attribution.totals.session_lookup_errors", "Session lookups that failed; the command then fails."},
 		{"attribution.totals.session_lookup_us_sum", "Total session lookup latency in microseconds (divide by session_lookups for the mean)."},
+		{"attribution.totals.sso_sessions_joined_federate", "IAM Identity Center sessions joined to the management account's Federate (a console sign-in) for the same user, account and permission set, within 5 seconds of the session's creation: their writes are ClickOps."},
+		{"attribution.totals.sso_sessions_joined_get_role_credentials", "Identity Center sessions joined to the management account's GetRoleCredentials (credentials for the CLI or an SDK): not console sessions."},
+		{"attribution.totals.sso_sessions_unjoined", "Identity Center sessions with no sign-in found (the management account's trail was not read, or not for that time): the record's own console signals decide, as before."},
+		{"attribution.totals.sso_sessions_ambiguous", "Identity Center sessions with both a Federate and a GetRoleCredentials in the window: not joined, the record's own console signals decide."},
 		{"attribution.session_lookup_latency_us_histogram.<le>", "Session lookups by latency, in the power-of-two microsecond buckets serve uses (lt_1, lt_2, lt_4, ... ge_67108864)."},
 		{"attribution.rule.<rule>", "Events each rule decided, unattributed included (docs/attribution.md lists the rules)."},
 		{"attribution.confidence.<level>", "Events per confidence: high, medium, low, none."},

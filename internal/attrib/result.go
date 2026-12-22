@@ -98,7 +98,8 @@ type Result struct {
 	// ClickOps: a successful change made from a console session
 	// (sessionCredentialFromConsole; on S3, which never sets it, a console
 	// additionalEventData.referrer or a bracketed browser user agent; or a
-	// console user agent on records older than eventVersion 1.08).
+	// console user agent on records older than eventVersion 1.08; or an
+	// Identity Center session joined to the management account's Federate).
 	ClickOps bool `json:"clickops"`
 	// ManagedInCode says whether a resource the event changed is in
 	// Terraform state; unknown without a state index.
@@ -183,7 +184,7 @@ var RuleDocs = map[string][2]string{
 	RuleAWSService:        {"high", "An AWS service: identity type AWSService, or a session of a service-linked role (issuer under /aws-service-role/). Actor: the service principal."},
 	RuleRoot:              {"high", "The account root user. Actor: the account id. The person behind root is not known."},
 	RulePlatformRole:      {"high", "A session whose issuer is a role ARN registered with --platform-role: your own remediation automation's role. Matched on the full ARN, so a role of the same name in another account does not match. Actor kind platform; sets actor_is_platform."},
-	RuleSSOSession:        {"high", "An IAM Identity Center session: the issuer is an AWSReservedSSO_ role under the reserved path /aws-reserved/sso.amazonaws.com/, which only Identity Center can create, and the session name is the user name Identity Center set. Console and CLI alike. A role merely named AWSReservedSSO_ elsewhere does not match."},
+	RuleSSOSession:        {"high", "An IAM Identity Center session: the issuer is an AWSReservedSSO_ role under the reserved path /aws-reserved/sso.amazonaws.com/, which only Identity Center can create, and the session name is the user name Identity Center set. Console and CLI alike; when the management account's trail is read, the session's Federate (console) or GetRoleCredentials (CLI) decides the path. A role merely named AWSReservedSSO_ elsewhere does not match."},
 	RuleGitHubOIDC:        {"high", "A GitHub Actions OIDC session: the call's access key was issued by AssumeRoleWithWebIdentity from token.actions.githubusercontent.com, whose token subject repo:<owner>/<repo>:ref:<ref>, or the immutable repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>, names the repo and ref (ids are stripped from the repo name and kept as owner_id and repo_id). The assume call itself matches too."},
 	RuleSAMLSession:       {"high", "A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted."},
 	RuleWebIdentity:       {"medium", "A web identity session from a provider other than GitHub Actions. Actor: the provider and token subject."},

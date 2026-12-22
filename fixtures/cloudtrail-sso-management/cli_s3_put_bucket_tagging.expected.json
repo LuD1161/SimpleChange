@@ -1,0 +1,14 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000222",
+  "scenario": "sso_management_trail",
+  "why": "S3 write from the CLI session",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "probe.tester@example.com"
+  },
+  "confidence": "high",
+  "clickops": false,
+  "rule": "sso_session",
+  "sso_sign_in": "GetRoleCredentials"
+}

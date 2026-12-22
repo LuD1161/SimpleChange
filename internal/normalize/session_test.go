@@ -86,3 +86,86 @@ func TestConsoleSignal(t *testing.T) {
 		t.Errorf("actor %+v", a)
 	}
 }
+
+// TestSSOSignInOf: a management-account Federate or GetRoleCredentials is
+// stored as a sign-in under SSOSignInKey; anything incomplete is not.
+func TestSSOSignInOf(t *testing.T) {
+	at := time.Date(2026, 12, 15, 8, 0, 1, 0, time.UTC)
+	ob := &cloudtrail.OnBehalfOf{UserID: "u-1", IdentityStoreArn: "arn:aws:identitystore::222222222222:identitystore/d-2222222222"}
+	rec := func(name string, details, params map[string]any) cloudtrail.Record {
+		return cloudtrail.Record{EventSource: "sso.amazonaws.com", EventName: name, EventID: "e-" + name, EventTime: at, RecipientAccountID: "222222222222",
+			UserIdentity: cloudtrail.UserIdentity{Type: "Unknown", OnBehalfOf: ob}, ServiceEventDetails: details, RequestParameters: params}
+	}
+	details := map[string]any{"account_id": "111111111111", "role_name": "ExampleProbe"}
+	key := timeline.SSOSignInKey("111111111111", "ExampleProbe", "u-1")
+	cases := []struct {
+		name string
+		rec  cloudtrail.Record
+		kind string
+	}{
+		{"federate", rec("Federate", details, nil), timeline.SessionSSOFederate},
+		{"get role credentials", rec("GetRoleCredentials", details, nil), timeline.SessionSSORoleCredentials},
+		{"request parameters only", rec("GetRoleCredentials", nil, map[string]any{"accountId": "111111111111", "roleName": "ExampleProbe"}), timeline.SessionSSORoleCredentials},
+		{"full role name", rec("Federate", map[string]any{"account_id": "111111111111", "role_name": "AWSReservedSSO_ExampleProbe_0123456789abcdef"}, nil), timeline.SessionSSOFederate},
+		{"no account", rec("Federate", map[string]any{"role_name": "ExampleProbe"}, nil), ""},
+		{"other call", rec("CreateToken", details, nil), ""},
+	}
+	failed := rec("Federate", details, nil)
+	failed.ErrorCode = "AccessDenied"
+	noUser := rec("Federate", details, nil)
+	noUser.UserIdentity.OnBehalfOf = nil
+	otherSource := rec("Federate", details, nil)
+	otherSource.EventSource = "signin.amazonaws.com"
+	cases = append(cases, struct {
+		name string
+		rec  cloudtrail.Record
+		kind string
+	}{"failed", failed, ""}, struct {
+		name string
+		rec  cloudtrail.Record
+		kind string
+	}{"no onBehalfOf", noUser, ""}, struct {
+		name string
+		rec  cloudtrail.Record
+		kind string
+	}{"not sso", otherSource, ""})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := SessionOf(&c.rec)
+			if ok != (c.kind != "") {
+				t.Fatalf("ok = %v", ok)
+			}
+			if !ok {
+				return
+			}
+			if got.Kind != c.kind || got.AccessKeyID != key || got.Tenant != "222222222222" || !got.IssuedAt.Equal(at) || got.Subject != "u-1" ||
+				got.Provider != ob.IdentityStoreArn || got.EventID != c.rec.EventID || got.RoleARN != "" {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}
+
+// TestSessionCreatedAt: only an Identity Center session keeps its creation
+// time, and only when it parses.
+func TestSessionCreatedAt(t *testing.T) {
+	sc := func(created string) *cloudtrail.SessionContext {
+		return &cloudtrail.SessionContext{Attributes: cloudtrail.SessionAttributes{CreationDate: created}}
+	}
+	ob := &cloudtrail.OnBehalfOf{UserID: "u-1", IdentityStoreArn: "arn:aws:identitystore::222222222222:identitystore/d-2222222222"}
+	for _, c := range []struct {
+		name string
+		ui   cloudtrail.UserIdentity
+		want time.Time
+	}{
+		{"identity center", cloudtrail.UserIdentity{Type: "AssumedRole", OnBehalfOf: ob, SessionContext: sc("2026-12-15T08:00:02Z")}, time.Date(2026, 12, 15, 8, 0, 2, 0, time.UTC)},
+		{"unparseable", cloudtrail.UserIdentity{Type: "AssumedRole", OnBehalfOf: ob, SessionContext: sc("yesterday")}, time.Time{}},
+		{"no session context", cloudtrail.UserIdentity{Type: "AssumedRole", OnBehalfOf: ob}, time.Time{}},
+		{"other role session", cloudtrail.UserIdentity{Type: "AssumedRole", SessionContext: sc("2026-12-15T08:00:02Z")}, time.Time{}},
+	} {
+		a, _ := ActorOf(&cloudtrail.Record{UserIdentity: c.ui})
+		if !a.SessionCreatedAt.Equal(c.want) {
+			t.Errorf("%s: %v, want %v", c.name, a.SessionCreatedAt, c.want)
+		}
+	}
+}

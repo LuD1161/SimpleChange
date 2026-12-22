@@ -247,6 +247,14 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 			a.Evidence = append(a.Evidence, "userIdentity.onBehalfOf.identityStoreArn")
 		}
 	}
+	if a.OnBehalfOfUserID != "" && ui.SessionContext != nil {
+		// Only Identity Center sessions keep their creation time: it joins
+		// them to the management account's sign-in (Federate or
+		// GetRoleCredentials). A date that does not parse is left out.
+		if t, err := time.Parse(time.RFC3339, ui.SessionContext.Attributes.CreationDate); err == nil {
+			a.SessionCreatedAt = t.UTC()
+		}
+	}
 	if a.IssuerARN != "" {
 		a.Evidence = append(a.Evidence, "userIdentity.sessionContext.sessionIssuer.arn")
 	}

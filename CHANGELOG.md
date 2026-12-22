@@ -5,6 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates a
 ## Unreleased
 
 - The Unexplained changes API (`/sec/change/unexplained`, `/sec/change/events/{id}`) returns GitHub's `owner_id` and `repo_id` for a GitHub Actions write whose OIDC token used the immutable subject; both are optional and absent for the plain subject. The page shows them in the change's details, so two repositories of the same name can be told apart.
+- IAM Identity Center sessions are classed as console or CLI from the management account's trail when it is ingested too: a session joined to Identity Center's `Federate` (same user, account and permission set, within 5 seconds of the session's creation) is a console session, so its writes are ClickOps on every service, not only where the record carries a console signal; one joined to `GetRoleCredentials` is a CLI session. Without the management account's records results are unchanged. New telemetry counters `attribution.totals.sso_sessions_joined_federate`, `sso_sessions_joined_get_role_credentials`, `sso_sessions_unjoined` and `sso_sessions_ambiguous` ([ADR-0009](docs/adr/0009-sso-sign-ins-from-the-management-trail.md)).
 
 ## v0.1.0 - 2026-12-20
 

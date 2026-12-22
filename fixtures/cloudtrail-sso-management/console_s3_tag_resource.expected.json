@@ -1,0 +1,14 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000212",
+  "scenario": "sso_management_trail",
+  "why": "S3 write from the same console session: no sessionCredentialFromConsole (S3 never sets it), console referrer",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "probe.tester@example.com"
+  },
+  "confidence": "high",
+  "clickops": true,
+  "rule": "sso_session",
+  "sso_sign_in": "Federate"
+}

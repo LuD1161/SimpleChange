@@ -69,6 +69,17 @@ type SessionContext struct {
 	// WebIDFederationData is present on calls made with credentials from
 	// AssumeRoleWithWebIdentity; it names the identity provider.
 	WebIDFederationData *WebIDFederationData `json:"webIdFederationData"`
+	Attributes          SessionAttributes    `json:"attributes"`
+}
+
+// SessionAttributes are sessionContext.attributes.
+type SessionAttributes struct {
+	// CreationDate is when the session's credentials were issued. For an
+	// IAM Identity Center session it equals the eventTime of the member
+	// account's AssumeRoleWithSAML, which is how such a session is joined
+	// to the management account's Federate or GetRoleCredentials. Kept as
+	// the raw string so a malformed date never makes the record unreadable.
+	CreationDate string `json:"creationDate"`
 }
 
 // WebIDFederationData names the web identity provider behind a session.

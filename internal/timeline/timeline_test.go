@@ -28,3 +28,21 @@ func TestCompareIsTotal(t *testing.T) {
 		t.Error("tenant is not part of the row key")
 	}
 }
+
+func TestSSOPermissionSet(t *testing.T) {
+	for in, want := range map[string]string{
+		"AWSReservedSSO_ExampleProbe_0123456789abcdef": "ExampleProbe",
+		"AWSReservedSSO_Admin_RO_0123456789abcdef":     "Admin_RO",
+		"Admin_RO":                     "Admin_RO",
+		"ExampleProbe":                 "ExampleProbe",
+		"AWSReservedSSO_NoSuffix":      "NoSuffix",
+		"AWSReservedSSO__0123456789ab": "_0123456789ab",
+	} {
+		if got := SSOPermissionSet(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if SSOSignInKey("111111111111", "P", "u") == SSOSignInKey("111111111111", "P", "v") {
+		t.Error("the key must name the user")
+	}
+}

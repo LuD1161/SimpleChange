@@ -1,0 +1,14 @@
+{
+  "event_id": "7e570000-0000-4000-8000-000000000211",
+  "scenario": "sso_management_trail",
+  "why": "EC2 write from the console session: sessionContext.attributes.creationDate is one second after the management account's Federate",
+  "write": true,
+  "actor": {
+    "kind": "person",
+    "value": "probe.tester@example.com"
+  },
+  "confidence": "high",
+  "clickops": true,
+  "rule": "sso_session",
+  "sso_sign_in": "Federate"
+}

@@ -11,6 +11,7 @@ package timeline
 import (
 	"cmp"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -126,6 +127,11 @@ type Actor struct {
 	// browser agent or the S3 console's own [S3Console/...]). Empty when
 	// none.
 	ConsoleSignal string `json:"console_signal,omitempty"`
+	// SessionCreatedAt is sessionContext.attributes.creationDate, kept only
+	// for IAM Identity Center sessions (OnBehalfOfUserID set): attribution
+	// joins such a session to the management account's sign-in record
+	// (SessionSSOFederate or SessionSSORoleCredentials) by it.
+	SessionCreatedAt time.Time `json:"session_created_at,omitzero"`
 }
 
 // SubjectFromErrorMessage is Row.SubjectFrom for a subject read from the
@@ -147,7 +153,39 @@ const (
 	SessionSAML            = "saml"
 	SessionFederationToken = "federation_token"
 	SessionToken           = "session_token"
+	// SessionSSOFederate and SessionSSORoleCredentials are not STS calls but
+	// IAM Identity Center sign-ins, read from the management account's
+	// trail: Federate when a user opens the AWS console for an account and
+	// permission set, GetRoleCredentials when the CLI or an SDK gets
+	// credentials for one. Their AccessKeyID is SSOSignInKey, not a key,
+	// and their Subject is the identity-store user id.
+	SessionSSOFederate        = "sso_federate"
+	SessionSSORoleCredentials = "sso_role_credentials"
 )
+
+// SSOPermissionSet returns the permission set name in an IAM Identity
+// Center role name, AWSReservedSSO_<permission set>_<suffix>; any other name
+// is returned as is, since a sign-in record may give the bare permission set
+// name, which can itself contain underscores.
+func SSOPermissionSet(roleName string) string {
+	rest, ok := strings.CutPrefix(roleName, "AWSReservedSSO_")
+	if !ok {
+		return roleName
+	}
+	if i := strings.LastIndexByte(rest, '_'); i > 0 {
+		return rest[:i]
+	}
+	return rest
+}
+
+// SSOSignInKey is the AccessKeyID an Identity Center sign-in is stored and
+// looked up under: the member account, the permission set name and the
+// identity-store user id. A member-account session names all three
+// (sessionIssuer and onBehalfOf), so it finds its sign-in by this key and a
+// window around its creation time. No real access key has this form.
+func SSOSignInKey(account, permissionSet, userID string) string {
+	return "sso-sign-in:" + account + ":" + permissionSet + ":" + userID
+}
 
 // Session is one successful STS call that issued temporary credentials: a
 // stored fact, like a Row. Later calls signed with AccessKeyID belong to it,

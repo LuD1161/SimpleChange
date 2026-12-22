@@ -78,6 +78,11 @@ type Engine struct {
 	lookup   SessionLookup
 	ciRoles  map[string]bool
 	tel      *Telemetry
+	// signIns caches the Identity Center sign-in each SSO session was
+	// joined to, so a session's many calls cost one lookup (one entry per
+	// distinct session).
+	signInMu sync.Mutex
+	signIns  map[signInCacheKey]signIn
 	// err is the first session lookup error; see Err.
 	errMu sync.Mutex
 	err   error
@@ -150,7 +155,7 @@ type Options struct {
 // New builds an engine.
 func New(o Options) *Engine {
 	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, lookup: sliceLookup(o.Sessions),
-		ciRoles: map[string]bool{}, tel: o.Tel}
+		ciRoles: map[string]bool{}, tel: o.Tel, signIns: map[signInCacheKey]signIn{}}
 	if e.managed == nil {
 		e.managed = NoState{}
 	}
@@ -192,14 +197,23 @@ func (e *Engine) Attribute(in Input) Result {
 	if r.Evidence == nil {
 		r.Evidence = []string{}
 	}
-	e.flags(&r, &in)
+	si := e.ssoSignIn(&in.Actor)
+	e.flags(&r, &in, &si)
 	e.tel.count(&r)
 	return r
 }
 
-func (e *Engine) flags(r *Result, in *Input) {
+func (e *Engine) flags(r *Result, in *Input, si *signIn) {
+	// A session joined to Identity Center's Federate is a console session,
+	// whatever service the call went to. Otherwise the record's own signal
+	// decides, as it does when the management account's trail was not
+	// read: a GetRoleCredentials join never removes it.
+	console := in.Actor.ConsoleSignal != "" || si.kind == timeline.SessionSSOFederate
+	if si.evidence != "" {
+		r.Evidence = append(r.Evidence, si.evidence)
+	}
 	switch {
-	case in.Actor.ConsoleSignal != "":
+	case console:
 		r.Path = PathConsole
 	case r.Rule == RuleAWSService:
 		r.Path = PathAWSService
@@ -216,8 +230,8 @@ func (e *Engine) flags(r *Result, in *Input) {
 	case timeline.ConsoleUserAgent:
 		r.Evidence = append(r.Evidence, "console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)")
 	}
-	r.ClickOps = in.Write && in.Actor.ConsoleSignal != ""
-	if !in.Write && in.Actor.ConsoleSignal != "" {
+	r.ClickOps = in.Write && console
+	if !in.Write && console {
 		// ClickOps is a console change; a failed call changed nothing.
 		r.Evidence = append(r.Evidence, "the call failed, so it changed nothing: path console, but not ClickOps")
 	}

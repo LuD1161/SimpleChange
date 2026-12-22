@@ -9,7 +9,7 @@ Guidelines for AI agents (and humans) working in this repository.
 
 - Attribution always carries an explicit confidence level. "Unattributed" is a first-class result, never hidden, dropped, or guessed into a lower-confidence label.
 - An attribution rule that claims high confidence must be checked against real CloudTrail record shapes, not only synthetic ones. What was checked, and how, is in [docs/real-cloudtrail-shapes.md](docs/real-cloudtrail-shapes.md).
-- Console activity is detected via the **top-level** `sessionCredentialFromConsole` field (CloudTrail eventVersion ≥ 1.08; present only when `true`; absence means false), the S3 console referrer, and console user agents on older records only.
+- Console activity is detected via the **top-level** `sessionCredentialFromConsole` field (CloudTrail eventVersion ≥ 1.08; present only when `true`; absence means false), the S3 console referrer, console user agents on older records only, and, for IAM Identity Center sessions when the management account's trail is read, the sign-in's `Federate` (console) or `GetRoleCredentials` (CLI).
 - SimpleChange only reads. It never asks for, or uses, AWS write permissions.
 
 ## Go conventions

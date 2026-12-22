@@ -24,7 +24,14 @@ var expirationLayouts = []string{time.RFC3339, "Jan 2, 2006, 3:04:05 PM", "Jan 2
 // SessionOf returns the session a successful STS credentials call issued.
 // It keeps the access key id that later calls carry and who asked for the
 // credentials; the session token and secret key are never read.
+//
+// It also returns, as a session of kind SessionSSOFederate or
+// SessionSSORoleCredentials, an IAM Identity Center sign-in from the
+// management account's trail (SSOSignInOf).
 func SessionOf(rec *cloudtrail.Record) (timeline.Session, bool) {
+	if s, ok := SSOSignInOf(rec); ok {
+		return s, true
+	}
 	kind, ok := sessionKinds[rec.EventName]
 	if !ok || rec.EventSource != "sts.amazonaws.com" || rec.ErrorCode != "" {
 		return timeline.Session{}, false
@@ -58,6 +65,40 @@ func SessionOf(rec *cloudtrail.Record) (timeline.Session, bool) {
 		s.Subject = firstNonEmpty(str(rec.ResponseElements, "subject"), rec.UserIdentity.UserName)
 	}
 	return s, true
+}
+
+// ssoSignInKinds maps the Identity Center calls that start a session in a
+// member account to their kind: Federate opens the console, and
+// GetRoleCredentials (after CreateToken) hands credentials to the CLI or an
+// SDK.
+var ssoSignInKinds = map[string]string{
+	"Federate":           timeline.SessionSSOFederate,
+	"GetRoleCredentials": timeline.SessionSSORoleCredentials,
+}
+
+// SSOSignInOf returns the sign-in a successful Federate or
+// GetRoleCredentials record of sso.amazonaws.com describes: who
+// (userIdentity.onBehalfOf.userId), which account and permission set
+// (serviceEventDetails.account_id and role_name; requestParameters.accountId
+// and roleName as a fallback) and when. The record must name all three.
+func SSOSignInOf(rec *cloudtrail.Record) (timeline.Session, bool) {
+	kind, ok := ssoSignInKinds[rec.EventName]
+	if !ok || rec.EventSource != "sso.amazonaws.com" || rec.ErrorCode != "" || rec.UserIdentity.OnBehalfOf == nil {
+		return timeline.Session{}, false
+	}
+	user := rec.UserIdentity.OnBehalfOf.UserID
+	account := firstNonEmpty(str(rec.ServiceEventDetails, "account_id"), str(rec.RequestParameters, "accountId"))
+	role := firstNonEmpty(str(rec.ServiceEventDetails, "role_name"), str(rec.RequestParameters, "roleName"))
+	if user == "" || account == "" || role == "" || rec.EventID == "" {
+		return timeline.Session{}, false
+	}
+	ps := timeline.SSOPermissionSet(role)
+	actor, _ := ActorOf(rec)
+	return timeline.Session{
+		Tenant: rec.RecipientAccountID, EventID: rec.EventID, Kind: kind,
+		AccessKeyID: timeline.SSOSignInKey(account, ps, user), IssuedAt: rec.EventTime.UTC(), Caller: actor,
+		SessionName: role, Provider: rec.UserIdentity.OnBehalfOf.IdentityStoreArn, Subject: user,
+	}, true
 }
 
 // str reads a string at a path of nested JSON objects, or "".
