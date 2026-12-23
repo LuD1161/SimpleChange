@@ -29,6 +29,27 @@ type Stats struct {
 	// which are skipped. A non-zero value flags a decode or API surprise.
 	MissingRecord atomic.Int64
 
+	// The trail reader's counters (source "trail"): streams found, S3 list
+	// calls, log files read and their bytes as stored (compressed), files
+	// that were not CloudTrail log files and were skipped, and files skipped
+	// because a saved read position was past them. Pages counts files read
+	// and Events their records.
+	Streams              atomic.Int64
+	ListCalls            atomic.Int64
+	ObjectsRead          atomic.Int64
+	ObjectBytes          atomic.Int64
+	ObjectsMalformed     atomic.Int64
+	ObjectsResumeSkipped atomic.Int64
+	// ObjectsSinceLastRun counts files read in store mode that sort above the
+	// stream's saved position: delivered after the previous run.
+	ObjectsSinceLastRun atomic.Int64
+	// ObjectsOverlapReread counts files read again because they sit within
+	// the overlap just below a stream's saved position (a late landing
+	// there would otherwise be missed). Rereads change no rows.
+	ObjectsOverlapReread atomic.Int64
+	trailNanos           atomic.Int64
+
+	source   string // SourceLookup or SourceTrail; set at construction
 	mu       sync.Mutex
 	coverage map[string]*Coverage    // cursor scope -> how far back it reached
 	regions  map[string]*RegionStats // account/region -> that region's counters
@@ -69,8 +90,14 @@ type Coverage struct {
 	Complete   bool      `json:"complete"`
 }
 
+// The two places a backfill reads history from, as telemetry names them.
+const (
+	SourceLookup = "lookup" // CloudTrail LookupEvents
+	SourceTrail  = "trail"  // a trail's log files in S3
+)
+
 func newStats() *Stats {
-	return &Stats{coverage: map[string]*Coverage{}, regions: map[string]*RegionStats{}}
+	return &Stats{source: SourceLookup, coverage: map[string]*Coverage{}, regions: map[string]*RegionStats{}}
 }
 
 // region returns the counters for account+region, creating them on first use.
@@ -140,7 +167,8 @@ func (s *Stats) Coverage() []Coverage {
 // Snapshot returns the run's counters and coverage as a map, for folding into
 // the standard per-run telemetry summary (under Store["backfill"]).
 func (s *Stats) Snapshot() map[string]any {
-	return map[string]any{
+	m := map[string]any{
+		"source":                s.source,
 		"pages":                 s.Pages.Load(),
 		"events":                s.Events.Load(),
 		"throttles":             s.Throttles.Load(),
@@ -152,6 +180,18 @@ func (s *Stats) Snapshot() map[string]any {
 		"coverage":              s.Coverage(),
 		"regions":               s.Regions(),
 	}
+	if s.source == SourceTrail {
+		m["streams"] = s.Streams.Load()
+		m["list_calls"] = s.ListCalls.Load()
+		m["objects_read"] = s.ObjectsRead.Load()
+		m["object_bytes"] = s.ObjectBytes.Load()
+		m["objects_malformed"] = s.ObjectsMalformed.Load()
+		m["objects_resume_skipped"] = s.ObjectsResumeSkipped.Load()
+		m["objects_since_last_run"] = s.ObjectsSinceLastRun.Load()
+		m["objects_overlap_reread"] = s.ObjectsOverlapReread.Load()
+		m["trail_seconds"] = time.Duration(s.trailNanos.Load()).Seconds()
+	}
+	return m
 }
 
 // WriteTelemetry appends one JSON summary line for the run. Call once, at the

@@ -1,6 +1,7 @@
-// Package awsstub is a local stand-in for the two AWS APIs `backfill` calls:
-// STS AssumeRole (the query protocol) and CloudTrail LookupEvents (the JSON 1.1
-// protocol). Tests point the real AWS SDK clients at it through the endpoint
+// Package awsstub is a local stand-in for the AWS APIs `backfill` calls:
+// STS AssumeRole (the query protocol), CloudTrail LookupEvents and
+// DescribeTrails (the JSON 1.1 protocol), and S3 ListObjectsV2 and GetObject
+// (REST, path-style) for reading a trail's log files (trail.go). Tests point the real AWS SDK clients at it through the endpoint
 // override (aws.Config.BaseEndpoint, or AWS_ENDPOINT_URL for the binary), so
 // the wire path is exercised without any real AWS endpoint.
 //
@@ -117,6 +118,9 @@ type Server struct {
 	beforeLookup func(n int)
 	calls        []Call
 	assumes      []url.Values
+	trails       []Trail
+	buckets      map[string]*bucket
+	s3calls      []S3Call
 }
 
 // New returns an empty stub.
@@ -187,7 +191,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if isS3(r) {
+		s.s3(w, r)
+		return
+	}
 	// awsJson1_1: the operation travels in X-Amz-Target as <service>.<operation>.
+	if strings.HasSuffix(r.Header.Get("X-Amz-Target"), ".DescribeTrails") {
+		s.describeTrails(w)
+		return
+	}
 	if strings.HasSuffix(r.Header.Get("X-Amz-Target"), ".LookupEvents") {
 		s.lookup(w, r, body)
 		return

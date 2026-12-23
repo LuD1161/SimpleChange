@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/awsingest"
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
@@ -21,6 +22,10 @@ import (
 // is the earliest eventTime committed for the stream, where a rerun walks back
 // from; Done marks the stream read to the window start, so a rerun skips it.
 // It is opaque to the store, which keeps it as the cursor's text.
+//
+// A stream read from a trail's S3 files (scope class "trail") saves an
+// awsingest.TrailPosition instead: the oldest and newest file keys committed,
+// and whether the backward walk finished.
 type backfillCursor struct {
 	Oldest time.Time `json:"oldest"`
 	Done   bool      `json:"done"`
@@ -65,11 +70,36 @@ func (s *backfillStore) Resume(ctx context.Context, scope string) (time.Time, bo
 	return bc.Oldest, bc.Done, nil
 }
 
+// ResumeKey reports how far a trail stream was read on earlier runs.
+func (s *backfillStore) ResumeKey(ctx context.Context, scope string) (awsingest.TrailPosition, error) {
+	var pos awsingest.TrailPosition
+	cur, ok, err := s.db.GetCursor(ctx, s.org, timeline.SourceCloudTrail, scope)
+	if err != nil || !ok {
+		return pos, err
+	}
+	if err := json.Unmarshal([]byte(cur.Cursor), &pos); err != nil {
+		return pos, fmt.Errorf("backfill: cursor %s: %w", scope, err)
+	}
+	return pos, nil
+}
+
+// Object normalizes one log file's records and writes them with the trail
+// stream's new read position in one transaction.
+func (s *backfillStore) Object(ctx context.Context, scope string, raw [][]byte, pos awsingest.TrailPosition) error {
+	return s.write(ctx, scope, raw, pos)
+}
+
 // Page normalizes the page's records and writes them with the stream's new
 // cursor in one transaction.
 func (s *backfillStore) Page(ctx context.Context, scope string, raw [][]byte, oldest time.Time, done bool) error {
+	return s.write(ctx, scope, raw, backfillCursor{Oldest: oldest.UTC(), Done: done})
+}
+
+// write normalizes raw and commits it with scope's cursor c (saved as its
+// JSON) in one transaction.
+func (s *backfillStore) write(ctx context.Context, scope string, raw [][]byte, c any) error {
 	batch := s.normalizePage(raw)
-	val, err := json.Marshal(backfillCursor{Oldest: oldest.UTC(), Done: done})
+	val, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}

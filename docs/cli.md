@@ -285,13 +285,23 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
   -out string
     	output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode (default "-")
   -region value
-    	an AWS region to cover; repeat for several. us-east-1 is always covered (global services, including STS, log there)
+    	an AWS region to cover with LookupEvents; repeat for several. us-east-1 is always covered (global services, including STS, log there). A trail read covers every region the trail holds
   -role-arn string
     	ARN of the read-only ingest role to assume (required; see deploy/onboarding)
+  -source string
+    	where to read history from: auto reads a trail's log files from S3 when CloudTrail reports a trail that delivers to S3 (or --trail-bucket names one) and its newest file in the window can be read, and otherwise walks LookupEvents; trail requires the S3 files and fails without them; lookup always walks LookupEvents (default "auto")
   -state string
     	in store mode, only locates the fingerprint key (its directory); the timeline itself lives in Postgres (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -tps float
     	LookupEvents calls per second per region; keep it under the ~2 TPS service cap (default 1.8)
+  -trail-bucket string
+    	S3 bucket a trail delivers its log files to; skips trail discovery (DescribeTrails)
+  -trail-prefix string
+    	the trail's S3 key prefix, if it has one; used with --trail-bucket
+  -trail-region string
+    	region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect
+  -trail-rescan duration
+    	store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run (default 1h0m0s)
 ```

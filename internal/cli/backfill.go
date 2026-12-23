@@ -3,13 +3,16 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
+	"time"
 
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 
@@ -32,7 +35,21 @@ type backfillOpts struct {
 	days       int
 	tps        float64
 	out        string
+	// source picks where history is read from: auto (a trail's S3 log files
+	// when one is found and readable, else LookupEvents), trail or lookup.
+	source      string
+	trailBucket string
+	trailPrefix string
+	trailRegion string
+	trailRescan time.Duration
 }
+
+// Values of --source.
+const (
+	sourceAuto   = "auto"
+	sourceTrail  = "trail"
+	sourceLookup = "lookup"
+)
 
 var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
 
@@ -50,9 +67,14 @@ func backfillCommand() *Command {
 			fs.StringVar(&o.roleArn, "role-arn", "", "ARN of the read-only ingest role to assume (required; see deploy/onboarding)")
 			fs.StringVar(&o.externalID, "external-id", "", "the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history")
 			fs.StringVar(&o.account, "account", "", "the 12-digit AWS account id being backfilled; recorded in each ingest cursor's scope (required)")
-			fs.Var(&o.regions, "region", "an AWS region to cover; repeat for several. us-east-1 is always covered (global services, including STS, log there)")
+			fs.Var(&o.regions, "region", "an AWS region to cover with LookupEvents; repeat for several. us-east-1 is always covered (global services, including STS, log there). A trail read covers every region the trail holds")
 			fs.IntVar(&o.days, "days", 90, "how many days back to walk")
 			fs.Float64Var(&o.tps, "tps", 1.8, "LookupEvents calls per second per region; keep it under the ~2 TPS service cap")
+			fs.StringVar(&o.source, "source", sourceAuto, "where to read history from: auto reads a trail's log files from S3 when CloudTrail reports a trail that delivers to S3 (or --trail-bucket names one) and its newest file in the window can be read, and otherwise walks LookupEvents; trail requires the S3 files and fails without them; lookup always walks LookupEvents")
+			fs.StringVar(&o.trailBucket, "trail-bucket", "", "S3 bucket a trail delivers its log files to; skips trail discovery (DescribeTrails)")
+			fs.StringVar(&o.trailPrefix, "trail-prefix", "", "the trail's S3 key prefix, if it has one; used with --trail-bucket")
+			fs.StringVar(&o.trailRegion, "trail-region", "", "region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect")
+			fs.DurationVar(&o.trailRescan, "trail-rescan", awsingest.DefaultRescan, "store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run")
 			fs.StringVar(&o.out, "out", "-", "output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode")
 			fs.StringVar(&o.db, "db", "", "Postgres URL of the timeline store; overrides "+pgstore.URLEnv+". With either set, backfill writes straight to Postgres (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run `simple-change db migrate` first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): its database keys tune the Postgres connection in store mode. A missing default file means no config")
@@ -74,8 +96,30 @@ func runBackfill(e *env, o any) (err error) {
 	if !accountRe.MatchString(opts.account) {
 		return usageError{"--account must be a 12-digit AWS account id"}
 	}
+	switch opts.source {
+	case sourceAuto, sourceTrail, sourceLookup:
+	default:
+		return usageError{"--source must be auto, trail or lookup"}
+	}
+	if opts.source == sourceLookup && (opts.trailBucket != "" || opts.trailPrefix != "" || opts.trailRegion != "") {
+		return usageError{"--trail-bucket, --trail-prefix and --trail-region need --source auto or trail"}
+	}
+	if opts.trailRescan <= 0 {
+		return usageError{"--trail-rescan must be positive"}
+	}
+	if opts.trailPrefix != "" && opts.trailBucket == "" {
+		return usageError{"--trail-prefix needs --trail-bucket (a discovered trail brings its own prefix)"}
+	}
 
-	api, err := assumeRoleClientsFn(e.ctx, opts.roleArn, opts.externalID)
+	clients, err := backfillClientsFn(e.ctx, opts.roleArn, opts.externalID)
+	if err != nil {
+		return err
+	}
+	api := clients.lookup
+
+	// The trail's S3 files, when there is a readable trail, else LookupEvents.
+	// trail is nil when LookupEvents is used; why is recorded either way.
+	trail, trailInfo, err := chooseTrail(e, opts, clients)
 	if err != nil {
 		return err
 	}
@@ -111,9 +155,18 @@ func runBackfill(e *env, o any) (err error) {
 		}
 		n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: timeline.ModeBackfill, Tel: normTel, Hinter: secret.NewHinter(key)}
 		bs := newBackfillStore(db, n, opts.org, e.now, e.storeTel)
-		bf := awsingest.NewStore(cfg, api, bs)
-		runErr := bf.Run(e.ctx)
-		e.backfillTel = bf.Stats().Snapshot()
+		var runErr error
+		if trail != nil {
+			// Say once what a rerun catches and what it misses, and the knob.
+			_, _ = fmt.Fprintf(e.stderr, "simple-change backfill: a rerun reads new files and re-reads the last %s of files below each account and region's saved position; a file CloudTrail delivers later than that is missed (raise --trail-rescan to catch it, at the cost of re-reading more files each run)\n", opts.trailRescan)
+			tr := awsingest.NewTrailStore(trail.cfg, trail.api, bs)
+			runErr = tr.Run(e.ctx)
+			e.backfillTel = withTrailInfo(tr.Stats().Snapshot(), trailInfo)
+		} else {
+			bf := awsingest.NewStore(cfg, api, bs)
+			runErr = bf.Run(e.ctx)
+			e.backfillTel = withTrailInfo(bf.Stats().Snapshot(), trailInfo)
+		}
 		if runErr != nil {
 			return runErr
 		}
@@ -150,27 +203,129 @@ func runBackfill(e *env, o any) (err error) {
 		return bw.WriteByte('\n')
 	}
 
+	if trail != nil {
+		tr := awsingest.NewTrail(trail.cfg, trail.api, sink)
+		runErr := tr.Run(e.ctx)
+		e.backfillTel = withTrailInfo(tr.Stats().Snapshot(), trailInfo)
+		return runErr
+	}
 	bf := awsingest.New(cfg, api, sink)
 
 	runErr := bf.Run(e.ctx)
-	e.backfillTel = bf.Stats().Snapshot()
+	e.backfillTel = withTrailInfo(bf.Stats().Snapshot(), trailInfo)
 	return runErr
 }
 
-// assumeRoleClientsFn builds the per-region client factory; tests swap it for
-// one backed by recorded pages so the backfill runs without a real account.
-var assumeRoleClientsFn = assumeRoleClients
+// backfillClients are the AWS clients one backfill run uses, all sharing one
+// set of credentials from assuming the ingest role.
+type backfillClients struct {
+	lookup  func(region string) awsingest.Lookup  // LookupEvents, per region
+	trails  awsingest.TrailDescriber              // DescribeTrails; nil means no trail discovery
+	objects func(region string) awsingest.Objects // the trail bucket, per bucket region
+}
 
-// assumeRoleClients returns a factory that builds a CloudTrail client per
-// region, all sharing credentials from assuming roleArn with externalID. The
-// base config comes from the ambient environment (the principal you run as,
-// and any AWS_ENDPOINT_URL override).
-func assumeRoleClients(ctx context.Context, roleArn, externalID string) (func(region string) awsingest.Lookup, error) {
+// backfillClientsFn builds the run's clients; tests swap it for fakes so the
+// backfill runs without a real account.
+var backfillClientsFn = assumeRoleClients
+
+// assumeRoleClients builds the run's clients, all sharing credentials from
+// assuming roleArn with externalID. The base config comes from the ambient
+// environment (the principal you run as, and any AWS_ENDPOINT_URL override).
+// Trail discovery calls us-east-1: with shadow trails included, one call
+// there lists trails homed in every region.
+func assumeRoleClients(ctx context.Context, roleArn, externalID string) (backfillClients, error) {
 	base, err := awscfg.LoadDefaultConfig(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("load AWS config: %w", err)
+		return backfillClients{}, fmt.Errorf("load AWS config: %w", err)
 	}
-	return awsingest.AssumeRoleClients(base, roleArn, externalID), nil
+	creds := awsingest.AssumedCredentials(base, roleArn, externalID)
+	trails, objects := awsingest.TrailClients(base, creds, "us-east-1")
+	return backfillClients{lookup: awsingest.LookupClients(base, creds), trails: trails, objects: objects}, nil
+}
+
+// chosenTrail is the trail a run reads, with its reader's configuration.
+type chosenTrail struct {
+	cfg awsingest.TrailConfig
+	api awsingest.Objects
+}
+
+// chooseTrail decides between the trail's S3 files and LookupEvents. With
+// --source lookup it returns nil. Otherwise it finds the trail (--trail-bucket,
+// else DescribeTrails) and probes its bucket by reading the newest log file in
+// the window; a bucket in another region is retried there once, from the
+// region S3's redirect names. Under --source auto any failure falls back to
+// LookupEvents, with the reason in the returned info (and on stderr); under
+// --source trail it is the run's error.
+func chooseTrail(e *env, opts *backfillOpts, c backfillClients) (*chosenTrail, map[string]any, error) {
+	info := map[string]any{"source_requested": opts.source}
+	if opts.source == sourceLookup {
+		return nil, info, nil
+	}
+	fallback := func(reason string, err error) (*chosenTrail, map[string]any, error) {
+		if err != nil {
+			reason += ": " + err.Error()
+		}
+		if opts.source == sourceTrail {
+			return nil, info, fmt.Errorf("backfill --source trail: %s", reason)
+		}
+		info["fallback_reason"] = reason
+		_, _ = fmt.Fprintf(e.stderr, "simple-change backfill: reading LookupEvents instead of a trail's S3 files (%s)\n", reason)
+		return nil, info, nil
+	}
+
+	var t awsingest.Trail
+	if opts.trailBucket != "" {
+		t = awsingest.Trail{Bucket: opts.trailBucket, Prefix: opts.trailPrefix}
+	} else {
+		if c.trails == nil {
+			return fallback("no trail discovery client", nil)
+		}
+		found, ok, err := awsingest.DiscoverTrail(e.ctx, c.trails)
+		if err != nil {
+			return fallback("trail discovery failed", err)
+		}
+		if !ok {
+			return fallback("no trail delivers to S3", nil)
+		}
+		t = found
+	}
+	info["trail"] = t
+
+	region := opts.trailRegion
+	if region == "" {
+		region = t.HomeRegion
+	}
+	if region == "" {
+		region = "us-east-1"
+	}
+	cfg := awsingest.TrailConfig{Trail: t, Days: opts.days, Rescan: opts.trailRescan}
+	probe := func(region string) (awsingest.Objects, error) {
+		api := c.objects(region)
+		return api, awsingest.NewTrail(cfg, api, nil).Probe(e.ctx)
+	}
+	api, err := probe(region)
+	if other, ok := awsingest.BucketRegion(err); ok && other != region {
+		region = other
+		api, err = probe(region)
+	}
+	if errors.Is(err, awsingest.ErrNoTrailFiles) {
+		return fallback("the trail's bucket has no log files in the window", nil)
+	}
+	if err != nil {
+		return fallback("the trail's bucket is not readable", err)
+	}
+	info["trail_region"] = region
+	info["trail_rescan_seconds"] = opts.trailRescan.Seconds()
+	_, _ = fmt.Fprintf(e.stderr, "simple-change backfill: reading the trail's log files from s3://%s/%s\n", t.Bucket, strings.TrimPrefix(t.Prefix, "/"))
+	return &chosenTrail{cfg: cfg, api: api}, info, nil
+}
+
+// withTrailInfo adds how the source was chosen to the run's backfill telemetry.
+func withTrailInfo(snap, info map[string]any) map[string]any {
+	for k, v := range info {
+		snap[k] = v
+	}
+	return snap
 }
 
 // openOutput returns a writer for path ("-" means stdout) and a close func that

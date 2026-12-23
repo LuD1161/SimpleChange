@@ -125,10 +125,10 @@ func TestOpenOutput(t *testing.T) {
 // a stub client: us-east-1's management and STS streams each emit one record to
 // stdout, and the run's counters land in the telemetry line under Store.backfill.
 func TestBackfillFullRunThroughCLI(t *testing.T) {
-	orig := assumeRoleClientsFn
-	t.Cleanup(func() { assumeRoleClientsFn = orig })
-	assumeRoleClientsFn = func(context.Context, string, string) (func(string) awsingest.Lookup, error) {
-		return func(string) awsingest.Lookup { return stubLookup{} }, nil
+	orig := backfillClientsFn
+	t.Cleanup(func() { backfillClientsFn = orig })
+	backfillClientsFn = func(context.Context, string, string) (backfillClients, error) {
+		return lookupOnly(func(string) awsingest.Lookup { return stubLookup{} }), nil
 	}
 
 	tel := filepath.Join(t.TempDir(), "tel.jsonl")
@@ -159,11 +159,17 @@ func TestBackfillFullRunThroughCLI(t *testing.T) {
 }
 
 func TestAssumeRoleClientsBuildsPerRegion(t *testing.T) {
-	api, err := assumeRoleClients(context.Background(), "arn:aws:iam::111111111111:role/Ingest", "ext")
+	c, err := assumeRoleClients(context.Background(), "arn:aws:iam::111111111111:role/Ingest", "ext")
 	if err != nil {
 		t.Fatalf("assumeRoleClients: %v", err)
 	}
-	if c := api("us-east-1"); c == nil {
-		t.Fatal("factory returned a nil client")
+	if c.lookup("us-east-1") == nil || c.trails == nil || c.objects("eu-west-1") == nil {
+		t.Fatal("a client factory returned nil")
 	}
+}
+
+// lookupOnly is a client set with LookupEvents only: no trail discovery, so
+// --source auto reads LookupEvents.
+func lookupOnly(lookup func(string) awsingest.Lookup) backfillClients {
+	return backfillClients{lookup: lookup}
 }

@@ -48,10 +48,10 @@ func TestBackfillStoreModePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orig := assumeRoleClientsFn
-	t.Cleanup(func() { assumeRoleClientsFn = orig })
-	assumeRoleClientsFn = func(context.Context, string, string) (func(string) awsingest.Lookup, error) {
-		return func(string) awsingest.Lookup { return storeStub{rec: rec} }, nil
+	orig := backfillClientsFn
+	t.Cleanup(func() { backfillClientsFn = orig })
+	backfillClientsFn = func(context.Context, string, string) (backfillClients, error) {
+		return lookupOnly(func(string) awsingest.Lookup { return storeStub{rec: rec} }), nil
 	}
 
 	const role = "arn:aws:iam::111111111111:role/Ingest"
