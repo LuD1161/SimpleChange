@@ -1,0 +1,9 @@
+# A synthetic second provider: declared, but not a source SimpleChange reads.
+provider: gcp
+version: 1
+
+actions:
+  gcp.compute.networks.insert:
+    {catalog: v1.compute.networks.insert, group: A, write: true,
+     creates: {network: {type: gcp.compute.network, state: exists, required: true}},
+     change: {entity: network, action: create}}

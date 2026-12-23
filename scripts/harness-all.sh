@@ -18,9 +18,25 @@
 #   v0.3.1  current release (8ab9c5a) and later: truth_format
 #           timeline-truth/2, which links AWS actors only from Identity
 #           Center user context (docs/adr/0003). Every metric must be 1.
+#   e0b61ee5ed76  the build CI pins (.github/workflows/ci.yml). It has
+#           provider schemas, so the declared-truth cross-check applies to
+#           it; v0.2.0 and v0.3.1 predate them.
 #
-# Each build's score line goes to out/harness-all/<name>.jsonl and its log to
-# out/harness-all/<name>.log. Exit status is non-zero if any build fails.
+# On each build it also runs two checks of SimpleEvents' truth against
+# SimpleChange's rules, call by call, and prints both tables:
+#   crosscheck  TestDeclaredChangeEffects: the change effect SimpleEvents
+#               declares per call in its provider schemas (`change:`) against
+#               SimpleChange's rule for the call. Builds that predate provider
+#               schemas declare nothing: n/a. The schemas come from the build's
+#               source (the exported ref; for a binary argument,
+#               SIMPLE_EVENTS_SRC_DIR or the module version it records).
+#   sweep       TestTruthSweep: every scored AWS truth row against
+#               SimpleChange's row for the same event, per call.
+#
+# Each build's score line goes to out/harness-all/<name>.jsonl, the
+# cross-check and sweep records to <name>.crosscheck.jsonl and
+# <name>.sweep.jsonl, and the logs to <name>.log, <name>.crosscheck.log and
+# <name>.sweep.log. Exit status is non-zero if any build fails any of them.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,8 +46,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 bins=()
+srcs=() # srcs[i] is the source tree bins[i] was built from, "" if unknown
 if [[ -n "${SIMPLE_EVENTS_SRC:-}" ]]; then
-  for ref in ${SIMPLE_EVENTS_REFS:-v0.2.0 v0.3.1}; do
+  for ref in ${SIMPLE_EVENTS_REFS:-v0.2.0 v0.3.1 e0b61ee5ed76}; do
     src="$work/src-$ref"
     mkdir -p "$src"
     git -C "$SIMPLE_EVENTS_SRC" archive "$ref" | tar -x -C "$src"
@@ -40,10 +57,12 @@ if [[ -n "${SIMPLE_EVENTS_SRC:-}" ]]; then
     mod=$(cd "$src" && go list -m)
     (cd "$src" && go build -ldflags "-X $mod/internal/version.Version=${ref#v}" -o "$work/se-$ref" ./cmd/simple-events)
     bins+=("$work/se-$ref")
+    srcs+=("$src")
   done
 fi
 for b in ${SIMPLE_EVENTS_BINS:-} "$@"; do
   bins+=("$(cd "$(dirname "$b")" && pwd)/$(basename "$b")")
+  srcs+=("${SIMPLE_EVENTS_SRC_DIR:-}")
 done
 if [[ ${#bins[@]} -eq 0 ]]; then
   echo "harness-all: no builds. Set SIMPLE_EVENTS_SRC to a SimpleEvents checkout, or pass binaries as arguments." >&2
@@ -52,7 +71,8 @@ fi
 
 fail=0
 n=0
-for bin in "${bins[@]}"; do
+for i in "${!bins[@]}"; do
+  bin=${bins[$i]}
   n=$((n + 1))
   name="$n-$(basename "$bin")"
   ver=$("$bin" version 2>/dev/null | head -1 || echo unknown)
@@ -68,5 +88,40 @@ for bin in "${bins[@]}"; do
   if [[ $status != PASS ]]; then
     grep -E 'gates failed|truth format changed|does not run|skipped' "$out/$name.log" | sed 's/^/     /' || true
   fi
+
+  # The declared-truth cross-check, then the per-event sweep.
+  src=${srcs[$i]}
+  if SIMPLE_EVENTS_BIN="$bin" SIMPLE_EVENTS_SRC_DIR="$src" CROSSCHECK_OUT="$out/$name.crosscheck.jsonl" \
+      go -C "$root" test -count=1 -v -run '^TestDeclaredChangeEffects$' ./internal/harness >"$out/$name.crosscheck.log" 2>&1; then
+    if grep -q 'not applicable' "$out/$name.crosscheck.log"; then
+      cstatus=n/a
+    elif grep -q -- '--- SKIP' "$out/$name.crosscheck.log"; then
+      cstatus=SKIP
+      fail=1
+    else
+      cstatus=PASS
+    fi
+  else
+    cstatus=FAIL
+    fail=1
+  fi
+  printf '     crosscheck %-4s %s\n' "$cstatus" "$(grep -o 'crosscheck| declared=.*' "$out/$name.crosscheck.log" | sed 's/^crosscheck| //' || true)"
+  if [[ $cstatus == n/a ]]; then
+    echo "       this build predates provider schemas: it declares no change effects"
+  else
+    grep -o 'crosscheck| .*' "$out/$name.crosscheck.log" | grep -v 'crosscheck| declared=' | sed 's/^crosscheck| /       /' || true
+    grep -E 'cannot find|disagree|compared no calls|has provider schemas' "$out/$name.crosscheck.log" | sed 's/^ */       /' || true
+  fi
+  if SIMPLE_EVENTS_BIN="$bin" SWEEP_OUT="$out/$name.sweep.jsonl" \
+      go -C "$root" test -count=1 -v -run '^TestTruthSweep$' ./internal/harness >"$out/$name.sweep.log" 2>&1 &&
+      ! grep -q -- '--- SKIP' "$out/$name.sweep.log"; then
+    sstatus=PASS
+  else
+    sstatus=FAIL
+    fail=1
+  fi
+  printf '     sweep      %-4s %s\n' "$sstatus" "$(grep -o 'sweep| calls=.*' "$out/$name.sweep.log" | sed 's/^sweep| //' || true)"
+  grep -o 'sweep| .*' "$out/$name.sweep.log" | grep -v 'sweep| calls=' | sed 's/^sweep| /       /' || true
+  grep -E 'disagree|no scored' "$out/$name.sweep.log" | sed 's/^ */       /' || true
 done
 exit $fail

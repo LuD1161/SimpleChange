@@ -1,0 +1,28 @@
+# A synthetic provider schema in SimpleEvents' layout, for the cross-check's
+# unit tests. A comment that mentions change: is not a declaration.
+provider: aws
+version: 1
+
+entity_types:
+  aws.s3.bucket:
+    states: [absent, exists, deleted]
+
+actions:
+  aws.iam.AttachRolePolicy:
+    {catalog: AwsApiCall/AttachRolePolicy, group: A, write: true,
+     fields: {role: {type: aws.iam.role, required: true}, policy_arn: {template: policy_arn}},
+     change: {entity: role, action: update, path: attachedPolicies, op: add}}
+  aws.s3.CreateBucket:
+    {catalog: AwsApiCall/CreateBucket, group: A, write: true,
+     creates: {bucket: {type: aws.s3.bucket, state: exists, required: true}},
+     change: {entity: bucket, action: create}}
+  aws.s3.DeleteBucket:
+    {catalog: AwsApiCall/DeleteBucket, group: A, write: true,
+     fields: {bucket: {type: aws.s3.bucket, required: true}},
+     change: {entity: bucket, action: delete}}
+  aws.s3.PutBucketTagging:
+    {catalog: AwsApiCall/PutBucketTagging, group: A, write: true,
+     fields: {bucket: {type: aws.s3.bucket, required: true}, tags: {type: string}},
+     change: {entity: bucket, action: update, path: Tagging}}
+  aws.s3.ListBuckets: {catalog: AwsApiCall/ListBuckets, group: A}
+

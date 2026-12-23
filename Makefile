@@ -4,7 +4,7 @@
 GOLANGCI_LINT ?= golangci-lint
 SIMPLE_EVENTS_BIN ?=
 
-.PHONY: check fmt vet lint test e2e generate-check harness harness-attribution harness-all bench
+.PHONY: check fmt vet lint test e2e generate-check harness harness-attribution harness-crosscheck harness-sweep harness-all bench
 
 check: fmt vet lint test generate-check
 
@@ -44,6 +44,21 @@ harness:
 # appends one line to out/attribution-score.jsonl.
 harness-attribution:
 	SIMPLE_EVENTS_BIN=$(if $(SIMPLE_EVENTS_BIN),$(abspath $(SIMPLE_EVENTS_BIN))) go test -count=1 -v -run TestAttributionTruth ./internal/harness
+
+# Compares, call by call, the change effect SimpleEvents declares in its
+# provider schemas (`change:`) with SimpleChange's rule for the call, and
+# fails on any difference in subject type, verb, path or op. The schemas are
+# read from the build's source: SIMPLE_EVENTS_SRC_DIR, else the module
+# version a `go install`ed binary records (found with `go mod download`).
+# Appends one record to out/truth-crosscheck.jsonl.
+harness-crosscheck:
+	SIMPLE_EVENTS_BIN=$(if $(SIMPLE_EVENTS_BIN),$(abspath $(SIMPLE_EVENTS_BIN))) go test -count=1 -v -run '^TestDeclaredChangeEffects$$' ./internal/harness
+
+# Matches every scored AWS truth row with SimpleChange's row for the same
+# event and entity, compares verb, paths and ops, prints the per-call table
+# and fails on any difference. Appends one record to out/truth-sweep.jsonl.
+harness-sweep:
+	SIMPLE_EVENTS_BIN=$(if $(SIMPLE_EVENTS_BIN),$(abspath $(SIMPLE_EVENTS_BIN))) go test -count=1 -v -run '^TestTruthSweep$$' ./internal/harness
 
 # The harness on every SimpleEvents build it must pass on (the releases in
 # SIMPLE_EVENTS_REFS, built from SIMPLE_EVENTS_SRC, plus SIMPLE_EVENTS_BINS).

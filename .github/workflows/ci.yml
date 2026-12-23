@@ -114,7 +114,14 @@ jobs:
           go-version-file: go.mod
       - name: Install pinned SimpleEvents (CI-time test tool)
         run: go install github.com/LuD1161/SimpleEvents/cmd/simple-events@${SIMPLE_EVENTS_VERSION}
+      # Before any scoring run: the truth SimpleEvents declares per call
+      # (provider schema `change:`) must agree with SimpleChange's rules. The
+      # schemas are read from the module source `go install` just fetched.
+      - name: "Harness: declared truth against the rule set, per call"
+        run: make harness-crosscheck SIMPLE_EVENTS_BIN="$(go env GOPATH)/bin/simple-events"
       - name: Harness — timeline + actor links (score-timeline gate)
         run: make harness SIMPLE_EVENTS_BIN="$(go env GOPATH)/bin/simple-events"
       - name: Harness — attribution labels (ClickOps, planned-in-code, per rule)
         run: make harness-attribution SIMPLE_EVENTS_BIN="$(go env GOPATH)/bin/simple-events"
+      - name: "Harness: every truth row against SimpleChange's row, per call (sweep)"
+        run: make harness-sweep SIMPLE_EVENTS_BIN="$(go env GOPATH)/bin/simple-events"
