@@ -43,6 +43,23 @@ type Record struct {
 	// UserAgent is the caller's user agent. Attribution reads it only as a
 	// secondary console signal, for records older than eventVersion 1.08.
 	UserAgent string `json:"userAgent"`
+	// SourceIPAddress is the caller's apparent IP, or the AWS service domain
+	// (for example autoscaling.amazonaws.com) when a service made the call.
+	SourceIPAddress string `json:"sourceIPAddress,omitempty"`
+	// RequestID is the service's own id for the request. The OCSF normalizer
+	// carries it as the api.request.uid.
+	RequestID string `json:"requestID,omitempty"`
+	// Resources is CloudTrail's optional list of the resources a call touched,
+	// present on many management events. The OCSF normalizer reads the first
+	// entry as the event's primary resource.
+	Resources []Resource `json:"resources,omitempty"`
+}
+
+// Resource is one entry of a record's top-level resources list.
+type Resource struct {
+	ARN       string `json:"ARN,omitempty"`
+	AccountID string `json:"accountId,omitempty"`
+	Type      string `json:"type,omitempty"`
 }
 
 // UserIdentity is the caller.

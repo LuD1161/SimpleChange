@@ -1,0 +1,82 @@
+{
+  "id": "00000000-0000-7000-8000-000000000002",
+  "org_id": "org_example",
+  "source_context": {
+    "account_id": "111111111111",
+    "region": "us-east-1"
+  },
+  "source": "aws.cloudtrail",
+  "source_event_id": "e115c0e8-fb9c-48d2-8b91-cce19173dc5c",
+  "type": "ocsf.api_activity",
+  "schema_version": "1.0.0",
+  "entity_key": "aws:arn:aws:iam::111111111111:user/temp-dd28cb",
+  "occurred_at": "2026-10-28T08:47:28Z",
+  "observed_at": "2026-11-02T00:00:00Z",
+  "correlation_id": "00000000-0000-7000-8000-000000000002",
+  "hops": 0,
+  "actor_is_platform": false,
+  "payload": {
+    "activity_id": 1,
+    "activity_name": "Create",
+    "category_uid": 6,
+    "category_name": "Application Activity",
+    "class_uid": 6003,
+    "class_name": "API Activity",
+    "type_uid": 600301,
+    "type_name": "API Activity: Create",
+    "time": 1793177248000,
+    "severity_id": 1,
+    "severity": "Informational",
+    "status_id": 1,
+    "status": "Success",
+    "actor": {
+      "user": {
+        "uid": "AIDAEXAMPLEXHNZ3NWPQL",
+        "name": "deploy-legacy",
+        "type": "IAMUser",
+        "uid_alt": "arn:aws:iam::111111111111:user/deploy-legacy",
+        "account_uid": "111111111111",
+        "credential_uid": "AKIAEXAMPLETTJYVT5CN"
+      }
+    },
+    "api": {
+      "operation": "CreateUser",
+      "service": {
+        "name": "iam.amazonaws.com"
+      },
+      "request": {
+        "uid": "9923e1b6-11f9-4045-8ef5-6988d152fb28"
+      },
+      "version": "1.11"
+    },
+    "src_endpoint": {
+      "ip": "192.0.2.41"
+    },
+    "cloud": {
+      "provider": "AWS",
+      "region": "us-east-1",
+      "account": {
+        "uid": "111111111111"
+      }
+    },
+    "metadata": {
+      "product": {
+        "name": "SimpleChange",
+        "vendor_name": "Simplified Security",
+        "version": "1.0.0"
+      },
+      "version": "1.3.0",
+      "profiles": [
+        "cloud"
+      ],
+      "uid": "e115c0e8-fb9c-48d2-8b91-cce19173dc5c",
+      "log_name": "CloudTrail"
+    },
+    "unmapped": {
+      "eventCategory": "Management",
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "readOnly": false
+    }
+  }
+}

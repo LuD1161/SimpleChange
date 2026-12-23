@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/SimplifiedSecurity/SimpleCore/schema/envelope.v1.json",
+  "title": "Envelope",
+  "description": "The event envelope every Simplified Security module and connector puts on the backbone. Additive changes only within v1: consumers must ignore unknown fields.",
+  "type": "object",
+  "required": [
+    "id",
+    "org_id",
+    "source_context",
+    "source",
+    "source_event_id",
+    "type",
+    "schema_version",
+    "entity_key",
+    "occurred_at",
+    "observed_at",
+    "correlation_id",
+    "hops",
+    "actor_is_platform",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "description": "UUIDv7, assigned once at ingest.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "org_id": {
+      "description": "Tenant. Required everywhere, even single-tenant. Non-empty, no whitespace.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S+$"
+    },
+    "source_context": {
+      "description": "Where the event came from: account and region for cloud sources, or the tenant domain for identity providers. Multi-account orgs are the norm.",
+      "anyOf": [
+        { "$ref": "#/$defs/CloudSourceContext" },
+        { "$ref": "#/$defs/TenantSourceContext" }
+      ]
+    },
+    "source": {
+      "description": "Event source, for example aws.cloudtrail. Part of the dedupe key (org_id, source, source_event_id).",
+      "type": "string",
+      "minLength": 1
+    },
+    "source_event_id": {
+      "description": "The source's own id for the event, for example the CloudTrail eventID. Part of the dedupe key (org_id, source, source_event_id).",
+      "type": "string",
+      "minLength": 1
+    },
+    "type": {
+      "description": "Event type, for example ocsf.api_activity or simplified.change.attributed.",
+      "type": "string",
+      "minLength": 1
+    },
+    "schema_version": {
+      "description": "Semantic version of the payload schema named by type.",
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "entity_key": {
+      "description": "Kafka partition key, giving per-entity ordering. Canonical form: aws:<arn>, person:<uuid>, image:<digest>. The prefix must be a registered one (aws, person, image, k8s, okta, google, github); adding a prefix is an additive schema change.",
+      "type": "string",
+      "pattern": "^(aws|person|image|k8s|okta|google|github):\\S+$"
+    },
+    "occurred_at": {
+      "description": "When the event happened at the source (RFC 3339).",
+      "type": "string",
+      "format": "date-time"
+    },
+    "observed_at": {
+      "description": "When the platform first saw the event (RFC 3339). observed_at minus occurred_at is the arrival latency. Not required to be later than occurred_at, because source clocks skew.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "causation_id": {
+      "description": "The id of the message that caused this one. Absent on events taken straight from a source.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "correlation_id": {
+      "description": "Identifies the chain of messages this one belongs to. At ingest it equals id; derived events copy it from their cause.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "hops": {
+      "description": "Incremented on every derived event. A value above 8 is routed to the DLQ with reason loop_suspected, never silently dropped. The schema accepts any non-negative value so the DLQ copy stays a valid envelope.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "actor_is_platform": {
+      "description": "True when the actor is the platform's own remediation role.",
+      "type": "boolean"
+    },
+    "traceparent": {
+      "description": "Optional W3C trace context, set at HTTP or SQS ingest so the path before the bus is traceable.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    },
+    "payload": {
+      "description": "An OCSF object for normalized events; a module-specific object otherwise. Its shape is named by type and schema_version.",
+      "type": "object",
+      "x-generic-payload": true
+    }
+  },
+  "$defs": {
+    "CloudSourceContext": {
+      "description": "Source context for a cloud source.",
+      "type": "object",
+      "required": ["account_id", "region"],
+      "properties": {
+        "account_id": {
+          "description": "Cloud account, project or subscription id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "region": {
+          "description": "Cloud region.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "TenantSourceContext": {
+      "description": "Source context for an identity provider.",
+      "type": "object",
+      "required": ["tenant_domain"],
+      "properties": {
+        "tenant_domain": {
+          "description": "The identity provider tenant's domain.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

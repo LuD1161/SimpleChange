@@ -1,0 +1,87 @@
+{
+  "id": "00000000-0000-7000-8000-000000000001",
+  "org_id": "org_example",
+  "source_context": {
+    "account_id": "111111111111",
+    "region": "us-east-1"
+  },
+  "source": "aws.cloudtrail",
+  "source_event_id": "849aea98-8d8c-4020-8ccf-b2fefd165379",
+  "type": "ocsf.api_activity",
+  "schema_version": "1.0.0",
+  "entity_key": "aws:arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling",
+  "occurred_at": "2026-10-25T03:07:03Z",
+  "observed_at": "2026-11-02T00:00:00Z",
+  "correlation_id": "00000000-0000-7000-8000-000000000001",
+  "hops": 0,
+  "actor_is_platform": false,
+  "payload": {
+    "activity_id": 1,
+    "activity_name": "Create",
+    "category_uid": 6,
+    "category_name": "Application Activity",
+    "class_uid": 6003,
+    "class_name": "API Activity",
+    "type_uid": 600301,
+    "type_name": "API Activity: Create",
+    "time": 1792897623000,
+    "severity_id": 1,
+    "severity": "Informational",
+    "status_id": 1,
+    "status": "Success",
+    "actor": {
+      "user": {
+        "uid": "AROAEXAMPLE6XHEIVU243:AutoScaling",
+        "name": "AutoScaling",
+        "type": "AssumedRole",
+        "uid_alt": "arn:aws:sts::111111111111:assumed-role/AWSServiceRoleForAutoScaling/AutoScaling",
+        "account_uid": "111111111111",
+        "credential_uid": "ASIAEXAMPLEXZUFSK4W7"
+      },
+      "session": {
+        "uid": "AutoScaling",
+        "issuer": "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+      },
+      "invoked_by": "autoscaling.amazonaws.com"
+    },
+    "api": {
+      "operation": "RunInstances",
+      "service": {
+        "name": "ec2.amazonaws.com"
+      },
+      "request": {
+        "uid": "c38c1ac2-5681-423b-a63a-fcb736ddce9e"
+      },
+      "version": "1.11"
+    },
+    "src_endpoint": {
+      "domain": "autoscaling.amazonaws.com"
+    },
+    "cloud": {
+      "provider": "AWS",
+      "region": "us-east-1",
+      "account": {
+        "uid": "111111111111"
+      }
+    },
+    "metadata": {
+      "product": {
+        "name": "SimpleChange",
+        "vendor_name": "Simplified Security",
+        "version": "1.0.0"
+      },
+      "version": "1.3.0",
+      "profiles": [
+        "cloud"
+      ],
+      "uid": "849aea98-8d8c-4020-8ccf-b2fefd165379",
+      "log_name": "CloudTrail"
+    },
+    "unmapped": {
+      "eventCategory": "Management",
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "readOnly": false
+    }
+  }
+}

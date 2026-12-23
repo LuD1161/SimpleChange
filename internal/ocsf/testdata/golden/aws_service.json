@@ -1,0 +1,81 @@
+{
+  "id": "00000000-0000-7000-8000-000000000003",
+  "org_id": "org_example",
+  "source_context": {
+    "account_id": "222222222222",
+    "region": "us-east-1"
+  },
+  "source": "aws.cloudtrail",
+  "source_event_id": "ea1042d4-dc16-43e1-84c0-b1baa3828db8",
+  "type": "ocsf.api_activity",
+  "schema_version": "1.0.0",
+  "entity_key": "aws:arn:aws:iam::222222222222:role/data-pipeline-role",
+  "occurred_at": "2026-10-25T17:53:05Z",
+  "observed_at": "2026-11-02T00:00:00Z",
+  "correlation_id": "00000000-0000-7000-8000-000000000003",
+  "hops": 0,
+  "actor_is_platform": false,
+  "payload": {
+    "activity_id": 2,
+    "activity_name": "Read",
+    "category_uid": 6,
+    "category_name": "Application Activity",
+    "class_uid": 6003,
+    "class_name": "API Activity",
+    "type_uid": 600302,
+    "type_name": "API Activity: Read",
+    "time": 1792950785000,
+    "severity_id": 1,
+    "severity": "Informational",
+    "status_id": 1,
+    "status": "Success",
+    "actor": {
+      "invoked_by": "ecs-tasks.amazonaws.com"
+    },
+    "api": {
+      "operation": "AssumeRole",
+      "service": {
+        "name": "sts.amazonaws.com"
+      },
+      "request": {
+        "uid": "1631d4fb-bfa5-4f05-99fe-e5cfa69c059c"
+      },
+      "version": "1.11"
+    },
+    "src_endpoint": {
+      "domain": "ecs-tasks.amazonaws.com"
+    },
+    "cloud": {
+      "provider": "AWS",
+      "region": "us-east-1",
+      "account": {
+        "uid": "222222222222"
+      }
+    },
+    "resources": [
+      {
+        "uid": "arn:aws:iam::222222222222:role/data-pipeline-role",
+        "type": "AWS::IAM::Role"
+      }
+    ],
+    "metadata": {
+      "product": {
+        "name": "SimpleChange",
+        "vendor_name": "Simplified Security",
+        "version": "1.0.0"
+      },
+      "version": "1.3.0",
+      "profiles": [
+        "cloud"
+      ],
+      "uid": "ea1042d4-dc16-43e1-84c0-b1baa3828db8",
+      "log_name": "CloudTrail"
+    },
+    "unmapped": {
+      "eventCategory": "Management",
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "readOnly": true
+    }
+  }
+}
