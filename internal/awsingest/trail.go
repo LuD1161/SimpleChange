@@ -147,9 +147,49 @@ type TrailConfig struct {
 	// behind its name's time is missed; a longer rescan reads more files
 	// again on every run.
 	Rescan time.Duration
+	// Accounts and Regions, when not empty, limit the read to those
+	// accounts and regions of the bucket (an organization trail holds
+	// every member account). They apply while the streams are found: an
+	// excluded account's directory is never listed, and no file of an
+	// excluded stream is listed or downloaded.
+	Accounts []string
+	Regions  []string
 
 	now func() time.Time // injection point for tests
 }
+
+// TrailScope is what stream discovery found in the bucket and what the
+// filters selected from it.
+type TrailScope struct {
+	// AccountsFound are the account directories in the bucket;
+	// AccountsSelected those the account filter kept.
+	AccountsFound, AccountsSelected []string
+	// RegionsFound are the region directories of the selected accounts
+	// (an excluded account's regions are never listed); RegionsSelected
+	// those the region filter kept.
+	RegionsFound, RegionsSelected []string
+	// Selected is the number of (account, region) streams that will be
+	// read; Excluded the streams of the selected accounts the region
+	// filter left out.
+	Selected, Excluded int
+	// MissingAccounts and MissingRegions are filter entries the bucket
+	// has no directory for.
+	MissingAccounts, MissingRegions []string
+}
+
+// ErrNoTrailStreams is returned by Probe and Run when the account or
+// region filter selects no stream of the bucket.
+var ErrNoTrailStreams = errors.New("the account and region filters select no stream of the trail's bucket")
+
+// regionName matches an AWS region name (us-east-1, us-gov-west-1,
+// eu-central-2): lowercase words joined by hyphens, ending in a number.
+var regionName = regexp.MustCompile(`^[a-z]+(-[a-z]+)+-[0-9]+$`)
+
+// ValidAccount reports whether s is a 12-digit AWS account id.
+func ValidAccount(s string) bool { return accountDir.MatchString(s) }
+
+// ValidRegion reports whether s has the form of an AWS region name.
+func ValidRegion(s string) bool { return regionName.MatchString(s) }
 
 // accountDir matches an account directory name under AWSLogs/.
 var accountDir = regexp.MustCompile(`^[0-9]{12}$`)
@@ -171,6 +211,9 @@ type TrailReader struct {
 	sink  Sink
 	store ObjectWriter
 	stats *Stats
+
+	scopeMu sync.Mutex
+	found   TrailScope
 }
 
 // NewTrail builds a TrailReader that emits raw records to sink (pipe mode).
@@ -256,9 +299,20 @@ func (r *TrailReader) dirs(ctx context.Context, prefix string) ([]string, error)
 	}
 }
 
+// Scope returns what the last Probe or Run found in the bucket and what the
+// account and region filters selected from it.
+func (r *TrailReader) Scope() TrailScope {
+	r.scopeMu.Lock()
+	defer r.scopeMu.Unlock()
+	return r.found
+}
+
 // streams finds every (account, region) the trail has files for: account
 // directories directly under AWSLogs/ and, for an organization trail, under
-// AWSLogs/<o-org-id>/.
+// AWSLogs/<o-org-id>/. The account filter applies before an account's
+// regions are listed and the region filter before any file is listed, so an
+// excluded stream costs no S3 call beyond the directory listing that names
+// it. It returns ErrNoTrailStreams when a filter is set and selects nothing.
 func (r *TrailReader) streams(ctx context.Context) ([]trailStream, error) {
 	root := r.root()
 	top, err := r.dirs(ctx, root)
@@ -282,13 +336,26 @@ func (r *TrailReader) streams(ctx context.Context) ([]trailStream, error) {
 			}
 		}
 	}
+	var sc TrailScope
+	foundAcct, foundReg, selReg := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var out []trailStream
 	for _, ad := range accountDirs {
+		foundAcct[ad[0]] = true
+		if len(r.cfg.Accounts) > 0 && !slices.Contains(r.cfg.Accounts, ad[0]) {
+			continue
+		}
+		sc.AccountsSelected = append(sc.AccountsSelected, ad[0])
 		regions, err := r.dirs(ctx, ad[1]+"CloudTrail/")
 		if err != nil {
 			return nil, err
 		}
 		for _, reg := range regions {
+			foundReg[reg] = true
+			if len(r.cfg.Regions) > 0 && !slices.Contains(r.cfg.Regions, reg) {
+				sc.Excluded++
+				continue
+			}
+			selReg[reg] = true
 			out = append(out, trailStream{account: ad[0], region: reg, base: ad[1] + "CloudTrail/" + reg + "/"})
 		}
 	}
@@ -298,7 +365,44 @@ func (r *TrailReader) streams(ctx context.Context) ([]trailStream, error) {
 		}
 		return out[i].region < out[j].region
 	})
+	sc.AccountsFound = sortedKeys(foundAcct)
+	sc.AccountsSelected = sortedKeys(setOf(sc.AccountsSelected))
+	sc.RegionsFound, sc.RegionsSelected = sortedKeys(foundReg), sortedKeys(selReg)
+	sc.Selected = len(out)
+	for _, a := range r.cfg.Accounts {
+		if !foundAcct[a] && !slices.Contains(sc.MissingAccounts, a) {
+			sc.MissingAccounts = append(sc.MissingAccounts, a)
+		}
+	}
+	for _, g := range r.cfg.Regions {
+		if !foundReg[g] && !slices.Contains(sc.MissingRegions, g) {
+			sc.MissingRegions = append(sc.MissingRegions, g)
+		}
+	}
+	r.scopeMu.Lock()
+	r.found = sc
+	r.scopeMu.Unlock()
+	if len(out) == 0 && (len(r.cfg.Accounts) > 0 || len(r.cfg.Regions) > 0) {
+		return nil, ErrNoTrailStreams
+	}
 	return out, nil
+}
+
+func setOf(xs []string) map[string]bool {
+	m := make(map[string]bool, len(xs))
+	for _, x := range xs {
+		m[x] = true
+	}
+	return m
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // days returns the UTC day directories of the window, newest first.
@@ -412,6 +516,9 @@ func (r *TrailReader) Run(ctx context.Context) error {
 		return err
 	}
 	r.stats.Streams.Add(int64(len(streams)))
+	sc := r.Scope()
+	r.stats.StreamsExcluded.Add(int64(sc.Excluded))
+	r.stats.AccountsExcluded.Add(int64(len(sc.AccountsFound) - len(sc.AccountsSelected)))
 	for _, s := range streams {
 		r.stats.region(s.account, s.region) // created before the workers start
 	}

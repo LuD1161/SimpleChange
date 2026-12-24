@@ -131,3 +131,39 @@ caught raise the window.
 - **Not yet measured.** How much faster a trail read is than LookupEvents on
   a real account. The real-sandbox run will record it; until then the only
   claim is that the trail read is not bound by LookupEvents' rate limit.
+
+## Addendum: reading some accounts and regions
+
+A run on an organization's real trail showed the cost of "every account and
+region": to backfill one account, `backfill` listed and downloaded the files
+of all eight, because `--account` names only the account whose role is
+assumed.
+
+- **Options.** (a) Read everything and drop other accounts' records after
+  download. (b) Filter while the streams are found, before any file is
+  listed. (c) Default the filter to `--account`.
+- **Decision: (b), opt-in.** `--trail-accounts` and `--trail-regions` limit
+  the streams. The account filter applies before an account's region
+  directories are listed, so an excluded account costs only its entry in the
+  listing of `AWSLogs/` (or of the organization's directory). The region
+  filter applies to the region directories of the selected accounts, before
+  any file of an excluded region is listed or downloaded. The probe uses the
+  same streams, so it never reads an excluded stream's file. Option (a)
+  would still pay for every download; (c) would change what an existing
+  command reads, and the role's account is often not the one wanted (the
+  management account reading a member's logs).
+- **Scope first.** After the probe and before the run, `backfill` prints the
+  planned scope on stderr: accounts found and selected, the regions found in
+  the selected accounts and those selected (an excluded account's regions
+  are never listed, so they are not counted), and the streams to read and
+  left out. A filter entry the bucket has no directory for is a warning, not
+  an error, since an account can simply have no files yet.
+- **No silent widening.** A filter that selects no stream fails the run, and
+  so does a run that would fall back to LookupEvents with a filter set:
+  LookupEvents reads another scope than the one the filters ask for.
+- **Store mode.** Read positions are per (account, region), so an excluded
+  stream's position is neither read nor written; a later run without the
+  filter continues it where it stood.
+- **Telemetry.** `streams_selected` (equal to `streams`), `streams_excluded`
+  (streams of the selected accounts left out by the region filter),
+  `accounts_excluded`, and `trail_accounts` and `trail_regions` when set.

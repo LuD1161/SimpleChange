@@ -36,6 +36,7 @@ type fakeBucket struct {
 	err      error
 	gets     []string
 	lists    int
+	listed   []string // the prefix of every list call
 }
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string][]byte{}, pageSize: 2} }
@@ -44,6 +45,7 @@ func (f *fakeBucket) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
+	f.listed = append(f.listed, aws.ToString(in.Prefix))
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -617,6 +619,118 @@ func TestTrailOverlapCatchesALateLandingBelowHigh(t *testing.T) {
 	for k, want := range map[string]bool{key(trailNow, 1): true, key(trailNow.Add(-61*time.Minute), 1): false, "x/notakey.json.gz": false} {
 		if got := inOverlap(k, key(trailNow, 2), DefaultRescan); got != want {
 			t.Fatalf("inOverlap(%s) = %v, want %v", k, got, want)
+		}
+	}
+}
+
+// TestTrailFiltersSelectStreamsBeforeListing limits an organization trail
+// read to one account and one region: no file of another account or region
+// is listed or downloaded, the excluded account's directory is never
+// listed, and the scope says what was found and selected.
+func TestTrailFiltersSelectStreamsBeforeListing(t *testing.T) {
+	f := orgBucket(t)
+	cfg := trailCfg()
+	cfg.Accounts = []string{"111111111111", "333333333333"}
+	cfg.Regions = []string{"us-east-1", "ap-south-1"}
+	var mu sync.Mutex
+	var got [][]byte
+	r := NewTrail(cfg, f, func(_ context.Context, raw []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, raw)
+		return nil
+	})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	read := ids(t, got)
+	slices.Sort(read)
+	if want := []string{"a-use1-d0-1", "a-use1-d0-2a", "a-use1-d0-2b", "a-use1-d2-1"}; !slices.Equal(read, want) {
+		t.Fatalf("read %v, want only account 111111111111 in us-east-1: %v", read, want)
+	}
+	for _, p := range f.listed {
+		if strings.Contains(p, "222222222222") || strings.Contains(p, "/eu-west-1/") {
+			t.Fatalf("listed %q, an excluded account or region", p)
+		}
+	}
+	for _, k := range f.gets {
+		if !strings.Contains(k, "/111111111111/CloudTrail/us-east-1/") {
+			t.Fatalf("downloaded %q, outside the selected stream", k)
+		}
+	}
+	sc := r.Scope()
+	if !slices.Equal(sc.AccountsFound, []string{"111111111111", "222222222222"}) || !slices.Equal(sc.AccountsSelected, []string{"111111111111"}) ||
+		!slices.Equal(sc.RegionsFound, []string{"eu-west-1", "us-east-1"}) || !slices.Equal(sc.RegionsSelected, []string{"us-east-1"}) ||
+		sc.Selected != 1 || sc.Excluded != 1 ||
+		!slices.Equal(sc.MissingAccounts, []string{"333333333333"}) || !slices.Equal(sc.MissingRegions, []string{"ap-south-1"}) {
+		t.Fatalf("scope = %+v", sc)
+	}
+	snap := r.Stats().Snapshot()
+	if snap["streams_selected"] != int64(1) || snap["streams_excluded"] != int64(1) || snap["accounts_excluded"] != int64(1) {
+		t.Fatalf("telemetry = streams_selected %v, streams_excluded %v, accounts_excluded %v; want 1, 1, 1",
+			snap["streams_selected"], snap["streams_excluded"], snap["accounts_excluded"])
+	}
+}
+
+// TestTrailFiltersInProbeAndStoreMode: the probe reads only a selected
+// stream's file, a filter that selects nothing is ErrNoTrailStreams before
+// any file is listed, and a store-mode run leaves excluded streams' read
+// positions alone.
+func TestTrailFiltersInProbeAndStoreMode(t *testing.T) {
+	f := orgBucket(t)
+	cfg := trailCfg()
+	cfg.Accounts = []string{"222222222222"}
+	if err := NewTrail(cfg, f, nil).Probe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.gets) == 0 {
+		t.Fatal("the probe read no file")
+	}
+	for _, k := range f.gets {
+		if !strings.Contains(k, "/222222222222/") {
+			t.Fatalf("the probe read %q, outside the selected account", k)
+		}
+	}
+
+	none := trailCfg()
+	none.Regions = []string{"ap-south-1"}
+	f.gets = nil
+	pr := NewTrail(none, f, nil)
+	if err := pr.Probe(context.Background()); !errors.Is(err, ErrNoTrailStreams) {
+		t.Fatalf("probe with a filter matching nothing = %v, want ErrNoTrailStreams", err)
+	}
+	if len(f.gets) != 0 || pr.Scope().Selected != 0 || len(pr.Scope().MissingRegions) != 1 {
+		t.Fatalf("gets %v, scope %+v", f.gets, pr.Scope())
+	}
+	if err := NewTrail(none, f, func(context.Context, []byte) error { return nil }).Run(context.Background()); !errors.Is(err, ErrNoTrailStreams) {
+		t.Fatalf("run with a filter matching nothing = %v, want ErrNoTrailStreams", err)
+	}
+
+	w := newFakeObjectWriter(t)
+	excluded := "111111111111/eu-west-1/" + classTrail
+	w.pos[excluded] = TrailPosition{Low: "saved-low", High: "saved-high"}
+	sel := trailCfg()
+	sel.Regions = []string{"us-east-1"}
+	if err := NewTrailStore(sel, f, w).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p := w.pos[excluded]; p.Low != "saved-low" || p.High != "saved-high" || p.Done {
+		t.Fatalf("excluded stream's position = %+v, want it untouched", p)
+	}
+	if !w.pos["111111111111/us-east-1/"+classTrail].Done || !w.pos["222222222222/us-east-1/"+classTrail].Done {
+		t.Fatalf("selected streams not finished: %+v", w.pos)
+	}
+}
+
+func TestValidAccountAndRegion(t *testing.T) {
+	for s, want := range map[string]bool{"111111111111": true, "11111111111": false, "11111111111a": false} {
+		if ValidAccount(s) != want {
+			t.Fatalf("ValidAccount(%q) != %v", s, want)
+		}
+	}
+	for s, want := range map[string]bool{"us-east-1": true, "us-gov-west-1": true, "eu-central-2": true, "us-east": false, "US-EAST-1": false, "us-east-1a": false} {
+		if ValidRegion(s) != want {
+			t.Fatalf("ValidRegion(%q) != %v", s, want)
 		}
 	}
 }

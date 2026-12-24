@@ -296,12 +296,16 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -tps float
     	LookupEvents calls per second per region; keep it under the ~2 TPS service cap (default 1.8)
+  -trail-accounts value
+    	trail reads: read only these 12-digit accounts' log files from the bucket (comma-separated or repeated). An organization trail's bucket holds every member account; without this flag all of them are read. Other accounts' directories are never listed
   -trail-bucket string
     	S3 bucket a trail delivers its log files to; skips trail discovery (DescribeTrails)
   -trail-prefix string
     	the trail's S3 key prefix, if it has one; used with --trail-bucket
   -trail-region string
     	region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect
+  -trail-regions value
+    	trail reads: read only these regions' log files (comma-separated or repeated); without this flag every region the trail holds is read. No file of another region is listed or downloaded
   -trail-rescan duration
     	store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run (default 1h0m0s)
 ```

@@ -34,7 +34,12 @@ type Stats struct {
 	// that were not CloudTrail log files and were skipped, and files skipped
 	// because a saved read position was past them. Pages counts files read
 	// and Events their records.
-	Streams              atomic.Int64
+	Streams atomic.Int64
+	// StreamsExcluded counts streams of the selected accounts the region
+	// filter left out; AccountsExcluded the account directories the account
+	// filter left out (their regions are never listed).
+	StreamsExcluded      atomic.Int64
+	AccountsExcluded     atomic.Int64
 	ListCalls            atomic.Int64
 	ObjectsRead          atomic.Int64
 	ObjectBytes          atomic.Int64
@@ -182,6 +187,9 @@ func (s *Stats) Snapshot() map[string]any {
 	}
 	if s.source == SourceTrail {
 		m["streams"] = s.Streams.Load()
+		m["streams_selected"] = s.Streams.Load()
+		m["streams_excluded"] = s.StreamsExcluded.Load()
+		m["accounts_excluded"] = s.AccountsExcluded.Load()
 		m["list_calls"] = s.ListCalls.Load()
 		m["objects_read"] = s.ObjectsRead.Load()
 		m["object_bytes"] = s.ObjectBytes.Load()
