@@ -64,6 +64,10 @@ func TestBackfillStoreModePostgres(t *testing.T) {
 	if bf["events"].(float64) != 1 {
 		t.Fatalf("backfill events = %v, want 1", bf["events"])
 	}
+	// Store mode prunes unused sessions once, at the end of the run.
+	if sp, ok := readSummaries(t, tel)[0].Store["session_prune"].(map[string]any); !ok || sp["grace_seconds"].(float64) != 86400 {
+		t.Errorf("session_prune = %v", readSummaries(t, tel)[0].Store["session_prune"])
+	}
 
 	ctx := context.Background()
 	d, err := pgstore.Open(ctx, dbURL, pgstore.Options{})

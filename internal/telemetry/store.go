@@ -90,6 +90,16 @@ func StoreFields() [][2]string {
 		{"store.entity_reads", "EntityRows calls (one entity's rows)."},
 		{"store.entity_read_latency_us_histogram.<le>", "EntityRows calls by latency, power-of-two microsecond buckets."},
 		{"store.entity_read_latency_us_sum", "Total EntityRows time in microseconds."},
+		{"store.session_prune.before", "Ingest and store-mode backfill: the org's STS sessions before the end-of-run prune (docs/adr/0015-prune-unused-sessions.md)."},
+		{"store.session_prune.pruned", "Sessions the prune deleted: none of the rules below kept them."},
+		{"store.session_prune.kept", "Sessions left after the prune."},
+		{"store.session_prune.kept_recent", "Kept because they expired less than the grace window before the newest event in the store, so a change still to come can find them."},
+		{"store.session_prune.kept_referenced", "Kept because a stored change was signed with their access key or names their session ARN."},
+		{"store.session_prune.kept_sso", "IAM Identity Center sign-ins kept because a stored change's session joins to them."},
+		{"store.session_prune.kept_chain", "Kept because they issued a kept session, directly or further up the role chain."},
+		{"store.session_prune.kept_roles", "Kept as the newest session of a role and identity provider no other kept session names, so the roles attribution lists (CI roles) stay the same."},
+		{"store.session_prune.grace_seconds", "The grace window, from `--session-grace` or `retention.session_grace`."},
+		{"store.session_prune.duration_us", "Time the prune took, in microseconds."},
 	}
 }
 

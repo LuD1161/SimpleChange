@@ -90,6 +90,7 @@ type ingestOpts struct {
 	windowFromTime time.Time
 	windowToTime   time.Time
 	batchSize      int
+	sessionGrace   time.Duration
 }
 
 type showOpts struct {
@@ -204,6 +205,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.stdinFormat, "stdin-format", "jsonl", "shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file)")
 				fs.DurationVar(&o.checkpoint, "checkpoint", 0, "with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130")
 				fs.IntVar(&o.checkpointRecs, "checkpoint-records", 0, "with --in -: also save after this many records; 0 turns it off")
+				sessionGraceFlag(fs, &o.sessionGrace)
 				fs.DurationVar(&o.lateGrace, "late-grace", 15*time.Minute, "at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends")
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
@@ -321,6 +323,9 @@ type env struct {
 	// serve is the serve command's counters, added to its summary line.
 	serve *telemetry.ServeSummary
 	prune map[string]uint64
+	// sessionPrune holds the counts of the end-of-run session prune of
+	// ingest and store-mode backfill; nil when none ran.
+	sessionPrune map[string]any
 	// backend is where the command keeps its state: "postgres" for a
 	// command that uses the database, else the JSONL snapshot. pgTel holds
 	// the Postgres store counters of such a command.
@@ -559,6 +564,9 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	if e.backfillTel != nil {
 		s.Store["backfill"] = e.backfillTel
 	}
+	if e.sessionPrune != nil {
+		s.Store["session_prune"] = e.sessionPrune
+	}
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}
@@ -677,6 +685,10 @@ func runIngest(e *env, o any) (err error) {
 			where = "the database"
 		}
 		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, where)
+	}
+	if err == nil {
+		// Before the save, so the snapshot written is the pruned one.
+		err = e.pruneSessions(&opts.common, opts.sessionGrace, st, opts.org)
 	}
 	if err == nil {
 		if err = save(); err != nil {

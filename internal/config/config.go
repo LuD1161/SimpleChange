@@ -60,6 +60,21 @@ type Retention struct {
 	// Months is the window in whole months; absent means
 	// DefaultRetentionMonths, 0 turns retention off.
 	Months *int `json:"months"`
+	// SessionGrace is how long an STS session no stored change uses is
+	// kept after it expired, as a Go duration; absent means
+	// DefaultSessionGrace. `--session-grace` overrides it for one run.
+	SessionGrace string `json:"session_grace"`
+}
+
+// DefaultSessionGrace is retention.session_grace's default
+// (store.DefaultSessionGrace).
+const DefaultSessionGrace = 24 * time.Hour
+
+// Grace returns retention.session_grace, the default filled in. Parse has
+// already validated it.
+func (r Retention) Grace() time.Duration {
+	g, _ := durationOr(r.SessionGrace, DefaultSessionGrace)
+	return g
 }
 
 // DefaultRetentionMonths is the window when the config names none: one
@@ -82,6 +97,9 @@ func (r Retention) Window() int {
 func (r Retention) validate() error {
 	if r.Months != nil && (*r.Months < 0 || *r.Months > MaxRetentionMonths) {
 		return fmt.Errorf("retention.months %d: want 0 (off) to %d", *r.Months, MaxRetentionMonths)
+	}
+	if _, err := durationOr(r.SessionGrace, DefaultSessionGrace); err != nil {
+		return fmt.Errorf("retention.session_grace %q: %w", r.SessionGrace, err)
 	}
 	return nil
 }
@@ -174,6 +192,7 @@ func Fields() [][3]string {
 		{"database.connect_timeout", "duration", "How long one connection attempt may take before the command fails, as a Go duration (`10s`, `1m`). Default `10s`."},
 		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
 		{"retention.months", "integer", "How many whole months of history `simple-change db prune` keeps, counted back from the current month (UTC): 13 on 2026-12-19 keeps everything from 2025-11-01. Older months of timeline rows are dropped whole, sessions one month later, and coverage is trimmed to the window start. Default 13; 0 turns retention off. The window applies to every org in the database, since a monthly partition holds every org's rows of that month."},
+		{"retention.session_grace", "duration", "How long `timeline ingest` and store-mode `backfill` keep an STS session that no stored change uses after the session expired, counted back from the newest event in the store, as a Go duration (`24h`, `72h`). At the end of each run every other unused session is deleted, so the store does not grow with AssumeRole traffic that never signed a change (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired loses the link and stays unattributed, its caller ARN still shown. Default `24h`; `--session-grace` overrides it for one run."},
 		{"update_check", "boolean", "Whether a release build checks once per run for a newer simple-change (one `GET` that sends only the version and OS/arch; docs/adr/0007-update-check.md). Default `true`; `false` turns it off for runs that use this file. `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or `CI` turn it off for every run. Builds without a linked-in endpoint (`go install`, `go build`) never check."},
 		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table, `SELECT` on `schema_migrations` and the `DEFAULT` partitions, and `EXECUTE` on `sc_ensure_month` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
 	}
@@ -240,7 +259,8 @@ const Example = `{
     "runtime_role": "simplechange_runtime"
   },
   "retention": {
-    "months": 13
+    "months": 13,
+    "session_grace": "24h"
   }
 }
 `
