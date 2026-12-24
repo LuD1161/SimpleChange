@@ -42,6 +42,28 @@ type backfillOpts struct {
 	trailPrefix string
 	trailRegion string
 	trailRescan time.Duration
+	// trailAccounts and trailRegions limit a trail read to those accounts
+	// and regions of the bucket.
+	trailAccounts csvList
+	trailRegions  csvList
+}
+
+// csvList is a repeatable flag whose values may also be comma-separated.
+type csvList []string
+
+func (c *csvList) String() string { return strings.Join(*c, ",") }
+
+// Set rejects an empty value or an empty entry: dropping it silently would
+// leave a filter empty, which means no filter, and read everything.
+func (c *csvList) Set(s string) error {
+	for _, v := range strings.Split(s, ",") {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return fmt.Errorf("empty entry in %q", s)
+		}
+		*c = append(*c, v)
+	}
+	return nil
 }
 
 // Values of --source.
@@ -75,6 +97,8 @@ func backfillCommand() *Command {
 			fs.StringVar(&o.trailPrefix, "trail-prefix", "", "the trail's S3 key prefix, if it has one; used with --trail-bucket")
 			fs.StringVar(&o.trailRegion, "trail-region", "", "region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect")
 			fs.DurationVar(&o.trailRescan, "trail-rescan", awsingest.DefaultRescan, "store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run")
+			fs.Var(&o.trailAccounts, "trail-accounts", "trail reads: read only these 12-digit accounts' log files from the bucket (comma-separated or repeated). An organization trail's bucket holds every member account; without this flag all of them are read. Other accounts' directories are never listed")
+			fs.Var(&o.trailRegions, "trail-regions", "trail reads: read only these regions' log files (comma-separated or repeated); without this flag every region the trail holds is read. No file of another region is listed or downloaded")
 			fs.StringVar(&o.out, "out", "-", "output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode")
 			fs.StringVar(&o.db, "db", "", "Postgres URL of the timeline store; overrides "+pgstore.URLEnv+". With either set, backfill writes straight to Postgres (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run `simple-change db migrate` first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): its database keys tune the Postgres connection in store mode. A missing default file means no config")
@@ -103,6 +127,19 @@ func runBackfill(e *env, o any) (err error) {
 	}
 	if opts.source == sourceLookup && (opts.trailBucket != "" || opts.trailPrefix != "" || opts.trailRegion != "") {
 		return usageError{"--trail-bucket, --trail-prefix and --trail-region need --source auto or trail"}
+	}
+	for _, a := range opts.trailAccounts {
+		if !awsingest.ValidAccount(a) {
+			return usageError{fmt.Sprintf("--trail-accounts: %q is not a 12-digit AWS account id", a)}
+		}
+	}
+	for _, r := range opts.trailRegions {
+		if !awsingest.ValidRegion(r) {
+			return usageError{fmt.Sprintf("--trail-regions: %q is not an AWS region name", r)}
+		}
+	}
+	if opts.source == sourceLookup && (len(opts.trailAccounts) > 0 || len(opts.trailRegions) > 0) {
+		return usageError{"--trail-accounts and --trail-regions need --source auto or trail"}
 	}
 	if opts.trailRescan <= 0 {
 		return usageError{"--trail-rescan must be positive"}
@@ -268,6 +305,10 @@ func chooseTrail(e *env, opts *backfillOpts, c backfillClients) (*chosenTrail, m
 		if opts.source == sourceTrail {
 			return nil, info, fmt.Errorf("backfill --source trail: %s", reason)
 		}
+		if len(opts.trailAccounts) > 0 || len(opts.trailRegions) > 0 {
+			// LookupEvents would read a different scope than the filters ask for.
+			return nil, info, fmt.Errorf("backfill: --trail-accounts and --trail-regions apply to a trail read, and none is possible: %s", reason)
+		}
 		info["fallback_reason"] = reason
 		_, _ = fmt.Fprintf(e.stderr, "simple-change backfill: reading LookupEvents instead of a trail's S3 files (%s)\n", reason)
 		return nil, info, nil
@@ -298,17 +339,30 @@ func chooseTrail(e *env, opts *backfillOpts, c backfillClients) (*chosenTrail, m
 	if region == "" {
 		region = "us-east-1"
 	}
-	cfg := awsingest.TrailConfig{Trail: t, Days: opts.days, Rescan: opts.trailRescan}
+	cfg := awsingest.TrailConfig{Trail: t, Days: opts.days, Rescan: opts.trailRescan,
+		Accounts: []string(opts.trailAccounts), Regions: []string(opts.trailRegions)}
+	var scope awsingest.TrailScope
 	probe := func(region string) (awsingest.Objects, error) {
 		api := c.objects(region)
-		return api, awsingest.NewTrail(cfg, api, nil).Probe(e.ctx)
+		pr := awsingest.NewTrail(cfg, api, nil)
+		err := pr.Probe(e.ctx)
+		scope = pr.Scope()
+		return api, err
 	}
 	api, err := probe(region)
 	if other, ok := awsingest.BucketRegion(err); ok && other != region {
 		region = other
 		api, err = probe(region)
 	}
+	if errors.Is(err, awsingest.ErrNoTrailStreams) {
+		printTrailScope(e, opts, scope)
+		return nil, info, fmt.Errorf("backfill: %w", err)
+	}
 	if errors.Is(err, awsingest.ErrNoTrailFiles) {
+		if len(opts.trailAccounts) > 0 || len(opts.trailRegions) > 0 {
+			// The run fails below; say what the filters found first.
+			printTrailScope(e, opts, scope)
+		}
 		return fallback("the trail's bucket has no log files in the window", nil)
 	}
 	if err != nil {
@@ -317,7 +371,40 @@ func chooseTrail(e *env, opts *backfillOpts, c backfillClients) (*chosenTrail, m
 	info["trail_region"] = region
 	info["trail_rescan_seconds"] = opts.trailRescan.Seconds()
 	_, _ = fmt.Fprintf(e.stderr, "simple-change backfill: reading the trail's log files from s3://%s/%s\n", t.Bucket, strings.TrimPrefix(t.Prefix, "/"))
+	printTrailScope(e, opts, scope)
+	if len(opts.trailAccounts) > 0 {
+		info["trail_accounts"] = []string(opts.trailAccounts)
+	}
+	if len(opts.trailRegions) > 0 {
+		info["trail_regions"] = []string(opts.trailRegions)
+	}
 	return &chosenTrail{cfg: cfg, api: api}, info, nil
+}
+
+// printTrailScope says, before any file is read, which accounts and regions
+// of the bucket the run reads, and warns about filter entries the bucket has
+// no directory for.
+func printTrailScope(e *env, opts *backfillOpts, sc awsingest.TrailScope) {
+	const p = "simple-change backfill: "
+	acct := fmt.Sprintf("all %d accounts", len(sc.AccountsFound))
+	if len(opts.trailAccounts) > 0 {
+		acct = fmt.Sprintf("%d of %d accounts (%s)", len(sc.AccountsSelected), len(sc.AccountsFound), strings.Join(sc.AccountsSelected, ", "))
+	}
+	reg := fmt.Sprintf("all %d regions", len(sc.RegionsFound))
+	if len(opts.trailRegions) > 0 {
+		reg = fmt.Sprintf("%d of %d regions (%s)", len(sc.RegionsSelected), len(sc.RegionsFound), strings.Join(sc.RegionsSelected, ", "))
+	}
+	_, _ = fmt.Fprintf(e.stderr, "%splanned scope: %s, %s: %d account-region streams to read", p, acct, reg, sc.Selected)
+	if sc.Excluded > 0 {
+		_, _ = fmt.Fprintf(e.stderr, ", %d left out by --trail-regions", sc.Excluded)
+	}
+	_, _ = fmt.Fprintln(e.stderr)
+	if len(sc.MissingAccounts) > 0 {
+		_, _ = fmt.Fprintf(e.stderr, "%swarning: the bucket has no log files for --trail-accounts %s\n", p, strings.Join(sc.MissingAccounts, ", "))
+	}
+	if len(sc.MissingRegions) > 0 {
+		_, _ = fmt.Fprintf(e.stderr, "%swarning: no selected account has log files for --trail-regions %s\n", p, strings.Join(sc.MissingRegions, ", "))
+	}
 }
 
 // withTrailInfo adds how the source was chosen to the run's backfill telemetry.

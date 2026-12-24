@@ -212,6 +212,12 @@ func TestBackfillSourceFlagErrors(t *testing.T) {
 		{"--source", "lookup", "--trail-bucket", trailBucket},
 		{"--trail-prefix", "custom/"},
 		{"--trail-rescan", "0s"},
+		{"--trail-accounts", "12345"},
+		{"--trail-regions", "useast1"},
+		{"--source", "lookup", "--trail-accounts", "111111111111"},
+		{"--trail-accounts", ","},
+		{"--trail-accounts", ""},
+		{"--trail-regions", "us-east-1,,eu-west-1"},
 	} {
 		r := sc(t, backfillArgs("off", args...)...)
 		if r.code != 2 {
@@ -285,5 +291,76 @@ func TestBackfillTrailStoreModePostgres(t *testing.T) {
 	}
 	if rows, err := d.EntityRows(ctx, "local", "arn:aws:iam::111111111111:user/temp-dd28cb"); err != nil || len(rows) != 1 {
 		t.Fatalf("after the rerun EntityRows = %d rows, %v; want still 1", len(rows), err)
+	}
+}
+
+// TestBackfillOrgTrailOneAccount backfills one account and region from an
+// organization trail: the planned scope is printed before any file is read,
+// no S3 call touches another account's or region's files, and a filter
+// entry the bucket lacks is warned about.
+func TestBackfillOrgTrailOneAccount(t *testing.T) {
+	stub := trailStub(t)
+	addOrgTrail(stub)
+	now := time.Now()
+	putTrailFile(t, stub, "us-east-1", "org", "111111111111", "us-east-1", now.Add(-time.Hour), "keep-1")
+	putTrailFile(t, stub, "us-east-1", "org", "111111111111", "eu-west-1", now.Add(-time.Hour), "other-region-1")
+	putTrailFile(t, stub, "us-east-1", "org", "222222222222", "us-east-1", now.Add(-time.Hour), "other-account-1")
+
+	tel := filepath.Join(t.TempDir(), "tel.jsonl")
+	r := sc(t, backfillArgs(tel, "--trail-accounts", "111111111111,333333333333", "--trail-regions", "us-east-1")...)
+	if r.code != 0 {
+		t.Fatalf("code = %d; stderr %q", r.code, r.stderr)
+	}
+	if !strings.Contains(r.stdout, `"keep-1"`) || strings.Contains(r.stdout, "other-region-1") || strings.Contains(r.stdout, "other-account-1") {
+		t.Fatalf("stdout = %q, want only the selected stream's record", r.stdout)
+	}
+	for _, c := range stub.S3Calls() {
+		if strings.Contains(c.Key, "222222222222") || strings.Contains(c.Key, "/eu-west-1/") {
+			t.Fatalf("S3 call %+v touches an excluded account or region", c)
+		}
+	}
+	for _, want := range []string{
+		"planned scope: 1 of 2 accounts (111111111111), 1 of 2 regions (us-east-1): 1 account-region streams to read, 1 left out by --trail-regions",
+		"warning: the bucket has no log files for --trail-accounts 333333333333",
+	} {
+		if !strings.Contains(r.stderr, want) {
+			t.Fatalf("stderr %q\nmissing %q", r.stderr, want)
+		}
+	}
+	if i, j := strings.Index(r.stderr, "planned scope"), strings.Index(r.stderr, "reading the trail's log files"); i < j {
+		t.Fatalf("the scope is printed before the source line, want after it: %q", r.stderr)
+	}
+	bf := readSummaries(t, tel)[0].Store["backfill"].(map[string]any)
+	if bf["streams_selected"] != float64(1) || bf["streams_excluded"] != float64(1) || bf["accounts_excluded"] != float64(1) || bf["events"] != float64(1) {
+		t.Fatalf("backfill telemetry = %v", bf)
+	}
+}
+
+// TestBackfillTrailFiltersNeverFallBack: a filter that selects nothing, or
+// a run that would fall back to LookupEvents, fails instead of reading a
+// scope other than the one the filters ask for.
+func TestBackfillTrailFiltersNeverFallBack(t *testing.T) {
+	stub := trailStub(t)
+	addOrgTrail(stub)
+	putTrailFile(t, stub, "us-east-1", "org", "111111111111", "us-east-1", time.Now().Add(-time.Hour), "keep-1")
+	r := sc(t, backfillArgs("off", "--trail-regions", "ap-south-1")...)
+	if r.code == 0 || !strings.Contains(r.stderr, "select no stream") || !strings.Contains(r.stderr, "planned scope") ||
+		strings.Contains(r.stdout, "lookup-0001") || len(stub.Calls()) != 0 {
+		t.Fatalf("code %d, LookupEvents calls %d; stderr %q", r.code, len(stub.Calls()), r.stderr)
+	}
+
+	// The selected stream has no file inside the window: the run fails and
+	// still says what the filters found.
+	putTrailFile(t, stub, "us-east-1", "org", "222222222222", "us-east-1", time.Now().AddDate(0, 0, -10), "too-old-1")
+	r = sc(t, backfillArgs("off", "--trail-accounts", "222222222222")...)
+	if r.code == 0 || !strings.Contains(r.stderr, "planned scope: 1 of 2 accounts (222222222222)") ||
+		!strings.Contains(r.stderr, "no log files in the window") || len(stub.Calls()) != 0 {
+		t.Fatalf("code %d, LookupEvents calls %d; stderr %q", r.code, len(stub.Calls()), r.stderr)
+	}
+
+	empty := trailStub(t) // no trail at all
+	r = sc(t, backfillArgs("off", "--trail-accounts", "111111111111")...)
+	if r.code == 0 || !strings.Contains(r.stderr, "apply to a trail read") || len(empty.Calls()) != 0 {
+		t.Fatalf("code %d, LookupEvents calls %d; stderr %q", r.code, len(empty.Calls()), r.stderr)
 	}
 }
