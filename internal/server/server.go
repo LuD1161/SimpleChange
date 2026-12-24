@@ -39,6 +39,7 @@ func OpenAPI() []byte { return openAPI }
 var routeNames = []string{
 	"api_unexplained", "api_event", "api_progress", "api_openapi",
 	"page_root", "page_unexplained", "static", "not_found",
+	"api_changes", "page_changes",
 }
 
 const (
@@ -50,6 +51,8 @@ const (
 	routePageUnexplained
 	routeStatic
 	routeNotFound
+	routeAPIChanges
+	routePageChanges
 )
 
 // RouteNames returns the route names telemetry counts.
@@ -60,6 +63,7 @@ func RouteNames() []string { return routeNames }
 var APIRoutes = []string{
 	"GET /sec/change/unexplained",
 	"GET /sec/change/events/{id}",
+	"GET /sec/change/changes",
 	"GET /sec/change/progress",
 	"GET /sec/change/openapi.json",
 }
@@ -145,12 +149,14 @@ func New(opt Options) (*Server, error) {
 	s := &Server{opt: opt, mux: http.NewServeMux(), cache: map[string]*cached{}}
 	s.handle("GET /sec/change/unexplained", routeAPIUnexplained, s.apiUnexplained)
 	s.handle("GET /sec/change/events/{id}", routeAPIEvent, s.apiEvent)
+	s.handle("GET /sec/change/changes", routeAPIChanges, s.apiChanges)
 	s.handle("GET /sec/change/progress", routeAPIProgress, s.apiProgress)
 	s.handle("GET /sec/change/openapi.json", routeAPIOpenAPI, s.apiOpenAPI)
 	s.handle("GET /{$}", routePageRoot, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/unexplained", http.StatusFound)
 	})
 	s.handle("GET /unexplained", routePageUnexplained, s.pageUnexplained)
+	s.handle("GET /changes", routePageChanges, s.pageChanges)
 	s.handle("GET /static/{file}", routeStatic, serveStatic)
 	// GET only: another method on a known path is answered 405 by the mux.
 	s.handle("GET /", routeNotFound, func(w http.ResponseWriter, r *http.Request) {
@@ -562,6 +568,91 @@ func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, EventResponse{Org: org, ID: id, Changes: changes})
+}
+
+// ChangeFilters is the query a changes request was answered with, echoed
+// back.
+type ChangeFilters struct {
+	Identity string     `json:"identity,omitempty"`
+	Resource string     `json:"resource,omitempty"`
+	Account  string     `json:"account,omitempty"`
+	From     *time.Time `json:"from,omitempty"`
+	To       *time.Time `json:"to,omitempty"`
+	Limit    int        `json:"limit"`
+}
+
+// ChangesResponse is the body of GET /sec/change/changes: every change,
+// explained or not, made by one identity or to one resource.
+type ChangesResponse struct {
+	Org         string        `json:"org_id"`
+	GeneratedAt time.Time     `json:"generated_at"`
+	Engine      string        `json:"attribution_engine"`
+	Partial     bool          `json:"partial"`
+	Filters     ChangeFilters `json:"filters"`
+	unexplained.ChangePage
+}
+
+func parseChangeQuery(r *http.Request) (unexplained.ChangeQuery, error) {
+	v := r.URL.Query()
+	q := unexplained.ChangeQuery{Identity: strings.TrimSpace(v.Get("identity")), Resource: strings.TrimSpace(v.Get("resource")),
+		Account: strings.TrimSpace(v.Get("account")), Cursor: v.Get("cursor")}
+	var err error
+	if q.From, err = parseTime(v.Get("from"), false); err != nil {
+		return q, fmt.Errorf("from: %w", err)
+	}
+	if q.To, err = parseTime(v.Get("to"), true); err != nil {
+		return q, fmt.Errorf("to: %w", err)
+	}
+	if s := v.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > unexplained.MaxChangeLimit {
+			return q, fmt.Errorf("limit: must be a whole number from 1 to %d", unexplained.MaxChangeLimit)
+		}
+		q.Limit = n
+	}
+	return q, nil
+}
+
+func (s *Server) changes(r *http.Request, org string) (*ChangesResponse, int, error) {
+	q, err := parseChangeQuery(r)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	c, err := s.index(r.Context(), org)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	page, err := c.ix.Changes(q)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	f := ChangeFilters{Identity: q.Identity, Resource: q.Resource, Account: q.Account, Limit: q.Limit}
+	if f.Limit == 0 {
+		f.Limit = unexplained.DefaultChangeLimit
+	}
+	if !q.From.IsZero() {
+		t := q.From.UTC()
+		f.From = &t
+	}
+	if !q.To.IsZero() {
+		t := q.To.UTC()
+		f.To = &t
+	}
+	return &ChangesResponse{Org: org, GeneratedAt: s.opt.Now().UTC(), Engine: c.engine, Partial: !c.bf.Complete,
+		Filters: f, ChangePage: page}, http.StatusOK, nil
+}
+
+func (s *Server) apiChanges(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	resp, code, err := s.changes(r, org)
+	if err != nil {
+		s.fail(w, code, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ProgressResponse is the body of GET /sec/change/progress.

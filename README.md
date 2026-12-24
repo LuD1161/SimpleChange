@@ -107,7 +107,7 @@ simple-change timeline attribute --out attribution.jsonl            # one JSON l
 simple-change serve    # then open http://127.0.0.1:8080/unexplained
 ```
 
-It listens on loopback by default and re-reads the state as a running ingest saves, so results show while a backfill is still reading. The API is under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). To say which resources are managed in Terraform, list your states in `.simple-change/config.json` ([docs/config.md](docs/config.md)). Every command and flag: [docs/cli.md](docs/cli.md).
+It listens on loopback by default and re-reads the state as a running ingest saves, so results show while a backfill is still reading. The API is under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). Every change shows the resource ARN and the caller ARN the CloudTrail record gives before anything SimpleChange infers, and links to `/changes`, which lists everything one identity changed (every session of a role together) or everything that happened to one resource, explained or not *(unreleased, on main)*. To say which resources are managed in Terraform, list your states in `.simple-change/config.json` ([docs/config.md](docs/config.md)). Every command and flag: [docs/cli.md](docs/cli.md).
 
 <a id="local"></a>
 ## 🔒 Your data stays local

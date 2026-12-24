@@ -1,0 +1,49 @@
+{{- define "ids"}}
+      <dl class="ids">
+        <dt>Resource</dt><dd><a href="/changes?resource={{.EntityKey}}"><code class="arn">{{or .ResourceARN .Subject}}</code></a>{{if not .ResourceARN}} (no AWS ARN){{end}}</dd>
+        {{- with .Actor}}
+        <dt>Caller</dt><dd>
+          {{- if .CallerARN}}<a href="/changes?identity={{.CallerARN}}"><code class="arn">{{.CallerARN}}</code></a>
+          {{- else if eq .IdentityKind "aws_account"}}{{if .Identity}}<a href="/changes?identity={{.Identity}}">account <code>{{or .AccountID .SourceIdentity}}</code></a>{{else}}an AWS account{{end}}
+          {{- else if .Identity}}<a href="/changes?identity={{.Identity}}"><code>{{.SourceIdentity}}</code></a>
+          {{- else}}not named in the record{{end}}
+          {{- with kind .IdentityKind}} ({{.}}){{end}}</dd>
+        {{- if .RoleARN}}
+        <dt>Role</dt><dd><a href="/changes?identity={{.Identity}}"><code class="arn">{{.RoleARN}}</code></a>{{if .RolePathUnknown}} (its path is not in the record){{end}}: every session of this role</dd>
+        {{- end}}
+        {{- if .InvokedBy}}
+        <dt>Through</dt><dd><code>{{.InvokedBy}}</code>, the AWS service that made the call</dd>
+        {{- end}}
+        {{- end}}
+      </dl>
+{{- end}}
+
+{{- define "change"}}
+    <li class="change">
+      {{- template "ids" .}}
+      <p class="sentence">{{.Text.Sentence}}</p>
+      <p class="tags">{{range .Reasons}}<span class="tag {{.}}">{{reason .}}</span>{{end}}<span class="when" title="{{.Text.When}}">{{ago .OccurredAt}}</span></p>
+      {{- if .Text.Why}}
+      <ul class="why">{{range .Text.Why}}<li>{{.}}</li>{{end}}</ul>
+      {{- end}}
+      <details>
+        <summary>Attribution: who we think started it, and the evidence</summary>
+        <p class="muted">Attribution is SimpleChange's reading of the evidence. The resource and caller ARNs above are what the record states.</p>
+        <dl class="facts">
+          <dt>Who</dt><dd>{{.Text.Who}}</dd>
+          <dt>What</dt><dd>{{.Text.What}}</dd>
+          <dt>When</dt><dd>{{.Text.When}}</dd>
+          <dt>How</dt><dd>{{.Text.How}}</dd>
+          <dt>Confidence</dt><dd>{{.Attribution.Confidence}}{{with .Attribution.UnattributedReason}} (not attributed: <code>{{.}}</code>){{end}}</dd>
+          <dt>Evidence</dt><dd><ul>{{range .Attribution.Evidence}}<li>{{.}}</li>{{end}}</ul></dd>
+          {{- with .Attribution}}{{if or .OwnerID .RepoID}}
+          <dt>GitHub ids</dt><dd>repository <code>{{or .RepoID "not given"}}</code>, owner <code>{{or .OwnerID "not given"}}</code> (a re-created repository of the same name has a new id)</dd>
+          {{- end}}{{end}}
+          <dt>Identity in the record</dt><dd><code>{{.Actor.SourceIdentity}}</code>{{if .Actor.Type}} ({{.Actor.Type}}){{end}}</dd>
+          <dt>API call</dt><dd><code>{{.SourceAction}}</code></dd>
+          <dt>Managed in code</dt><dd>{{if eq .Attribution.ManagedInCode "yes"}}yes{{else if eq .Attribution.ManagedInCode "no"}}no{{else}}not known yet (no Terraform state read){{end}}</dd>
+          <dt>CloudTrail event</dt><dd><a href="/sec/change/events/{{.ID}}"><code>{{.ID}}</code></a> (JSON)</dd>
+        </dl>
+      </details>
+    </li>
+{{- end}}

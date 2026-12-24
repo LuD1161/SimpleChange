@@ -4,7 +4,7 @@ coverage from 2026-10-25T02:36:10Z
 lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
   incarnation id unknown-start:2026-10-25T06:27:20Z
   2026-10-25T06:27:20Z  update   PutBucketPublicAccessBlock
-      by arn:aws:sts::111111111111:assumed-role/remediation-bot/remediation-bot  [unattributed: self_asserted_session_name]
+      by arn:aws:sts::111111111111:assumed-role/remediation-bot/remediation-bot (role arn:aws:iam::111111111111:role/remediation-bot)  [unattributed: self_asserted_session_name]
       attribution: rule unattributed, path api, managed in code unknown, planned in code no
         - role session name "remediation-bot" was chosen by whoever assumed arn:aws:iam::111111111111:role/remediation-bot; it is not evidence of who that was
         - no AssumeRole record for access key ASIAEXAMPLEKP7DO73GB was read, so the caller cannot be walked back
@@ -15,7 +15,7 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       PublicAccessBlockConfiguration: unknown (before our first record of it) -> {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
   2026-10-25T21:22:12Z  update   DeleteBucketPublicAccessBlock
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/amara.okafor@example.com  [person amara.okafor@example.com, high]
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/amara.okafor@example.com (role arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b)  [person amara.okafor@example.com, high]
       attribution: rule sso_session, path api, managed in code unknown, planned in code no
         - IAM Identity Center session: the issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b is under /aws-reserved/sso.amazonaws.com/, where only Identity Center creates roles
         - Identity Center sets the role session name to the signed-in user: "amara.okafor@example.com"
@@ -26,7 +26,7 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       PublicAccessBlockConfiguration: unknown (coverage gap) -> (none)
           before source: unknown (coverage gap) (reason coverage_gap)
   2026-10-25T21:24:04Z  update   PutBucketPolicy
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/amara.okafor@example.com  [person amara.okafor@example.com, high]
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b/amara.okafor@example.com (role arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b)  [person amara.okafor@example.com, high]
       attribution: rule sso_session, path api, managed in code unknown, planned in code no
         - IAM Identity Center session: the issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b is under /aws-reserved/sso.amazonaws.com/, where only Identity Center creates roles
         - Identity Center sets the role session name to the signed-in user: "amara.okafor@example.com"
@@ -37,7 +37,7 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       bucketPolicy: unknown (before our first record of it) -> {"Statement":[{"Action":"s3:GetObject","Effect":"Allow","Principal":"*","Resource":"arn:aws:s3:::example-prod-scratch/*"}],"Version":"2012-10-17"}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
   2026-10-27T09:16:37Z  update   PutBucketTagging
-      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c/fatima.alsayed@example.com  [person fatima.alsayed@example.com, high]
+      by arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c/fatima.alsayed@example.com (role arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c)  [person fatima.alsayed@example.com, high]
       attribution: rule sso_session, path api, managed in code unknown, planned in code no
         - IAM Identity Center session: the issuer arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_PowerUserAccess_1b2c3d4e5f6a7b8c is under /aws-reserved/sso.amazonaws.com/, where only Identity Center creates roles
         - Identity Center sets the role session name to the signed-in user: "fatima.alsayed@example.com"

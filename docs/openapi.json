@@ -226,6 +226,131 @@
         }
       }
     },
+    "/sec/change/changes": {
+      "get": {
+        "operationId": "listChanges",
+        "summary": "Every change, explained or not, by one identity or to one resource, newest first",
+        "description": "Follows an identity or a resource by the ARN the record gives, so a caller's activity and a resource's timeline can be read even when attribution links no person or repository. Failed calls are not changes and never appear.",
+        "parameters": [
+          {
+            "name": "identity",
+            "in": "query",
+            "required": false,
+            "description": "An identity key (actor.identity), a caller ARN as the record gives it, or any ARN of the principal: an IAM role or user ARN with or without its path selects every session of it; a role session ARN selects that one session.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "description": "A resource ARN, with or without its IAM path, a subject exactly as the source names it, or an entity key.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "required": false,
+            "description": "AWS account id (the account whose CloudTrail logged the change).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Earliest occurred_at, RFC 3339 or YYYY-MM-DD (UTC).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Latest occurred_at, exclusive; a date includes that whole day.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Changes per page, 1 to 500 (default 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor from the previous page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Optional. Must be the caller's own org; any other org is answered 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangesPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad filter or cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token (token mode only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found. Also the answer for another org's data, so ids never leak across orgs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/sec/change/progress": {
       "get": {
         "operationId": "getProgress",
@@ -462,7 +587,8 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "source_identity"
+          "source_identity",
+          "identity_kind"
         ],
         "properties": {
           "source_identity": {
@@ -485,6 +611,36 @@
           "account_id": {
             "type": "string",
             "description": "For identity type AWSAccount, which has no ARN: the account the record names."
+          },
+          "caller_arn": {
+            "type": "string",
+            "description": "The caller's ARN exactly as the CloudTrail record gives it (userIdentity.arn). For a role session it is the session ARN, which names the session. Absent when the record gives no ARN (AWSService and AWSAccount callers)."
+          },
+          "role_arn": {
+            "type": "string",
+            "description": "For a role session, the IAM role the session came from. Its path comes from the record's session issuer; when the record has none, the ARN is built from the session ARN and role_path_unknown is true."
+          },
+          "role_path_unknown": {
+            "type": "boolean",
+            "description": "True when role_arn was built from the session ARN, which carries no IAM path."
+          },
+          "identity": {
+            "type": "string",
+            "description": "The key every change by the same principal shares, read from the record, never from attribution. For an IAM role (all its sessions), user or root it is that IAM resource's entity key; for an AWS service, aws-service:<partition>:<account>:<service principal>; for an AWSAccount caller, aws-account:<partition>:<account>. Pass it, or any ARN of the principal, as identity to GET /sec/change/changes."
+          },
+          "identity_kind": {
+            "type": "string",
+            "enum": [
+              "assumed_role",
+              "iam_user",
+              "root",
+              "federated_user",
+              "aws_service",
+              "aws_account",
+              "other",
+              "none"
+            ],
+            "description": "What kind of principal the record names."
           }
         }
       },
@@ -554,6 +710,10 @@
           "subject": {
             "type": "string",
             "description": "The resource as the source names it, usually an ARN."
+          },
+          "resource_arn": {
+            "type": "string",
+            "description": "The changed resource's ARN, the source of truth for what changed: the subject with the IAM path the record gave. Absent when the resource has no AWS ARN (an access key, or a call with no rule that names no resource)."
           },
           "entity_key": {
             "type": "string"
@@ -1057,6 +1217,83 @@
           },
           "onboarding": {
             "$ref": "#/components/schemas/Onboarding"
+          }
+        }
+      },
+      "ChangeFilters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "limit"
+        ],
+        "properties": {
+          "identity": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        }
+      },
+      "ChangesPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "org_id",
+          "generated_at",
+          "attribution_engine",
+          "partial",
+          "filters",
+          "changes",
+          "matched"
+        ],
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attribution_engine": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True while the backfill is still reading history."
+          },
+          "filters": {
+            "$ref": "#/components/schemas/ChangeFilters"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            }
+          },
+          "matched": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Every change the filters keep, over all pages."
+          },
+          "next_cursor": {
+            "type": "string"
           }
         }
       }

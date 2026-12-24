@@ -101,6 +101,10 @@ th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 .facts ul { margin: 0; padding-left: 1.1rem; }
+.ids { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; margin: 0 0 0.4rem; font-size: 0.9rem; }
+.ids dt { color: var(--muted); }
+.ids dd { margin: 0; overflow-wrap: anywhere; }
+.summary-line { color: var(--muted); }
 .empty { padding: 2rem 0; }
 .pager { padding: 1rem 0 2rem; }
 footer { border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; padding: 1rem 1.5rem 2rem; max-width: 64rem; margin: 0 auto; }

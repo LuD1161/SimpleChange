@@ -125,31 +125,9 @@
 {{- range $r.Groups}}
 <section class="group" aria-label="{{.Title}}">
   <h2>{{.Title}}</h2>
-  <p class="meta">Account <code>{{.Account}}</code>{{if .Region}} · {{.Region}}{{end}} · {{.Count}} unexplained change{{if ne .Count 1}}s{{end}} · <code class="arn">{{.Subject}}</code></p>
+  <p class="meta">Account <code>{{.Account}}</code>{{if .Region}} · {{.Region}}{{end}} · {{.Count}} unexplained change{{if ne .Count 1}}s{{end}} · <a href="/changes?resource={{.EntityKey}}">every change to this resource</a> · <code class="arn">{{.Subject}}</code></p>
   <ol class="changes">
-  {{- range .Changes}}
-    <li class="change">
-      <p class="sentence">{{.Text.Sentence}}</p>
-      <p class="tags">{{range .Reasons}}<span class="tag {{.}}">{{reason .}}</span>{{end}}<span class="when" title="{{.Text.When}}">{{ago .OccurredAt}}</span></p>
-      <ul class="why">{{range .Text.Why}}<li>{{.}}</li>{{end}}</ul>
-      <details>
-        <summary>Evidence and record details</summary>
-        <dl class="facts">
-          <dt>Who</dt><dd>{{.Text.Who}}</dd>
-          <dt>What</dt><dd>{{.Text.What}}</dd>
-          <dt>When</dt><dd>{{.Text.When}}</dd>
-          <dt>How</dt><dd>{{.Text.How}}</dd>
-          <dt>Evidence</dt><dd><ul>{{range .Attribution.Evidence}}<li>{{.}}</li>{{end}}</ul></dd>
-          {{- with .Attribution}}{{if or .OwnerID .RepoID}}
-          <dt>GitHub ids</dt><dd>repository <code>{{or .RepoID "not given"}}</code>, owner <code>{{or .OwnerID "not given"}}</code> (a re-created repository of the same name has a new id)</dd>
-          {{- end}}{{end}}
-          <dt>Identity in the record</dt><dd><code>{{.Actor.SourceIdentity}}</code>{{if .Actor.Type}} ({{.Actor.Type}}){{end}}</dd>
-          <dt>API call</dt><dd><code>{{.SourceAction}}</code></dd>
-          <dt>Managed in code</dt><dd>{{if eq .Attribution.ManagedInCode "yes"}}yes{{else if eq .Attribution.ManagedInCode "no"}}no{{else}}not known yet (no Terraform state read){{end}}</dd>
-          <dt>CloudTrail event</dt><dd><a href="/sec/change/events/{{.ID}}"><code>{{.ID}}</code></a> (JSON)</dd>
-        </dl>
-      </details>
-    </li>
+  {{- range .Changes}}{{template "change" .}}
   {{- end}}
   </ol>
   {{- if .Truncated}}<p class="more"><a href="/unexplained?resource={{.Subject}}&amp;per_group=500">See all {{.Count}} changes to this resource</a></p>{{end}}
