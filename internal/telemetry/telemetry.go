@@ -58,7 +58,11 @@ type Ingest struct {
 	// prefixes call reads (older CloudTrail records lack the flag)
 	EventsReadOnlyInferred atomic.Uint64
 	EventsNotChange        atomic.Uint64 // calls the rule set lists as not a change (sign-ins, STS)
-	EventsUnclassified     atomic.Uint64 // writes the rule set does not list: counted, never written
+	EventsUnclassified     atomic.Uint64 // writes the rule set does not list (no detailed rule)
+	// of those, successful management writes kept as a no-rule row
+	EventsNoRule atomic.Uint64
+	// writes on the rule set's reviewed ignore list: counted, never written
+	EventsIgnored atomic.Uint64
 	// of those, records with no readOnly flag: probably writes by name, but
 	// the record does not say
 	EventsUnclassifiedReadOnlyUnknown atomic.Uint64
@@ -300,7 +304,9 @@ func Fields() [][2]string {
 		{"ingest.coverage_inputs_joined", "Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside."},
 		{"ingest.events_read_only_inferred", "Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix."},
 		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
-		{"ingest.events_unclassified", "Writes the rule set does not list. Counted, never written; names in unclassified_event_names."},
+		{"ingest.events_unclassified", "Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written."},
+		{"ingest.events_no_rule", "Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed."},
+		{"ingest.events_ignored", "Writes on the rule set's reviewed ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation). Counted, never written, and not in events_unclassified."},
 		{"ingest.events_unclassified_readonly_unknown", "Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say."},
 		{"ingest.events_classified", "Calls the rule set lists as changes."},
 		{"ingest.events_subject_error", "Successful changes whose subject could not be built from the record (a rule or record problem worth a look)."},
@@ -371,7 +377,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
 			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "checkpoints": ing.Checkpoints.Load(), "trail_evidence": ing.TrailEvidence.Load(),
 			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
-			"events_unclassified": ing.EventsUnclassified.Load(), "events_classified": ing.EventsClassified.Load(),
+			"events_unclassified": ing.EventsUnclassified.Load(), "events_no_rule": ing.EventsNoRule.Load(), "events_ignored": ing.EventsIgnored.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "events_failed_subject_from_error": ing.EventsFailedSubjectFromError.Load(), "rows_written": ing.RowsWritten.Load(),
 			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
 			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),

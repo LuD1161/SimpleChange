@@ -62,6 +62,8 @@ func TestAWS(t *testing.T) {
 		{"uppercase partition is not folded", "arn:AWS:iam::111111111111:role/x", ""},
 		{"uppercase arn literal", "ARN:aws:iam::111111111111:role/x", ""},
 		{"s3 bucket", "arn:aws:s3:::example-bucket", "aws:arn:aws:s3:::example-bucket"},
+		{"s3 account setting keeps its account", "arn:aws:s3::111111111111:account-public-access-block", "aws:arn:aws:s3::111111111111:account-public-access-block"},
+		{"s3 bucket of that name stays a bucket", "arn:aws:s3:::account-public-access-block/key", "aws:arn:aws:s3:::account-public-access-block"},
 		{"s3 object to bucket", "arn:aws:s3:::example-bucket/path/to/Object.txt", "aws:arn:aws:s3:::example-bucket"},
 		{"s3 object with colon in key", "arn:aws:s3:::example-bucket/a:b/c", "aws:arn:aws:s3:::example-bucket"},
 		{"s3 object key with wildcard still reduces", "arn:aws:s3:::example-bucket/logs/*", "aws:arn:aws:s3:::example-bucket"},

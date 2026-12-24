@@ -496,13 +496,13 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 			tel.SessionsRecorded.Add(1)
 		}
 	}
-	if res != normalize.Change && sessions == nil {
+	if !res.Writes() && sessions == nil {
 		return nil
 	}
 	n := r.opt.Normalizer
 	k := timeline.EventKey{Org: n.Org, Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, EventID: rec.EventID}
 	r.pending = append(r.pending, store.EventBatch{Key: k, Version: n.Rules.NormalizerVersion, Rows: rows,
-		SessionsOnly: res != normalize.Change, Sessions: sessions})
+		SessionsOnly: !res.Writes(), Sessions: sessions})
 	r.pendingRows += len(rows)
 	if len(r.pending) >= r.opt.BatchSize {
 		return r.flush(ctx)

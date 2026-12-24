@@ -48,7 +48,7 @@ One row per entity changed by one source event (`internal/timeline`). Its main f
 
 ### Which calls are changes
 
-A rule set in the repository (`internal/rules/aws_cloudtrail.json`, rendered in [aws-cloudtrail-rules.md](../aws-cloudtrail-rules.md)) says for each CloudTrail call whether it is a change, its action, and which fields give the subject, the related entities and the new values. Reads and logins are not changes. A write the rule set does not list is counted as unclassified in telemetry and never written, so a gap shows up as a number, not as a wrong row.
+A rule set in the repository (`internal/rules/aws_cloudtrail.json`, rendered in [aws-cloudtrail-rules.md](../aws-cloudtrail-rules.md)) says for each CloudTrail call whether it is a change, its action, and which fields give the subject, the related entities and the new values. Reads and logins are not changes. A write the rule set does not list is counted as unclassified in telemetry. Since [ADR-0011](0011-writes-with-no-rule.md), a successful management write among them is also kept as a `no_rule` row that names the time, the caller, the call and any resource the record lists, and says nothing of what changed, so a gap is visible on the timeline as well as in a number, never as a guessed change. A short, reviewed ignore list keeps agent heartbeats and inventory reports out.
 
 ### Actions
 

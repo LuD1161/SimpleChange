@@ -332,6 +332,14 @@ func Build(org, subject string, rows []timeline.Row, cov *Coverage, rs *rules.Se
 	if len(rows) > 0 {
 		e.EntityKey, e.EntityType = rows[0].EntityKey, rows[0].EntityType
 	}
+	// A no-rule row (a call with no rule that names this resource) says
+	// nothing of the entity's type: take the type from a row with a rule.
+	for i := range rows {
+		if rows[i].EntityType != rules.NoRuleEntityType {
+			e.EntityType = rows[i].EntityType
+			break
+		}
+	}
 	streams := streamsOf(rows, rs)
 	for _, s := range streams {
 		if t, ok := cov.earliest(s); ok && (e.CoveredFrom == nil || t.Before(*e.CoveredFrom)) {

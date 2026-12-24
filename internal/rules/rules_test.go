@@ -14,7 +14,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v13+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v14+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -48,6 +48,23 @@ func TestVersionFollowsContent(t *testing.T) {
 	}
 }
 
+// The default rule set keeps writes with no rule, ignores the reviewed SSM
+// noise, and ignores nothing it has a rule for (Load refuses that).
+func TestDefaultNoRuleAndIgnored(t *testing.T) {
+	s := MustDefault()
+	if !s.KeepsNoRule() || s.Streams(NoRuleEntityType) == nil {
+		t.Error("the default rule set does not keep writes with no rule")
+	}
+	for _, n := range []string{"UpdateInstanceInformation", "UpdateInstanceAssociationStatus", "PutInventory", "PutComplianceItems"} {
+		if !s.IsIgnored("ssm.amazonaws.com", n) {
+			t.Errorf("ssm %s is not ignored", n)
+		}
+	}
+	if s.IsIgnored("ssm.amazonaws.com", "PutParameter") {
+		t.Error("PutParameter is ignored")
+	}
+}
+
 func TestLoadRejects(t *testing.T) {
 	base := func(events string) string {
 		return `{"source":"aws.cloudtrail","version":1,"secret_fields":["password"],"entity_types":{"b":{"streams":["management"]}},"events":[` + events + `]}`
@@ -56,47 +73,50 @@ func TestLoadRejects(t *testing.T) {
 		return `{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"arn:aws:s3:::{requestParameters.x}"}` + extra + `}]}`
 	}
 	cases := map[string]string{
-		"not json":        `{`,
-		"unknown field":   `{"source":"a","version":1,"bogus":1}`,
-		"no version":      `{"source":"a","version":0}`,
-		"no streams":      `{"source":"a","version":1,"entity_types":{"b":{"streams":[]}}}`,
-		"no name":         base(`{"event_source":"s","change":false,"why":"x"}`),
-		"duplicate":       base(`{"event_source":"s","event_name":"N","change":false,"why":"x"},{"event_source":"s","event_name":"N","change":false,"why":"x"}`),
-		"non-change rows": base(`{"event_source":"s","event_name":"N","change":false,"why":"x","action":"update"}`),
-		"non-change why":  base(`{"event_source":"s","event_name":"N","change":false}`),
-		"bad action":      base(`{"event_source":"s","event_name":"N","change":true,"action":"poke","rows":[]}`),
-		"richer verb":     strings.Replace(base(row("")), `"action":"update"`, `"action":"grant"`, 1),
-		"row richer verb": base(row(`,"action":"disable"`)),
-		"no rows":         base(`{"event_source":"s","event_name":"N","change":true,"action":"update"}`),
-		"undeclared type": base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"zz","subject":{"template":"x"}}]}`),
-		"bad subject":     base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{nope}"}}]}`),
-		"bad fallback":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","fallback":"{"}}]}`),
-		"bad iam path":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","iam_path":"nope"}}]}`),
-		"bad arn field":   base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","arn_field":"nope"}}]}`),
-		"bad related":     base(row(`,"related":[{"template":"{x"}]`)),
-		"bad op":          base(row(`,"changes":[{"path":"p","op":"toggle"}]`)),
-		"fan-out path":    base(row(`,"changes":[{"path":"{requestParameters.a[]}"}]`)),
-		"bad path tmpl":   base(row(`,"changes":[{"path":"{zz}"}]`)),
-		"two values":      base(row(`,"changes":[{"path":"p","cleared":true,"value":1}]`)),
-		"bad after":       base(row(`,"changes":[{"path":"p","after":"nope"}]`)),
-		"stray brace":     base(row(`,"changes":[{"path":"p}"}]`)),
-		"unknown filter":  base(row(`,"changes":[{"path":"{requestParameters.x|shout}"}]`)),
-		"two fan-outs":    base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{requestParameters.a[]}{requestParameters.b[]}"}}]}`),
-		"empty path step": base(row(`,"changes":[{"path":"{requestParameters..x}"}]`)),
-		"when bad field":  base(row(`,"changes":[{"path":"p","when":{"field":"nope","equals":true}}]`)),
-		"when fan-out":    base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a[]","equals":true}}]`)),
-		"when no equals":  base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a"}}]`)),
-		"when both":       base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a","equals":1,"exists":true}}]`)),
-		"no secrets list": `{"source":"a","version":1,"entity_types":{"b":{"streams":["management"]}},"events":[]}`,
-		"secret hint":     strings.Replace(base(""), `"version":1,`, `"version":1,"secret_hint":{"edges_min_len":8,"chars":4},`, 1),
-		"secret when":     base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.password","exists":true}}]`)),
-		"secret row when": base(row(`,"when":{"field":"requestParameters.password","exists":true}`)),
-		"row when bad":    base(row(`,"when":{"field":"requestParameters.a"}`)),
-		"row action":      base(row(`,"action":"poke"`)),
-		"suffix pattern":  strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":["s"],"pattern":"("},`, 1),
-		"suffix sources":  strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":[],"pattern":"[0-9]+"},`, 1),
-		"bad key kind":    `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"key":"uuid"}},"events":[]}`,
-		"dup arn type":    `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"arn_resource":"ec2:i"},"c":{"streams":["m"],"arn_resource":"ec2:i"}},"events":[]}`,
+		"not json":            `{`,
+		"unknown field":       `{"source":"a","version":1,"bogus":1}`,
+		"no version":          `{"source":"a","version":0}`,
+		"no streams":          `{"source":"a","version":1,"entity_types":{"b":{"streams":[]}}}`,
+		"no name":             base(`{"event_source":"s","change":false,"why":"x"}`),
+		"ignored, no why":     strings.Replace(base(``), `"events":[`, `"ignored_calls":[{"event_source":"s","event_name":"N"}],"events":[`, 1),
+		"ignored twice":       strings.Replace(base(``), `"events":[`, `"ignored_calls":[{"event_source":"s","event_name":"N","why":"x"},{"event_source":"s","event_name":"N","why":"y"}],"events":[`, 1),
+		"ignored with a rule": strings.Replace(base(`{"event_source":"s","event_name":"N","change":false,"why":"x"}`), `"events":[`, `"ignored_calls":[{"event_source":"s","event_name":"N","why":"x"}],"events":[`, 1),
+		"duplicate":           base(`{"event_source":"s","event_name":"N","change":false,"why":"x"},{"event_source":"s","event_name":"N","change":false,"why":"x"}`),
+		"non-change rows":     base(`{"event_source":"s","event_name":"N","change":false,"why":"x","action":"update"}`),
+		"non-change why":      base(`{"event_source":"s","event_name":"N","change":false}`),
+		"bad action":          base(`{"event_source":"s","event_name":"N","change":true,"action":"poke","rows":[]}`),
+		"richer verb":         strings.Replace(base(row("")), `"action":"update"`, `"action":"grant"`, 1),
+		"row richer verb":     base(row(`,"action":"disable"`)),
+		"no rows":             base(`{"event_source":"s","event_name":"N","change":true,"action":"update"}`),
+		"undeclared type":     base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"zz","subject":{"template":"x"}}]}`),
+		"bad subject":         base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{nope}"}}]}`),
+		"bad fallback":        base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","fallback":"{"}}]}`),
+		"bad iam path":        base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","iam_path":"nope"}}]}`),
+		"bad arn field":       base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"x","arn_field":"nope"}}]}`),
+		"bad related":         base(row(`,"related":[{"template":"{x"}]`)),
+		"bad op":              base(row(`,"changes":[{"path":"p","op":"toggle"}]`)),
+		"fan-out path":        base(row(`,"changes":[{"path":"{requestParameters.a[]}"}]`)),
+		"bad path tmpl":       base(row(`,"changes":[{"path":"{zz}"}]`)),
+		"two values":          base(row(`,"changes":[{"path":"p","cleared":true,"value":1}]`)),
+		"bad after":           base(row(`,"changes":[{"path":"p","after":"nope"}]`)),
+		"stray brace":         base(row(`,"changes":[{"path":"p}"}]`)),
+		"unknown filter":      base(row(`,"changes":[{"path":"{requestParameters.x|shout}"}]`)),
+		"two fan-outs":        base(`{"event_source":"s","event_name":"N","change":true,"action":"update","rows":[{"entity_type":"b","subject":{"template":"{requestParameters.a[]}{requestParameters.b[]}"}}]}`),
+		"empty path step":     base(row(`,"changes":[{"path":"{requestParameters..x}"}]`)),
+		"when bad field":      base(row(`,"changes":[{"path":"p","when":{"field":"nope","equals":true}}]`)),
+		"when fan-out":        base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a[]","equals":true}}]`)),
+		"when no equals":      base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a"}}]`)),
+		"when both":           base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.a","equals":1,"exists":true}}]`)),
+		"no secrets list":     `{"source":"a","version":1,"entity_types":{"b":{"streams":["management"]}},"events":[]}`,
+		"secret hint":         strings.Replace(base(""), `"version":1,`, `"version":1,"secret_hint":{"edges_min_len":8,"chars":4},`, 1),
+		"secret when":         base(row(`,"changes":[{"path":"p","when":{"field":"requestParameters.password","exists":true}}]`)),
+		"secret row when":     base(row(`,"when":{"field":"requestParameters.password","exists":true}`)),
+		"row when bad":        base(row(`,"when":{"field":"requestParameters.a"}`)),
+		"row action":          base(row(`,"action":"poke"`)),
+		"suffix pattern":      strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":["s"],"pattern":"("},`, 1),
+		"suffix sources":      strings.Replace(base(""), `"version":1,`, `"version":1,"event_name_version_suffix":{"sources":[],"pattern":"[0-9]+"},`, 1),
+		"bad key kind":        `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"key":"uuid"}},"events":[]}`,
+		"dup arn type":        `{"source":"a","version":1,"secret_fields":["x"],"entity_types":{"b":{"streams":["m"],"arn_resource":"ec2:i"},"c":{"streams":["m"],"arn_resource":"ec2:i"}},"events":[]}`,
 	}
 	for name, in := range cases {
 		if _, err := Load([]byte(in)); !errors.Is(err, ErrInvalid) {
@@ -307,6 +327,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v11": "c6b7bf968e28",
 	"aws.cloudtrail/v12": "29802fec8099",
 	"aws.cloudtrail/v13": "b75cbeec68b7",
+	"aws.cloudtrail/v14": "dfaadd367190",
 }
 
 func TestRuleVersionPinned(t *testing.T) {

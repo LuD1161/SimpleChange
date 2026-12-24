@@ -25,8 +25,13 @@ const (
 	Change       Result = iota // the rule set lists the call as a change; rows may be empty if no subject could be built
 	ReadOnly                   // a read with no rule
 	NotChange                  // the rule set lists the call as not a change
-	Unclassified               // a write the rule set does not list
+	Unclassified               // a write the rule set does not list, not written
+	NoRule                     // a write the rule set does not list, kept as a no-rule row
+	Ignored                    // a write on the rule set's reviewed ignore list
 )
+
+// Writes reports whether the result has rows to store.
+func (r Result) Writes() bool { return r == Change || r == NoRule }
 
 // Normalizer applies one rule set.
 type Normalizer struct {
@@ -56,8 +61,20 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			tel.EventsReadOnlyInferred.Add(1)
 		}
 		return nil, ReadOnly
+	case rule == nil && n.Rules.IsIgnored(rec.EventSource, rec.EventName):
+		if tel != nil {
+			tel.EventsIgnored.Add(1)
+		}
+		return nil, Ignored
 	case rule == nil:
 		tel.Unclassified(rec.EventSource, rec.EventName, rec.ReadOnly == nil)
+		if rows, evidence := n.noRule(rec, rawRef, observedAt); len(rows) > 0 {
+			if tel != nil {
+				tel.EventsNoRule.Add(1)
+			}
+			n.count(rows, timeline.OutcomeSuccess, "", nil, evidence)
+			return rows, NoRule
+		}
 		return nil, Unclassified
 	case !rule.Change:
 		if tel != nil {
@@ -116,45 +133,21 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
 		})
 	}
-	if tel != nil {
-		switch {
-		case len(rows) > 0 && subjectFrom != "":
-			tel.EventsFailedSubjectFromError.Add(1)
-		case len(rows) == 0 && outcome == timeline.OutcomeFailure:
-			// A failed call that names its subject only in the response
-			// (a failed create) leaves no row: nothing was created.
-			tel.EventsFailedNoSubject.Add(1)
-		case len(errs) > 0:
-			tel.EventsSubjectError.Add(1)
-		}
-		for i := range rows {
-			r := &rows[i]
-			tel.Evidence(evidence)
-			if r.IngestMode == timeline.ModeLive {
-				// A backfill row's lag is the age of the file, not the
-				// delay of the pipeline.
-				tel.Lag(r.ObservedAt.Sub(r.OccurredAt))
+	if len(rows) == 0 && len(errs) > 0 && outcome == timeline.OutcomeSuccess {
+		// The rule could not name its subject from this record (a field
+		// the rule reads is missing or has a shape it does not expect).
+		// The write still happened: keep it as a no-rule row rather than
+		// drop it.
+		if nr, _ := n.noRule(rec, rawRef, observedAt); len(nr) > 0 {
+			if tel != nil {
+				tel.EventsSubjectError.Add(1)
+				tel.EventsNoRule.Add(1)
 			}
-			if !r.Succeeded() {
-				tel.RowsFailedOutcome.Add(1)
-				continue
-			}
-			tel.RowsSuccess.Add(1)
-			unknown := false
-			for _, c := range r.Changed {
-				unknown = unknown || !c.AfterKnown
-				switch {
-				case c.Secret && c.AfterKnown:
-					tel.SecretsHinted.Add(1)
-				case c.Secret:
-					tel.SecretsNotInLog.Add(1)
-				}
-			}
-			if unknown {
-				tel.RowsAfterUnknown.Add(1)
-			}
+			n.count(nr, outcome, "", nil, evidence)
+			return nr, NoRule
 		}
 	}
+	n.count(rows, outcome, subjectFrom, errs, evidence)
 	return rows, Change
 }
 
@@ -392,4 +385,106 @@ func firstNonEmpty(s ...string) string {
 		}
 	}
 	return ""
+}
+
+// count records one event's rows in telemetry.
+func (n *Normalizer) count(rows []timeline.Row, outcome timeline.Outcome, subjectFrom string, errs []error, evidence int) {
+	tel := n.Tel
+	if tel == nil {
+		return
+	}
+	switch {
+	case len(rows) > 0 && subjectFrom != "":
+		tel.EventsFailedSubjectFromError.Add(1)
+	case len(rows) == 0 && outcome == timeline.OutcomeFailure:
+		// A failed call that names its subject only in the response
+		// (a failed create) leaves no row: nothing was created.
+		tel.EventsFailedNoSubject.Add(1)
+	case len(errs) > 0:
+		tel.EventsSubjectError.Add(1)
+	}
+	for i := range rows {
+		r := &rows[i]
+		tel.Evidence(evidence)
+		if r.IngestMode == timeline.ModeLive {
+			// A backfill row's lag is the age of the file, not the
+			// delay of the pipeline.
+			tel.Lag(r.ObservedAt.Sub(r.OccurredAt))
+		}
+		if !r.Succeeded() {
+			tel.RowsFailedOutcome.Add(1)
+			continue
+		}
+		tel.RowsSuccess.Add(1)
+		unknown := false
+		for _, c := range r.Changed {
+			unknown = unknown || !c.AfterKnown
+			switch {
+			case c.Secret && c.AfterKnown:
+				tel.SecretsHinted.Add(1)
+			case c.Secret:
+				tel.SecretsNotInLog.Add(1)
+			}
+		}
+		if unknown {
+			tel.RowsAfterUnknown.Add(1)
+		}
+	}
+}
+
+// noRule builds the rows for a successful management write that has no rule
+// (or whose rule could not name a subject): one per resource ARN in the
+// record's resources list, or one account-scoped row when there is none.
+// Each row is entity type rules.NoRuleEntityType, action update, and says
+// only that something changed (timeline.AnyPath): the time, the caller and
+// the call are facts, what changed is not in any rule. A failed call, a
+// data event, an AWS service event or a record without an explicit
+// readOnly=false gets no row: a failed call changed nothing, data events
+// (object reads and writes, function invokes) are not configuration, and a
+// record that does not say it is a write is not presumed to be one.
+func (n *Normalizer) noRule(rec *cloudtrail.Record, rawRef string, observedAt time.Time) ([]timeline.Row, int) {
+	if !n.Rules.KeepsNoRule() || rec.ErrorCode != "" || rec.ReadOnly == nil || *rec.ReadOnly ||
+		rec.EventClass() != "management" || rec.EventType == "AwsServiceEvent" {
+		return nil, 0
+	}
+	type subj struct{ arn, path string }
+	var subjects []subj
+	seen := map[string]bool{}
+	for _, res := range rec.Resources {
+		arn, path, _ := entitykey.SplitIAMPath(strings.TrimSpace(res.ARN))
+		if path == "/" {
+			path = ""
+		}
+		if arn == "" || seen[arn] {
+			continue
+		}
+		if _, err := entitykey.AWS(arn); err != nil {
+			continue
+		}
+		seen[arn] = true
+		subjects = append(subjects, subj{arn, path})
+	}
+	if len(subjects) == 0 {
+		subjects = append(subjects, subj{arn: "arn:" + rec.Partition() + ":" + rules.NoRuleNamespace + ":" + rec.AWSRegion + ":" +
+			rec.RecipientAccountID + ":no-rule/" + rec.EventSource + "/" + rec.EventName})
+	}
+	actor, evidence := ActorOf(rec)
+	occurred := rec.EventTime.UTC()
+	rows := make([]timeline.Row, 0, len(subjects))
+	for _, sb := range subjects {
+		key, err := entitykey.AWS(sb.arn)
+		if err != nil {
+			continue
+		}
+		rows = append(rows, timeline.Row{
+			OrgID: n.Org, Subject: sb.arn, EntityKey: key, EntityType: rules.NoRuleEntityType,
+			Source: timeline.SourceCloudTrail, SourceTenant: rec.RecipientAccountID, SourceRegion: rec.AWSRegion,
+			SourceEventID: rec.EventID, EventClass: rec.EventClass(),
+			OccurredAt: occurred, ObservedAt: observedAt.UTC(), Outcome: timeline.OutcomeSuccess,
+			Action: "update", SourceAction: rec.EventName,
+			Changed: []timeline.Changed{{Path: timeline.AnyPath}}, Actor: actor, SubjectPath: sb.path,
+			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
+		})
+	}
+	return rows, evidence
 }

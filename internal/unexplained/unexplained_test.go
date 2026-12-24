@@ -420,3 +420,22 @@ func TestProgress(t *testing.T) {
 		t.Errorf("full %+v", full)
 	}
 }
+
+// A change with no detailed rule says so, and names the call when the
+// record named no resource.
+func TestDescribeNoRule(t *testing.T) {
+	rs := mustRules(t)
+	a := Attribution{ActorKind: ActorRoot, Confidence: ConfidenceNone}
+	r := row("e1", "arn:aws:iam::111111111111:role/app", rules.NoRuleEntityType, t0, root)
+	r.SourceAction = "TagRole"
+	c := newChange(&r, &a, ConfidenceMedium, rs)
+	if s := c.Text.Sentence; !strings.Contains(s, "changed iam role/app with the TagRole call (SimpleChange has no detailed rule for it, so what changed is not known)") {
+		t.Errorf("resource: %s", s)
+	}
+	r = row("e2", "arn:aws:simplechange:us-east-1:111111111111:no-rule/backup.amazonaws.com/UpdateBackupPlan", rules.NoRuleEntityType, t0, root)
+	r.SourceAction = "UpdateBackupPlan"
+	c = newChange(&r, &a, ConfidenceMedium, rs)
+	if s := c.Text.Sentence; !strings.Contains(s, "made the UpdateBackupPlan call, which names no resource") || c.Text.Resource != "the UpdateBackupPlan call" {
+		t.Errorf("no resource: %+v", c.Text)
+	}
+}

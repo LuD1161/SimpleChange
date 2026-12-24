@@ -17,7 +17,9 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.coverage_inputs_joined` | Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside. |
 | `ingest.events_read_only_inferred` | Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix. |
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
-| `ingest.events_unclassified` | Writes the rule set does not list. Counted, never written; names in unclassified_event_names. |
+| `ingest.events_unclassified` | Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written. |
+| `ingest.events_no_rule` | Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed. |
+| `ingest.events_ignored` | Writes on the rule set's reviewed ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation). Counted, never written, and not in events_unclassified. |
 | `ingest.events_unclassified_readonly_unknown` | Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |
 | `ingest.events_subject_error` | Successful changes whose subject could not be built from the record (a rule or record problem worth a look). |

@@ -37,11 +37,24 @@ func Describe(c *Change, rs *rules.Set) Text {
 	if verb == "" {
 		verb = "changed"
 	}
-	t.What = verb + " " + t.Resource
-	if len(c.Paths) > 0 {
-		t.What += " (" + strings.Join(c.Paths, ", ") + ")"
+	switch {
+	case c.EntityType == rules.NoRuleEntityType && strings.HasPrefix(c.Subject, "arn:") && strings.SplitN(c.Subject, ":", 4)[2] == rules.NoRuleNamespace:
+		t.Resource = "the " + c.SourceAction + " call"
+		t.What = "made the " + c.SourceAction + " call, which names no resource (SimpleChange has no detailed rule for it, so what it changed is not known)"
+	case c.EntityType == rules.NoRuleEntityType:
+		if p := strings.SplitN(c.Subject, ":", 6); len(p) == 6 {
+			t.Resource = p[2] + " " + p[5] // "iam role/app": the type matters when no rule gives one
+		} else {
+			t.Resource = c.Subject
+		}
+		t.What = verb + " " + t.Resource + " with the " + c.SourceAction + " call (SimpleChange has no detailed rule for it, so what changed is not known)"
+	default:
+		t.What = verb + " " + t.Resource
+		if len(c.Paths) > 0 {
+			t.What += " (" + strings.Join(c.Paths, ", ") + ")"
+		}
+		t.What += " with the " + c.SourceAction + " call"
 	}
-	t.What += " with the " + c.SourceAction + " call"
 	t.When = c.OccurredAt.UTC().Format(TimeLayout)
 	t.How = pathText(c.Path)
 	t.Why = make([]string, 0, len(c.Reasons))

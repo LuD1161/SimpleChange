@@ -7,7 +7,10 @@
 // change, its normalized action, which record fields give the subject, the
 // related entities and the new values, and so whether it starts or ends a
 // lifetime (action create or delete). Calls the rule set does not list are
-// not guessed at: the normalizer counts them as unclassified.
+// not guessed at: the normalizer counts them as unclassified, and keeps a
+// successful management write as a row of entity type NoRuleEntityType that
+// says only who made which call on which resource (docs/adr/0011). Calls the
+// reviewed ignore list names are counted and dropped.
 package rules
 
 import (
@@ -46,6 +49,11 @@ type Set struct {
 	// (older CloudTrail records): an unlisted call whose name starts with
 	// one of them is counted as a read, not as an unclassified write.
 	ReadOnlyPrefixes []string `json:"read_only_name_prefixes,omitempty"`
+	// Ignored are writes with no rule that are known noise: agent heartbeats
+	// and inventory reports that change no configuration and arrive in
+	// volume. They are counted and never written, not even as a no-rule
+	// row. Each entry is reviewed like a rule and says why.
+	Ignored []*Ignore `json:"ignored_calls,omitempty"`
 	// SecretFields are record field names whose values are secrets. A
 	// change that takes its new value from such a field (or whose path
 	// names one) stores a hint in place of the value (SecretHint); no
@@ -61,6 +69,7 @@ type Set struct {
 	NormalizerVersion string `json:"-"`
 
 	byKey  map[[2]string]*Event
+	ignore map[[2]string]*Ignore
 	suffix *regexp.Regexp
 	// byArnResource maps "service:resource type" to the entity type that
 	// declares it (EntityType.ArnResource).
@@ -97,6 +106,34 @@ type EntityType struct {
 	// (KeyAccessKeyID), for a noun that has an ID and a lifetime of its own
 	// but no ARN.
 	Key string `json:"key,omitempty"`
+}
+
+// Ignore names one write that is dropped without a row (Set.Ignored).
+type Ignore struct {
+	EventSource string `json:"event_source"`
+	EventName   string `json:"event_name"`
+	Why         string `json:"why"`
+}
+
+// NoRuleEntityType is the entity type of a row the normalizer writes for a
+// successful management write that has no rule: the row keeps the time,
+// the caller, the call and any resource the record names, and says nothing
+// about what changed. A rule set that does not declare it writes no such
+// rows (KeepsNoRule).
+const NoRuleEntityType = "no_rule"
+
+// NoRuleNamespace is the ARN service of a no-rule row's subject when the
+// record names no resource: arn:<partition>:simplechange:<region>:<account>:
+// no-rule/<eventSource>/<eventName>. It is not an AWS service, so such a
+// subject never shares a key with a real resource, and every unlisted call
+// of one name in one account and region reads as one entity.
+const NoRuleNamespace = "simplechange"
+
+// KeepsNoRule reports whether the rule set declares NoRuleEntityType, and so
+// whether a write with no rule is kept as a row.
+func (s *Set) KeepsNoRule() bool {
+	_, ok := s.EntityTypes[NoRuleEntityType]
+	return ok
 }
 
 // Subject kinds (EntityType.Key).
@@ -312,6 +349,17 @@ func (s *Set) compile() error {
 		}
 		s.suffix = re
 	}
+	s.ignore = map[[2]string]*Ignore{}
+	for _, ig := range s.Ignored {
+		k := [2]string{ig.EventSource, ig.EventName}
+		if ig.EventSource == "" || ig.EventName == "" || ig.Why == "" {
+			return errors.New("an ignored call needs event_source, event_name and why")
+		}
+		if s.ignore[k] != nil {
+			return fmt.Errorf("ignored call %s %s is listed twice", k[0], k[1])
+		}
+		s.ignore[k] = ig
+	}
 	s.byKey = map[[2]string]*Event{}
 	for _, e := range s.Events {
 		k := [2]string{e.EventSource, e.EventName}
@@ -320,6 +368,9 @@ func (s *Set) compile() error {
 		}
 		if s.byKey[k] != nil {
 			return fmt.Errorf("%s %s is listed twice", k[0], k[1])
+		}
+		if s.ignore[k] != nil {
+			return fmt.Errorf("%s %s has a rule and is ignored", k[0], k[1])
 		}
 		s.byKey[k] = e
 		if err := e.compile(s); err != nil {
@@ -475,6 +526,11 @@ func (s *Set) Lookup(eventSource, eventName string) *Event {
 		return s.byKey[[2]string{eventSource, m[1]}]
 	}
 	return nil
+}
+
+// IsIgnored reports whether the call is on the reviewed ignore list.
+func (s *Set) IsIgnored(eventSource, eventName string) bool {
+	return s.ignore[[2]string{eventSource, eventName}] != nil
 }
 
 // InferredRead reports whether a call with no readOnly flag is a read by

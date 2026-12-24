@@ -1097,3 +1097,29 @@ func TestTrailStopFromLoggingPath(t *testing.T) {
 		}
 	}
 }
+
+// A no-rule row on a resource that rules also write says nothing of its
+// type: the entity keeps the type of the rows with rules, and the no-rule
+// row's "*" makes later values unknown.
+func TestNoRuleRowKeepsEntityType(t *testing.T) {
+	noRule := func(r *timeline.Row) {
+		r.EntityType = rules.NoRuleEntityType
+		r.Changed = []timeline.Changed{{Path: timeline.AnyPath}}
+	}
+	rows := []timeline.Row{
+		mk("n0", 0, "update", noRule),
+		mk("p1", 1, "update", path("bucketPolicy", true)),
+		mk("n2", 2, "update", noRule),
+		mk("p3", 3, "update", path("bucketPolicy", true)),
+	}
+	e := Build("o", subject, rows, all, rs, nil)
+	if e.EntityType != "s3_bucket" {
+		t.Errorf("entity type %q, want s3_bucket", e.EntityType)
+	}
+	if b := before(t, e, "p3", "bucketPolicy"); b.Known {
+		t.Errorf("before of p3 after a no-rule row: %+v, want unknown", b)
+	}
+	if e := Build("o", subject, rows[:1], all, rs, nil); e.EntityType != rules.NoRuleEntityType {
+		t.Errorf("only a no-rule row: type %q", e.EntityType)
+	}
+}

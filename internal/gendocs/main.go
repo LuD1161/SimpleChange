@@ -85,7 +85,20 @@ func Rules(rs *rules.Set) string {
 	var b strings.Builder
 	b.WriteString(header)
 	fmt.Fprintf(&b, "# AWS CloudTrail rule set\n\nSource `%s`, version %d. Rows carry `normalizer_version` = `%s`.\n\n", rs.Source, rs.Version, rs.NormalizerVersion)
-	b.WriteString("The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. A call this table does not list is counted as unclassified (or as a read when `readOnly` is true) and never written. `create` starts a lifetime of the subject and `delete` ends one.\n\n")
+	b.WriteString("The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. `create` starts a lifetime of the subject and `delete` ends one.\n\n")
+	b.WriteString("A call this table does not list is a read when `readOnly` is true. Any other is unclassified: it has no detailed rule. ")
+	if rs.KeepsNoRule() {
+		fmt.Fprintf(&b, "A successful management write among them (with `readOnly` false) is kept as a row of entity type `%s`, action update, path `*`: it records when, who and which call, on each resource ARN in the record's `resources` list, or on `arn:<partition>:%s:<region>:<account>:no-rule/<eventSource>/<eventName>` when the list names none. It does not say what changed. If a listed call's rule cannot name its subject from a successful write, the write is kept the same way. Failed calls, data events and records without a `readOnly` flag are counted, never written (docs/adr/0011).\n\n", rules.NoRuleEntityType, rules.NoRuleNamespace)
+	} else {
+		b.WriteString("Unclassified calls are counted, never written.\n\n")
+	}
+	if len(rs.Ignored) > 0 {
+		b.WriteString("These writes are known noise: counted as ignored, never written, not even as a no-rule row.\n\n| Event source | Event name | Why |\n|---|---|---|\n")
+		for _, ig := range rs.Ignored {
+			fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", ig.EventSource, ig.EventName, cell(ig.Why))
+		}
+		b.WriteString("\n")
+	}
 	if v := rs.VersionSuffix; v != nil {
 		fmt.Fprintf(&b, "Calls of %s may carry an API version after the name (pattern `%s`): a rule listed by the base name matches them.\n\n", strings.Join(v.Sources, ", "), v.Pattern)
 	}

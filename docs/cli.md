@@ -22,7 +22,7 @@ Run `simple-change <command> -h` for a command's flags.
 
 ## simple-change timeline ingest
 
-Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline. Calls the rule set does not list are counted as unclassified, never written.
+Read CloudTrail records (JSONL, a JSON document, LookupEvents or EventBridge shapes; .gz accepted) into the timeline. Calls the rule set does not list are counted as unclassified; a successful write among them is kept as a no-rule row that names the call and caller but not what changed.
 
 ```bash
 simple-events generate --out - | simple-change timeline ingest --in -

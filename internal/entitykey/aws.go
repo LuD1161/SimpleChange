@@ -1,6 +1,7 @@
 package entitykey
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,13 @@ var globalServices = map[string]bool{
 // one, and those ARNs have neither region nor account.
 // https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-arn-format.html
 var regionalS3 = []string{"accesspoint/", "job/", "storage-lens/", "async-request-mrap/"}
+
+// accountS3 are S3 settings of a whole account that have no ARN of their own
+// (Block Public Access for the account, set with S3 Control's
+// PutPublicAccessBlock). The rule set names such a setting
+// arn:<partition>:s3::<account>:<name>: it keeps its account, so two
+// accounts' settings never share a key, and is not read as a bucket.
+var accountS3 = []string{"account-public-access-block"}
 
 // AWS returns aws:<arn> for an ARN, normalised so every spelling of one
 // resource gives one key.
@@ -109,6 +117,9 @@ func AWS(arn string) (string, error) {
 // s3Resource reduces an S3 resource to bucket (or access point) level. keep
 // is true for the regional resource types that carry region and account.
 func s3Resource(resource string) (reduced string, keep bool) {
+	if slices.Contains(accountS3, resource) {
+		return resource, true
+	}
 	for _, p := range regionalS3 {
 		if strings.HasPrefix(resource, p) {
 			if p == "accesspoint/" {

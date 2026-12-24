@@ -50,7 +50,7 @@ func TestFixturesWriteMatchesRows(t *testing.T) {
 		if exp.Write != (len(rows) > 0) {
 			t.Errorf("%s: write=%v but %d rows (result %d)", filepath.Base(p), exp.Write, len(rows), res)
 		}
-		if res == Unclassified {
+		if res == Unclassified || res == NoRule {
 			t.Errorf("%s: %s is not in the rule set", filepath.Base(p), rec.EventName)
 		}
 		for _, r := range rows {
@@ -107,7 +107,7 @@ func TestResults(t *testing.T) {
 		rows int
 	}{
 		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"GetBucketAcl","readOnly":true}`, ReadOnly, 0},
-		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketReplication","readOnly":false}`, Unclassified, 0},
+		{`{` + head + `,"eventSource":"s3.amazonaws.com","eventName":"PutBucketReplication","readOnly":false}`, NoRule, 1},
 		// Older records have no readOnly flag: a read name prefix makes a read,
 		// any other name stays unclassified, counted as flag-less.
 		{`{` + head + `,"eventSource":"ec2.amazonaws.com","eventName":"DescribeSnapshots"}`, ReadOnly, 0},
@@ -127,7 +127,7 @@ func TestResults(t *testing.T) {
 	}
 	if tel.EventsReadOnly.Load() != 2 || tel.EventsReadOnlyInferred.Load() != 1 || tel.EventsUnclassified.Load() != 2 ||
 		tel.EventsUnclassifiedReadOnlyUnknown.Load() != 1 || tel.EventsNotChange.Load() != 1 ||
-		tel.EventsSubjectError.Load() != 2 || tel.RowsFailedOutcome.Load() != 1 || tel.RowsAfterUnknown.Load() != 1 {
+		tel.EventsSubjectError.Load() != 2 || tel.RowsFailedOutcome.Load() != 1 || tel.RowsAfterUnknown.Load() != 2 || tel.EventsNoRule.Load() != 1 {
 		t.Errorf("counters: %+v", telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil).Ingest)
 	}
 	// The whole-entity path: ModifyInstanceAttribute says only that the instance changed.

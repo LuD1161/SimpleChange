@@ -138,12 +138,12 @@ func (s *backfillStore) normalizePage(raw [][]byte) []store.EventBatch {
 		if sess, ok := normalize.SessionOf(rec); ok {
 			sessions = []timeline.Session{sess}
 		}
-		if res != normalize.Change && sessions == nil {
+		if !res.Writes() && sessions == nil {
 			continue
 		}
 		k := timeline.EventKey{Org: s.org, Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, EventID: rec.EventID}
 		batch = append(batch, store.EventBatch{Key: k, Version: s.norm.Rules.NormalizerVersion, Rows: rows,
-			SessionsOnly: res != normalize.Change, Sessions: sessions})
+			SessionsOnly: !res.Writes(), Sessions: sessions})
 	}
 	return batch
 }
