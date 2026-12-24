@@ -267,7 +267,8 @@ type fakeObjectWriter struct {
 	mu      sync.Mutex
 	pos     map[string]TrailPosition
 	records []string
-	failAt  int // fail the failAt-th Object call (1-based); 0 never
+	srcs    []string // the src of every Object call that carried records
+	failAt  int      // fail the failAt-th Object call (1-based); 0 never
 	calls   int
 	t       *testing.T
 }
@@ -282,12 +283,18 @@ func (w *fakeObjectWriter) ResumeKey(_ context.Context, scope string) (TrailPosi
 	return w.pos[scope], nil
 }
 
-func (w *fakeObjectWriter) Object(_ context.Context, scope string, raw [][]byte, pos TrailPosition) error {
+func (w *fakeObjectWriter) Object(_ context.Context, scope, src string, raw [][]byte, pos TrailPosition) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.calls++
 	if w.failAt > 0 && w.calls == w.failAt {
 		return errors.New("store unavailable")
+	}
+	if len(raw) > 0 && src == "" {
+		w.t.Errorf("Object(%s): %d records without the object they came from", scope, len(raw))
+	}
+	if len(raw) > 0 {
+		w.srcs = append(w.srcs, src)
 	}
 	w.records = append(w.records, ids(w.t, raw)...)
 	w.pos[scope] = pos
@@ -319,6 +326,12 @@ func TestTrailStoreResumesAfterTheLastCommittedFile(t *testing.T) {
 	r := NewTrailStore(cfg, f, w)
 	if err := r.Run(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	// Each file's records name the object they were read from.
+	for _, src := range w.srcs {
+		if !strings.HasPrefix(src, "s3://trail-bucket/logs/AWSLogs/") || !strings.HasSuffix(src, ".json.gz") {
+			t.Fatalf("Object src %q, want s3://trail-bucket/<key>", src)
+		}
 	}
 	all := slices.Compact(slices.Sorted(slices.Values(w.records)))
 	want := []string{"a-euw1-d1-1", "a-use1-d0-1", "a-use1-d0-2a", "a-use1-d0-2b", "a-use1-d2-1", "b-use1-d1-1"}

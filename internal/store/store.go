@@ -92,6 +92,11 @@ type Store interface {
 	// DroppedWrites adds up the org's stored dropped writes (EventBatch.
 	// Dropped), keeping the top calls; a negative top keeps them all.
 	DroppedWrites(ctx context.Context, org string, top int) (DroppedSummary, error)
+	// RawRecords returns the org's redacted source records with this event
+	// id (EventBatch.Raw), one per source and tenant that logged it, sorted
+	// by source then tenant; none when the org has no such event, exactly
+	// as for another org's event.
+	RawRecords(ctx context.Context, org, eventID string) ([]RawRecord, error)
 }
 
 // MaxSessionLifetime is the longest STS credentials stay valid:
@@ -125,6 +130,12 @@ type EventBatch struct {
 	// other entry that is not SessionsOnly removes the event's stored
 	// dropped write, so a newer rule set that makes rows from it clears it.
 	Dropped *Dropped
+	// Raw, when set, is the redacted copy of the record the rows came from
+	// (RawRecord; its Key is taken from the entry). It is kept only while
+	// the event has rows: an entry that leaves the event with none removes
+	// it, and an entry with rows but no Raw keeps the copy already stored.
+	// The store may keep Record's bytes: do not change them after the write.
+	Raw *RawRecord
 }
 
 // Validate checks an entry before anything of its batch is applied, so a
@@ -135,6 +146,9 @@ func (b *EventBatch) Validate() error {
 	}
 	if b.Dropped != nil && (b.Dropped.EventSource == "" || b.Dropped.EventName == "" || b.Dropped.Reason == "") {
 		return errors.New("store: a dropped write needs its event source, event name and reason")
+	}
+	if err := validateRaw(b); err != nil {
+		return err
 	}
 	if !b.SessionsOnly {
 		if err := ValidateRows(b.Key, b.Version, b.Rows); err != nil {
@@ -195,6 +209,8 @@ type Memory struct {
 	sessions  map[string]*sessionTable
 	// dropped holds each org's dropped writes by event.
 	dropped map[string]map[timeline.EventKey]DroppedRecord
+	// raw holds each org's redacted source records by event.
+	raw map[string]map[timeline.EventKey]RawRecord
 }
 
 // sessionTable holds one org's sessions by (tenant, source_event_id), with
@@ -288,6 +304,7 @@ func NewMemory() *Memory {
 		coverage:  map[string][]timeline.Interval{},
 		sessions:  map[string]*sessionTable{},
 		dropped:   map[string]map[timeline.EventKey]DroppedRecord{},
+		raw:       map[string]map[timeline.EventKey]RawRecord{},
 	}
 }
 
@@ -324,6 +341,7 @@ func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, version st
 	res := m.replaceLocked(k, version, rows)
 	if res.SkippedOlder == 0 {
 		m.setDroppedLocked(k, version, nil)
+		m.setRawLocked(k, nil)
 	}
 	return res, nil
 }
@@ -348,6 +366,9 @@ func (m *Memory) ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Resul
 			out[i] = m.replaceLocked(b.Key, b.Version, b.Rows)
 			if out[i].SkippedOlder == 0 && m.setDroppedLocked(b.Key, b.Version, b.Dropped) {
 				out[i].DroppedChanged = 1
+			}
+			if out[i].SkippedOlder == 0 {
+				m.setRawLocked(b.Key, b.Raw)
 			}
 			m.mu.Unlock()
 		}
@@ -620,12 +641,13 @@ func compareSessions(a, b timeline.Session) int {
 
 // snapshotLine is one line of a snapshot file.
 type snapshotLine struct {
-	Kind     string             `json:"kind"` // "row", "coverage", "session" or "dropped"
+	Kind     string             `json:"kind"` // "row", "coverage", "session", "dropped" or "raw"
 	Org      string             `json:"org,omitempty"`
 	Row      *timeline.Row      `json:"row,omitempty"`
 	Interval *timeline.Interval `json:"interval,omitempty"`
 	Session  *timeline.Session  `json:"session,omitempty"`
 	Dropped  *DroppedRecord     `json:"dropped,omitempty"`
+	Raw      *RawRecord         `json:"raw,omitempty"`
 }
 
 // SnapshotSchema is the first line of a snapshot file.
@@ -705,6 +727,39 @@ func (m *Memory) Save(w io.Writer) error {
 			}
 		}
 	}
+	// Raw records are written byte for byte as stored: the default HTML
+	// escaping would turn a policy's "<" into \u003c, and a re-read of the
+	// same record after a load would then look like a changed copy.
+	rawEnc := json.NewEncoder(bw)
+	rawEnc.SetEscapeHTML(false)
+	orgs = orgs[:0]
+	for o := range m.raw {
+		orgs = append(orgs, o)
+	}
+	slices.Sort(orgs)
+	for _, o := range orgs {
+		recs := make([]RawRecord, 0, len(m.raw[o]))
+		for _, r := range m.raw[o] {
+			recs = append(recs, r)
+		}
+		slices.SortFunc(recs, func(a, b RawRecord) int {
+			if c := a.OccurredAt.Compare(b.OccurredAt); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.Key.EventID, b.Key.EventID); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.Key.Tenant, b.Key.Tenant); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Key.Source, b.Key.Source)
+		})
+		for i := range recs {
+			if err := rawEnc.Encode(snapshotLine{Kind: "raw", Org: o, Raw: &recs[i]}); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+	}
 	if err := bw.Flush(); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
@@ -727,6 +782,7 @@ func (m *Memory) Load(r io.Reader) error {
 	byEvent := map[timeline.EventKey][]timeline.Row{}
 	var order []timeline.EventKey
 	var dropped []DroppedRecord
+	var raws []RawRecord
 	for {
 		var l snapshotLine
 		if err := dec.Decode(&l); err != nil {
@@ -748,6 +804,8 @@ func (m *Memory) Load(r io.Reader) error {
 			}
 		case l.Kind == "dropped" && l.Dropped != nil && l.Dropped.Key.Org == l.Org:
 			dropped = append(dropped, *l.Dropped)
+		case l.Kind == "raw" && l.Raw != nil && l.Raw.Key.Org == l.Org:
+			raws = append(raws, *l.Raw)
 		case l.Kind == "coverage" && l.Interval != nil:
 			if err := m.AddCoverage(context.Background(), l.Org, *l.Interval); err != nil {
 				return err
@@ -766,6 +824,10 @@ func (m *Memory) Load(r io.Reader) error {
 	for i := range dropped {
 		r := &dropped[i]
 		m.setDroppedLocked(r.Key, r.Version, &r.Dropped)
+	}
+	// And after the rows, as a copy is kept only beside its event's rows.
+	for i := range raws {
+		m.setRawLocked(raws[i].Key, &raws[i])
 	}
 	m.mu.Unlock()
 	return nil

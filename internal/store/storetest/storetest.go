@@ -55,6 +55,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"TwoWritersNewerWins", testTwoWriters},
 		{"DroppedWrites", testDroppedWrites},
 		{"PruneSessions", testPruneSessions},
+		{"RawRecords", testRawRecords},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { tc.fn(t, open(t)) })
@@ -784,5 +785,143 @@ func testDroppedWrites(t *testing.T, m store.Store) {
 	}
 	if rows, _ := m.EntityRows(ctx, "o", r6.Subject); len(rows) != 0 {
 		t.Errorf("stale row left: %+v", rows)
+	}
+}
+
+// rawOf is a raw record for a batch; the store takes its key from the entry.
+func rawOf(rec, ref string) *store.RawRecord {
+	return &store.RawRecord{OccurredAt: time.Date(2026, 10, 25, 0, 0, 1, 0, time.UTC), RawRef: ref,
+		Record: json.RawMessage(rec), Bytes: len(rec)}
+}
+
+// docs/adr/0015: one redacted record per event with rows, deduplicated on
+// the event key, gone with the event's last row, never beside a dropped
+// write or a session-only record, and never another org's.
+func testRawRecords(t *testing.T, m store.Store) {
+	const v1, v2 = "aws.cloudtrail/v1+aa", "aws.cloudtrail/v2+bb"
+	row := func(tenant, id, subject string) timeline.Row {
+		r := Row(tenant, id, subject, 1)
+		r.NormalizerVersion = v1
+		return r
+	}
+	ra := row("111111111111", "e1", "arn:aws:s3:::example-a")
+	ka := ra.EventKey()
+	// Key order and spacing are the record's own: the store keeps the bytes.
+	const rec1 = `{"eventID":"e1","b":1,"a":{"z":"x","password":{"secret":true,"len":8,"fp":"fp:0000000000000000"}}}`
+	res, err := m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}, Raw: rawOf(rec1, "in.jsonl#L1")}})
+	if err != nil || res[0].Written != 1 {
+		t.Fatalf("write %+v %v", res, err)
+	}
+	got, err := m.RawRecords(ctx, "o", "e1")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("read %+v %v", got, err)
+	}
+	want := store.RawRecord{Key: ka, OccurredAt: time.Date(2026, 10, 25, 0, 0, 1, 0, time.UTC), RawRef: "in.jsonl#L1",
+		Record: json.RawMessage(rec1), Bytes: len(rec1)}
+	if mustJSON(t, got[0]) != mustJSON(t, want) || string(got[0].Record) != rec1 {
+		t.Errorf("read back\n got %s\nwant %s", mustJSON(t, got[0]), mustJSON(t, want))
+	}
+
+	// Read again from another file: the rows and the record are the same,
+	// so the first place it was read stays.
+	res, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}, Raw: rawOf(rec1, "s3://example-bucket/k.json.gz#4")}})
+	if err != nil || res[0].Written != 0 || res[0].Deduplicated != 1 {
+		t.Fatalf("re-read %+v %v", res, err)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 || got[0].RawRef != "in.jsonl#L1" {
+		t.Errorf("re-read replaced the record: %+v", got)
+	}
+	// A changed copy (a new rule set redacts more) replaces it.
+	const rec2 = `{"eventID":"e1","b":1,"a":{"simplechange_redacted":"value not stored"}}`
+	if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}, Raw: rawOf(rec2, "in2.jsonl#L9")}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 || string(got[0].Record) != rec2 || got[0].RawRef != "in2.jsonl#L9" {
+		t.Errorf("changed copy: %+v", got)
+	}
+	// Rows without a record leave the stored one.
+	if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 {
+		t.Errorf("rows without a record removed it: %+v", got)
+	}
+	// An older rule set changes nothing, the record included.
+	old := ra
+	old.NormalizerVersion = "aws.cloudtrail/v0+cc"
+	if res, _ = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: old.NormalizerVersion, Rows: []timeline.Row{old}, Raw: rawOf(rec1, "x#1")}}); res[0].SkippedOlder != 1 {
+		t.Errorf("older: %+v", res)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 || string(got[0].Record) != rec2 {
+		t.Errorf("older rule set changed the record: %+v", got)
+	}
+
+	// The same event id in another account is another record; reads are
+	// sorted by source, then account.
+	rb := row("222222222222", "e1", "arn:aws:s3:::example-b")
+	if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: rb.EventKey(), Version: v1, Rows: []timeline.Row{rb}, Raw: rawOf(`{"eventID":"e1"}`, "")}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 2 || got[0].Key.Tenant != "111111111111" || got[1].Key.Tenant != "222222222222" || got[1].RawRef != "" {
+		t.Errorf("two accounts: %+v", got)
+	}
+	// Another org, and an id with no record, read nothing.
+	for _, q := range [][2]string{{"other", "e1"}, {"o", "e9"}, {"", "e1"}} {
+		if got, err := m.RawRecords(ctx, q[0], q[1]); err != nil || len(got) != 0 {
+			t.Errorf("RawRecords(%q, %q) = %+v %v", q[0], q[1], got, err)
+		}
+	}
+	// Another org's event with the same key is that org's alone.
+	ro := ra
+	ro.OrgID = "other"
+	if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ro.EventKey(), Version: v1, Rows: []timeline.Row{ro}, Raw: rawOf(`{"org":"other"}`, "")}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 2 || string(got[0].Record) != rec2 {
+		t.Errorf("another org's write reached org o: %+v", got)
+	}
+	if got, _ = m.RawRecords(ctx, "other", "e1"); len(got) != 1 || string(got[0].Record) != `{"org":"other"}` {
+		t.Errorf("other org: %+v", got)
+	}
+
+	// A newer rule set that maps the event to no rows removes the record,
+	// and so does a dropped write that replaces the rows.
+	if res, _ = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v2}}); res[0].Removed != 1 {
+		t.Errorf("remove: %+v", res)
+	}
+	if res, _ = m.ReplaceEvents(ctx, []store.EventBatch{{Key: rb.EventKey(), Version: v2, Dropped: dropped("s3.amazonaws.com", "PutBucketAcl", "failed", 1)}}); res[0].Removed != 1 {
+		t.Errorf("dropped over rows: %+v", res)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 0 {
+		t.Errorf("records outlived their rows: %+v", got)
+	}
+	if got, _ = m.RawRecords(ctx, "other", "e1"); len(got) != 1 {
+		t.Errorf("org o's removal reached another org: %+v", got)
+	}
+	// ReplaceEvent (no record) removes it too when the event loses its rows.
+	rc := row("111111111111", "e3", "arn:aws:s3:::example-c")
+	must2(t)(m.ReplaceEvents(ctx, []store.EventBatch{{Key: rc.EventKey(), Version: v1, Rows: []timeline.Row{rc}, Raw: rawOf(`{}`, "")}}))
+	must2(t)(m.ReplaceEvent(ctx, rc.EventKey(), v2, nil))
+	if got, _ = m.RawRecords(ctx, "o", "e3"); len(got) != 0 {
+		t.Errorf("ReplaceEvent left a record without rows: %+v", got)
+	}
+
+	// A record is refused beside a dropped write, a session-only record, no
+	// rows, or when it is not JSON; the batch writes nothing.
+	rx := row("111111111111", "x1", "arn:aws:s3:::example-x")
+	kx := rx.EventKey()
+	for _, b := range []store.EventBatch{
+		{Key: kx, Version: v1, Raw: rawOf(`{}`, "")},
+		{Key: kx, Version: v1, SessionsOnly: true, Raw: rawOf(`{}`, "")},
+		{Key: kx, Version: v1, Dropped: dropped("s", "n", "failed", 1), Raw: rawOf(`{}`, "")},
+		{Key: kx, Version: v1, Rows: []timeline.Row{rx}, Raw: rawOf(`{"a":`, "")},
+		{Key: kx, Version: v1, Rows: []timeline.Row{rx}, Raw: rawOf(``, "")},
+	} {
+		if _, err := m.ReplaceEvents(ctx, []store.EventBatch{{Key: rc.EventKey(), Version: v1, Rows: []timeline.Row{rc}}, b}); err == nil {
+			t.Errorf("accepted %+v", b)
+		}
+	}
+	if rows, _ := m.EntityRows(ctx, "o", rc.Subject); len(rows) != 0 {
+		t.Errorf("a refused batch wrote: %+v", rows)
 	}
 }

@@ -20,6 +20,10 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.events_unclassified` | Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written. |
 | `ingest.events_no_rule` | Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed. |
 | `ingest.events_ignored` | Writes on the rule set's reviewed ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation). Counted, never written, and not in events_unclassified. |
+| `ingest.raw_records_kept` | Events whose redacted copy of the CloudTrail record was sent to the store with their rows, so the raw view can show what CloudTrail logged. Only events with rows: never a dropped write, a session-only record or an ignored call. Counted as each record is read, before the store write, so a re-read counts again. |
+| `ingest.raw_records_truncated` | Of raw_records_kept, copies longer than the rule set's raw_record.max_bytes that kept only their small top-level fields. |
+| `ingest.raw_record_bytes` | The kept copies' sizes in bytes, after redaction and any truncation. |
+| `ingest.raw_records_failed` | Records whose copy could not be redacted (not one JSON value): no copy was kept; the event's rows still were. |
 | `ingest.events_dropped` | Writes that produced no row (failed calls, records without a readOnly flag, AWS service events, calls no row could be built from), each stored once per event as a dropped write, with its reason, so the Unexplained page can show them beside its headline. Data events and ignored calls are not among them. Counted as each record is read, before the store write: a re-read counts again, and a failed store write is still counted. |
 | `ingest.events_unclassified_readonly_unknown` | Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |
@@ -101,6 +105,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `prune.session_partitions` | Months of STS sessions dropped (or that would be). |
 | `prune.rows_removed` | Timeline rows those months held. |
 | `prune.sessions_removed` | Sessions those months held. |
+| `prune.raw_records_removed` | Redacted CloudTrail records kept beside rows (the raw view) whose events occurred before the window start: they go with their rows. |
 | `prune.dropped_writes_removed` | Dropped-write records (writes that produced no row, shown on the Unexplained page) older than the window start. |
 | `prune.coverage_before` | Coverage intervals read, every org. |
 | `prune.coverage_after` | Coverage intervals left after merging and trimming. |

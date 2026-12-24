@@ -86,20 +86,20 @@ func (s *backfillStore) ResumeKey(ctx context.Context, scope string) (awsingest.
 
 // Object normalizes one log file's records and writes them with the trail
 // stream's new read position in one transaction.
-func (s *backfillStore) Object(ctx context.Context, scope string, raw [][]byte, pos awsingest.TrailPosition) error {
-	return s.write(ctx, scope, raw, pos)
+func (s *backfillStore) Object(ctx context.Context, scope, src string, raw [][]byte, pos awsingest.TrailPosition) error {
+	return s.write(ctx, scope, src, raw, pos)
 }
 
 // Page normalizes the page's records and writes them with the stream's new
 // cursor in one transaction.
 func (s *backfillStore) Page(ctx context.Context, scope string, raw [][]byte, oldest time.Time, done bool) error {
-	return s.write(ctx, scope, raw, backfillCursor{Oldest: oldest.UTC(), Done: done})
+	return s.write(ctx, scope, "lookupevents:"+scope, raw, backfillCursor{Oldest: oldest.UTC(), Done: done})
 }
 
-// write normalizes raw and commits it with scope's cursor c (saved as its
-// JSON) in one transaction.
-func (s *backfillStore) write(ctx context.Context, scope string, raw [][]byte, c any) error {
-	batch := s.normalizePage(raw)
+// write normalizes raw, read from src, and commits it with scope's cursor c
+// (saved as its JSON) in one transaction.
+func (s *backfillStore) write(ctx context.Context, scope, src string, raw [][]byte, c any) error {
+	batch := s.normalizePage(src, raw)
 	val, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -125,7 +125,10 @@ func (s *backfillStore) write(ctx context.Context, scope string, raw [][]byte, c
 // record that will not parse is skipped: everything here came straight from
 // CloudTrail, so a parse failure is a surprise, not the normal path, and must
 // not abort a long backfill.
-func (s *backfillStore) normalizePage(raw [][]byte) []store.EventBatch {
+//
+// Each row's raw_ref is src and the record's 1-based position in raw
+// (s3://bucket/key#3, lookupevents:<scope>#3).
+func (s *backfillStore) normalizePage(src string, raw [][]byte) []store.EventBatch {
 	now := s.now()
 	batch := make([]store.EventBatch, 0, len(raw))
 	for i, b := range raw {
@@ -134,7 +137,7 @@ func (s *backfillStore) normalizePage(raw [][]byte) []store.EventBatch {
 			continue
 		}
 		s.observe(rec)
-		rows, res := s.norm.Normalize(rec, fmt.Sprintf("backfill#%d", i), now)
+		rows, res := s.norm.Normalize(rec, fmt.Sprintf("%s#%d", src, i+1), now)
 		b, ok := ingest.EventOf(s.norm, rec, res, rows)
 		if !ok {
 			continue

@@ -62,6 +62,10 @@ type Set struct {
 	// SecretHint says how much of a secret value a hint shows. Without it
 	// a hint shows the length and fingerprint only.
 	SecretHint *secret.Policy `json:"secret_hint,omitempty"`
+	// RawRecord says how the copy of a record kept with its rows is redacted
+	// and capped (Set.RawRecord). Without it the copy is still redacted
+	// (secret fields) and capped at DefaultRawMaxBytes.
+	RawPolicy *RawRecordPolicy `json:"raw_record,omitempty"`
 
 	// NormalizerVersion is written on every row. It joins the declared
 	// version with a hash of the rule file, so any edit to the rules changes
@@ -320,6 +324,12 @@ func (s *Set) compile() error {
 		s.SecretHint = &secret.Policy{}
 	}
 	if err := s.SecretHint.Validate(); err != nil {
+		return err
+	}
+	if s.RawPolicy == nil {
+		s.RawPolicy = &RawRecordPolicy{}
+	}
+	if err := s.RawPolicy.validate(); err != nil {
 		return err
 	}
 	s.byArnResource = map[string]string{}

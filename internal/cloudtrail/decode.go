@@ -57,6 +57,7 @@ func Parse(data []byte) (*Record, error) {
 	if !bytes.Contains(data, markerLookup) && !bytes.Contains(data, markerEventBridge) {
 		var r Record
 		if json.Unmarshal(data, &r) == nil && (r.EventSource != "" || r.EventVersion != "") {
+			r.Raw = data
 			return check(&r)
 		}
 	}
@@ -87,6 +88,7 @@ func parseProbed(data []byte) (*Record, error) {
 	if err := json.Unmarshal(payload, &r); err != nil {
 		return nil, fmt.Errorf("cloudtrail: %w", err)
 	}
+	r.Raw = payload
 	return check(&r)
 }
 

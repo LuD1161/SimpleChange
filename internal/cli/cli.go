@@ -182,6 +182,12 @@ type findOpts struct {
 	fp string
 }
 
+type rawOpts struct {
+	common
+	event string
+	json  bool
+}
+
 type serveOpts struct {
 	common
 	attribFlags
@@ -271,6 +277,19 @@ func Commands() []*Command {
 				return o
 			},
 			run: runFind,
+		},
+		{
+			Name:    "timeline raw",
+			Summary: "Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3). Every field that can hold a secret was replaced by its hint (length and fp: fingerprint) or by simplechange_redacted before the record was stored: the store never holds the secret. Records are kept only for events that became changes.",
+			Example: "simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001",
+			flags: func(fs *flag.FlagSet) any {
+				o := &rawOpts{}
+				o.register(fs)
+				fs.StringVar(&o.event, "event", "", "CloudTrail eventID, as timeline show --verbose or the change page prints it (required)")
+				fs.BoolVar(&o.json, "json", false, "print the records as the API's JSON (GET /sec/change/events/{id}/raw)")
+				return o
+			},
+			run: runRaw,
 		},
 		{
 			Name: "serve",
@@ -461,6 +480,8 @@ func commonOf(o any) *common {
 	case *exportOpts:
 		return &v.common
 	case *findOpts:
+		return &v.common
+	case *rawOpts:
 		return &v.common
 	case *attributeOpts:
 		return &v.common

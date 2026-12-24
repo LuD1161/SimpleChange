@@ -13,8 +13,11 @@ import (
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 
 	"github.com/LuD1161/SimpleChange/internal/awsingest"
+	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
+	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
+	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -80,6 +83,12 @@ func TestBackfillStoreModePostgres(t *testing.T) {
 	rows, err := d.EntityRows(ctx, "local", "arn:aws:iam::111111111111:user/temp-dd28cb")
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("EntityRows = %d rows, %v; want 1", len(rows), err)
+	}
+	// The record was kept beside its row, read from the LookupEvents page
+	// of the management stream.
+	if raws, err := d.RawRecords(ctx, "local", "e115c0e8-fb9c-48d2-8b91-cce19173dc5c"); err != nil || len(raws) != 1 ||
+		raws[0].RawRef != "lookupevents:111111111111/us-east-1/management#1" || rows[0].RawRef != raws[0].RawRef {
+		t.Fatalf("raw records %+v %v (row raw_ref %q)", raws, err, rows[0].RawRef)
 	}
 	// The management stream's cursor committed, marked done.
 	mgmtScope, _ := pgstore.Scope("111111111111", "us-east-1", "management")
@@ -155,5 +164,26 @@ func TestBackfillStoreModeKeepsDroppedWrites(t *testing.T) {
 	s, err := d.DroppedWrites(ctx, "local", 10)
 	if err != nil || s.Total != 1 || s.Reasons["failed"] != 1 || len(s.Calls) != 1 || s.Calls[0].EventName != "AttachVerifiedAccessTrustProvider" {
 		t.Fatalf("dropped writes %+v %v", s, err)
+	}
+}
+
+// A trail file's records carry the object they came from and their
+// position in it, on the rows and on the kept record.
+func TestBackfillStoreRawRefNamesTheObject(t *testing.T) {
+	rec, err := os.ReadFile(filepath.Join("..", "..", "fixtures", "cloudtrail", "iam_user_key_create_user.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := []byte(`{"eventVersion":"1.10","eventID":"r0","eventTime":"2026-10-25T00:00:00Z","eventSource":"s3.amazonaws.com","eventName":"GetObject","readOnly":true,` +
+		`"awsRegion":"us-east-1","recipientAccountId":"111111111111","userIdentity":{"type":"Root","arn":"arn:aws:iam::111111111111:root"}}`)
+	norm := &normalize.Normalizer{Rules: rules.MustDefault(), Org: "local", Mode: timeline.ModeBackfill, Tel: &telemetry.Ingest{}}
+	bs := newBackfillStore(nil, norm, "local", time.Now, nil)
+	src := "s3://example-trail-bucket/AWSLogs/111111111111/CloudTrail/us-east-1/2026/10/25/f.json.gz"
+	batch := bs.normalizePage(src, [][]byte{read, []byte("{"), rec})
+	if len(batch) != 1 || batch[0].Raw == nil || batch[0].Raw.RawRef != src+"#3" || batch[0].Rows[0].RawRef != src+"#3" {
+		t.Fatalf("batch %+v", batch)
+	}
+	if norm.Tel.RawRecordsKept.Load() != 1 || norm.Tel.RawRecordBytes.Load() != uint64(len(batch[0].Raw.Record)) {
+		t.Errorf("raw telemetry: kept %d bytes %d", norm.Tel.RawRecordsKept.Load(), norm.Tel.RawRecordBytes.Load())
 	}
 }

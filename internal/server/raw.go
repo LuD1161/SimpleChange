@@ -1,0 +1,119 @@
+package server
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
+	"html/template"
+	"net/http"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/store"
+)
+
+//go:embed raw.html.tmpl
+var rawSrc string
+
+var rawTmpl = template.Must(template.New("raw").Funcs(funcs).Parse(rawSrc))
+
+// RawRecordView is one redacted source record of an event, as the raw API
+// answers it.
+type RawRecordView struct {
+	Source     string    `json:"source"`
+	Tenant     string    `json:"source_tenant"`
+	OccurredAt time.Time `json:"occurred_at"`
+	// RawRef is where SimpleChange read the record: file#L12, stdin#L3,
+	// s3://bucket/key#3 or lookupevents:<scope>#3.
+	RawRef string `json:"raw_ref,omitempty"`
+	// Bytes is the redacted record's size before any truncation.
+	Bytes     int             `json:"bytes"`
+	Truncated bool            `json:"truncated"`
+	Record    json.RawMessage `json:"record"`
+}
+
+// RawResponse is the body of GET /sec/change/events/{id}/raw.
+type RawResponse struct {
+	Org     string          `json:"org_id"`
+	ID      string          `json:"id"`
+	Records []RawRecordView `json:"records"`
+}
+
+// raw answers the redacted source records of one event of org, or a 404
+// status when it has none: another org's event and a made-up id are the
+// same not found.
+func (s *Server) raw(r *http.Request, org string) (*RawResponse, int, error) {
+	st, _ := s.opt.Source.Current()
+	id := r.PathValue("id")
+	recs, err := st.RawRecords(r.Context(), org, id)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	if len(recs) == 0 {
+		return nil, http.StatusNotFound, nil
+	}
+	resp := &RawResponse{Org: org, ID: id, Records: make([]RawRecordView, 0, len(recs))}
+	for _, rr := range recs {
+		resp.Records = append(resp.Records, viewOfRaw(&rr))
+	}
+	return resp, http.StatusOK, nil
+}
+
+func viewOfRaw(r *store.RawRecord) RawRecordView {
+	return RawRecordView{Source: r.Key.Source, Tenant: r.Key.Tenant, OccurredAt: r.OccurredAt.UTC(), RawRef: r.RawRef,
+		Bytes: r.Bytes, Truncated: r.Truncated, Record: r.Record}
+}
+
+func (s *Server) apiEventRaw(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	resp, code, err := s.raw(r, org)
+	switch {
+	case err != nil:
+		s.fail(w, code, err)
+	case code == http.StatusNotFound:
+		writeError(w, code, "not found")
+	default:
+		writeJSON(w, code, resp)
+	}
+}
+
+// rawData is what the raw template renders.
+type rawData struct {
+	Resp    *RawResponse
+	Records []rawShown
+}
+
+type rawShown struct {
+	RawRecordView
+	Pretty string
+}
+
+func (s *Server) pageEventRaw(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	resp, code, err := s.raw(r, org)
+	switch {
+	case err != nil:
+		s.badPage(w, code, err)
+		return
+	case code == http.StatusNotFound:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("Not found: no record is kept for this event. Records are kept only for changes, from the version that added this view on; re-read the input to keep them for changes ingested before.\n"))
+		return
+	}
+	d := rawData{Resp: resp}
+	for _, v := range resp.Records {
+		var b bytes.Buffer
+		if json.Indent(&b, v.Record, "", "  ") != nil {
+			b.Reset()
+			b.Write(v.Record)
+		}
+		d.Records = append(d.Records, rawShown{RawRecordView: v, Pretty: b.String()})
+	}
+	s.render(w, rawTmpl, s.opt.Now(), &d)
+}

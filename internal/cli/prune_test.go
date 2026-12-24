@@ -107,8 +107,14 @@ func pruneEndToEnd(t *testing.T, dir string) (dry, yes string) {
 	}
 	s := readSummaries(t, tel)
 	if len(s) != 2 || s[0].Prune["applied"] != 0 || s[1].Prune["applied"] != 1 || s[1].Prune["rows_removed"] != 1 ||
-		s[1].Prune["sessions_removed"] != 1 || s[1].Prune["coverage_cut"] != 1 || s[1].Prune["retention_months"] != 2 || s[1].Run.Command != "db prune" {
+		s[1].Prune["sessions_removed"] != 1 || s[1].Prune["raw_records_removed"] != 1 || s[1].Prune["coverage_cut"] != 1 || s[1].Prune["retention_months"] != 2 || s[1].Run.Command != "db prune" {
 		t.Errorf("telemetry %+v", s)
+	}
+	// The dropped month's raw record went with its row; the kept one stays.
+	for id, want := range map[string]int{"00000000-0000-4000-8000-000000000001": 1, "00000000-0000-4000-8000-000000000002": 0} {
+		if r := sc(t, "timeline", "raw", "--state", state, "--telemetry", "off", "--event", id); r.code != want {
+			t.Errorf("timeline raw %s after prune: code %d, want %d", id, r.code, want)
+		}
 	}
 	r = sc(t, "db", "prune", "--state", state, "--telemetry", "off", "--months", "2", "--yes")
 	if r.code != 0 || !strings.Contains(r.stdout, "no month is older than the window") {
@@ -124,6 +130,7 @@ func TestPruneJSONL(t *testing.T) {
 		"retention: 2 months; rows kept from 2026-09-01, sessions from 2026-08-01",
 		"would drop timeline rows of 2026-06 (1 rows)", "would drop sessions of 2026-06 (1 sessions)",
 		"coverage: 1 intervals -> 1 (merged 0, cut at the window start 1, dropped 0)", "dry run: nothing changed",
+		"would drop 1 raw CloudTrail records of those rows",
 	} {
 		if !strings.Contains(dry, want) {
 			t.Errorf("dry run lacks %q:\n%s", want, dry)

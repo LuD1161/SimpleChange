@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,11 +30,11 @@ func pruneFixture(t *testing.T, stores ...store.Store) {
 	var batch []store.EventBatch
 	for i, ts := range []time.Time{at(2024, 10, 3), at(2024, 10, 30), at(2024, 11, 15), at(2024, 12, 1), at(2025, 1, 20)} {
 		r := rowAt(fmt.Sprintf("e%d", i), "arn:aws:s3:::example-bucket", ts)
-		batch = append(batch, store.EventBatch{Key: r.EventKey(), Rows: []timeline.Row{r}})
+		batch = append(batch, store.EventBatch{Key: r.EventKey(), Rows: []timeline.Row{r}, Raw: rawAt(ts)})
 	}
 	p := rowAt("p1", "arn:aws:s3:::example-other", at(2024, 10, 4))
 	p.OrgID = "p"
-	batch = append(batch, store.EventBatch{Key: p.EventKey(), Rows: []timeline.Row{p}})
+	batch = append(batch, store.EventBatch{Key: p.EventKey(), Rows: []timeline.Row{p}, Raw: rawAt(p.OccurredAt)})
 	for i, ts := range []time.Time{at(2024, 9, 30), at(2024, 10, 31), at(2024, 11, 1), at(2024, 12, 2)} {
 		s := storetest.Session(fmt.Sprintf("s%d", i), fmt.Sprintf("ASIAEXAMPLE%d", i), 0)
 		s.IssuedAt = ts
@@ -69,6 +70,11 @@ func pruneFixture(t *testing.T, stores ...store.Store) {
 	}
 }
 
+// rawAt is a raw record of an event at ts: raw records go with their rows.
+func rawAt(ts time.Time) *store.RawRecord {
+	return &store.RawRecord{OccurredAt: ts, RawRef: "in.jsonl#L1", Record: json.RawMessage(`{"eventVersion":"1.10"}`), Bytes: 22}
+}
+
 func tableExists(t *testing.T, d *DB, name string) bool {
 	t.Helper()
 	var ok bool
@@ -96,13 +102,14 @@ func TestPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dry.Applied || dry.Rows != 4 || fmt.Sprint(dry.RowMonths) != "[{2024-09 0} {2024-10 3} {2024-11 1}]" ||
-		dry.Sessions != 2 || fmt.Sprint(dry.SessionMonths) != "[{2024-09 1} {2024-10 1}]" || dry.DroppedWrites != 3 {
+		dry.Sessions != 2 || fmt.Sprint(dry.SessionMonths) != "[{2024-09 1} {2024-10 1}]" || dry.DroppedWrites != 3 || dry.RawRecords != 4 {
 		t.Fatalf("dry run %+v", dry)
 	}
 	memDry, _ := mem.Prune(ctx, start, false)
 	// sc_ensure_month creates a month of both tables, so Postgres also
 	// lists the empty row partition of 2024-09; the counts match memory.
-	if fmt.Sprint(dry.Rows, dry.Sessions, dry.SessionMonths, dry.Coverage, dry.DroppedWrites) != fmt.Sprint(memDry.Rows, memDry.Sessions, memDry.SessionMonths, memDry.Coverage, memDry.DroppedWrites) {
+	if fmt.Sprint(dry.Rows, dry.Sessions, dry.SessionMonths, dry.Coverage, dry.DroppedWrites, dry.RawRecords) !=
+		fmt.Sprint(memDry.Rows, memDry.Sessions, memDry.SessionMonths, memDry.Coverage, memDry.DroppedWrites, memDry.RawRecords) {
 		t.Errorf("dry run differs from memory:\n%+v\n%+v", dry, memDry)
 	}
 	if !tableExists(t, d, "sc_timeline_rows_2024_10") || countRows(t, d, "o") != 5 {
@@ -128,10 +135,22 @@ func TestPrune(t *testing.T) {
 
 	admin := open(t, db.migrateURL, &Telemetry{})
 	res, err := admin.Prune(ctx, start, true, 0)
-	if err != nil || !res.Applied || res.Rows != 4 || res.Sessions != 2 || res.DroppedWrites != 3 {
+	if err != nil || !res.Applied || res.Rows != 4 || res.Sessions != 2 || res.DroppedWrites != 3 || res.RawRecords != 4 {
 		t.Fatalf("prune %+v %v", res, err)
 	}
 	memRes, _ := mem.Prune(ctx, start, true)
+	if memRes.RawRecords != 4 {
+		t.Errorf("memory pruned %d raw records, want 4", memRes.RawRecords)
+	}
+	// The raw records of the dropped months went with their rows, in both
+	// stores; the kept months' records stay.
+	for id, want := range map[[2]string]int{{"o", "e0"}: 0, {"o", "e2"}: 0, {"o", "e3"}: 1, {"o", "e4"}: 1, {"p", "p1"}: 0} {
+		a, _ := d.RawRecords(ctx, id[0], id[1])
+		b, _ := mem.RawRecords(ctx, id[0], id[1])
+		if len(a) != want || len(b) != want {
+			t.Errorf("%v: %d raw records, memory %d, want %d", id, len(a), len(b), want)
+		}
+	}
 	for _, want := range []struct {
 		name   string
 		exists bool

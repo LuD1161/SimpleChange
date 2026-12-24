@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -132,7 +133,14 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	m := NewMemory()
 	for i := 0; i < 3; i++ {
 		r := row("111111111111", fmt.Sprintf("e%d", i), fmt.Sprintf("s%d", i%2), i)
-		_, _ = m.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r})
+		var raw *RawRecord
+		if i > 0 {
+			rec := fmt.Sprintf(`{"eventID":"e%d","z":1,"a":[2],"p":"<a & b>"}`, i)
+			raw = &RawRecord{OccurredAt: r.OccurredAt, RawRef: fmt.Sprintf("in.jsonl#L%d", i), Record: json.RawMessage(rec), Bytes: len(rec), Truncated: i == 2}
+		}
+		if _, err := m.ReplaceEvents(ctx, []EventBatch{{Key: r.EventKey(), Rows: []timeline.Row{r}, Raw: raw}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	_ = m.AddCoverage(ctx, "o", timeline.Interval{From: t0, To: t0, Status: timeline.CoverageFailed, Reason: "throttled"})
@@ -160,6 +168,30 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(a.String(), `"kind":"dropped"`) {
 		t.Error("no dropped line in the snapshot")
+	}
+	// Raw records round-trip byte for byte, key order included.
+	if r, _ := n.RawRecords(ctx, "o", "e2"); len(r) != 1 || string(r[0].Record) != `{"eventID":"e2","z":1,"a":[2],"p":"<a & b>"}` || !r[0].Truncated || r[0].RawRef != "in.jsonl#L2" {
+		t.Errorf("raw record after load %+v", r)
+	}
+	if r, _ := n.RawRecords(ctx, "o", "e0"); len(r) != 0 {
+		t.Errorf("e0 has no raw record: %+v", r)
+	}
+	if !strings.Contains(a.String(), `"kind":"raw"`) {
+		t.Error("no raw line in the snapshot")
+	}
+	// A raw line whose event has no rows is not kept (a copy is kept only
+	// beside rows); one naming another org than its line is refused.
+	head := `{"schema":"` + SnapshotSchema + `"}` + "\n"
+	orphan := head + `{"kind":"raw","org":"o","raw":{"key":{"Org":"o","Source":"cloudtrail","Tenant":"111111111111","EventID":"zz"},"occurred_at":"2026-10-25T00:00:00Z","record":{},"bytes":2}}`
+	o := NewMemory()
+	if err := o.Load(strings.NewReader(orphan)); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := o.RawRecords(ctx, "o", "zz"); len(r) != 0 {
+		t.Errorf("orphan raw record kept: %+v", r)
+	}
+	if err := NewMemory().Load(strings.NewReader(strings.Replace(orphan, `"org":"o","raw"`, `"org":"p","raw"`, 1))); err == nil {
+		t.Error("a raw line of another org was accepted")
 	}
 	if err := NewMemory().Load(strings.NewReader("")); err != nil {
 		t.Errorf("empty snapshot: %v", err)

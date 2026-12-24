@@ -1,6 +1,6 @@
 {
   "source": "aws.cloudtrail",
-  "version": 14,
+  "version": 15,
   "event_name_version_suffix": {"sources": ["lambda.amazonaws.com"], "pattern": "[0-9]{6,8}(v[0-9]+)?"},
   "read_only_name_prefixes": ["Describe", "Get", "List", "Head", "Lookup", "BatchGet"],
   "ignored_calls": [
@@ -11,6 +11,17 @@
   ],
   "secret_fields": ["password", "newPassword", "oldPassword", "keyMaterial", "privateKey", "secretAccessKey", "sessionToken", "base32StringSeed", "qRCodePNG", "authenticationCode1", "authenticationCode2", "secretString", "secretBinary", "masterUserPassword"],
   "secret_hint": {"edges_min_len": 20, "last_only_min_len": 12, "chars": 4, "not_in_log_markers": ["HIDDEN_DUE_TO_SECURITY_REASONS"]},
+  "raw_record": {"max_bytes": 262144,
+                 "redact_fields": ["environment", "userData"],
+                 "redact_key_contains": ["password", "passphrase", "privateKey", "secretKey", "secretValue", "clientSecret", "apiKey", "accessToken", "refreshToken", "authToken"],
+                 "pair_name_keys": ["key", "name", "parameterKey", "parameterName", "optionName"],
+                 "pair_value_keys": ["value", "values", "parameterValue", "optionValue"],
+                 "event_fields": [
+                   {"event_source": "ssm.amazonaws.com", "event_name": "PutParameter", "fields": ["requestParameters.value"], "why": "A SecureString parameter's value. CloudTrail does not log it today; if a record ever carries it, the copy must not."},
+                   {"event_source": "apigateway.amazonaws.com", "event_name": "CreateApiKey", "fields": ["requestParameters.value", "responseElements.value"], "why": "The API key itself."},
+                   {"event_source": "apigateway.amazonaws.com", "event_name": "ImportApiKeys", "fields": ["requestParameters.body"], "why": "A file of API keys."}
+                 ],
+                 "why": "The store keeps a copy of each record that became a change, so a reader can see what CloudTrail logged. Before it is kept, every secret field (secret_fields, at any depth, any letter case, and the fields a rule's change marks secret) is replaced by the same hint a row stores. A field whose name contains one of redact_key_contains (dbPassword, keyPassphrase, clientSecret) is a secret field too, and so is the value of a name/value pair whose name is a secret field's name (a stack parameter named DbPassword). The redact_fields are replaced by a marker whatever they hold: Lambda environment variables and EC2 user data often carry credentials under names that do not look secret. A copy longer than max_bytes keeps only its small top-level fields and says what was left out."},
   "entity_types": {
     "s3_bucket": {"summary": "S3 bucket", "streams": ["management"],
                   "create_defaults": {"AccessControlPolicy": "private, the S3 default for a new bucket: the owner has FULL_CONTROL and no one else has access"}},

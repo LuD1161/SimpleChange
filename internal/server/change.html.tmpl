@@ -22,6 +22,7 @@
     <li class="change">
       {{- template "ids" .}}
       <p class="sentence">{{.Text.Sentence}}</p>
+      <p class="raw-link"><a href="/events/{{.ID}}/raw">View raw CloudTrail record</a></p>
       <p class="tags">{{range .Reasons}}<span class="tag {{.}}">{{reason .}}</span>{{end}}<span class="when" title="{{.Text.When}}">{{ago .OccurredAt}}</span></p>
       {{- if .Text.Why}}
       <ul class="why">{{range .Text.Why}}<li>{{.}}</li>{{end}}</ul>
@@ -42,7 +43,7 @@
           <dt>Identity in the record</dt><dd><code>{{.Actor.SourceIdentity}}</code>{{if .Actor.Type}} ({{.Actor.Type}}){{end}}</dd>
           <dt>API call</dt><dd><code>{{.SourceAction}}</code></dd>
           <dt>Managed in code</dt><dd>{{if eq .Attribution.ManagedInCode "yes"}}yes{{else if eq .Attribution.ManagedInCode "no"}}no{{else}}not known yet (no Terraform state read){{end}}</dd>
-          <dt>CloudTrail event</dt><dd><a href="/sec/change/events/{{.ID}}"><code>{{.ID}}</code></a> (JSON)</dd>
+          <dt>CloudTrail event</dt><dd><a href="/events/{{.ID}}/raw"><code>{{.ID}}</code></a>, the record as CloudTrail logged it with secrets replaced (<a href="/sec/change/events/{{.ID}}">changes as JSON</a>)</dd>
         </dl>
       </details>
     </li>
