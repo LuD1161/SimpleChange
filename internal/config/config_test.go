@@ -56,13 +56,29 @@ func TestInvalid(t *testing.T) {
 		`{"database":{"connect_timeout":"soon"}}`:         "connect_timeout",
 		`{"database":{"migrate_lock_timeout":"-1s"}}`:     "must be positive",
 		`{"database":{"runtime_role":"x; DROP TABLE y"}}`: "runtime_role",
+		`{"retention":{"session_grace":"0s"}}`:            "session_grace",
+		`{"retention":{"session_grace":"a day"}}`:         "session_grace",
 	} {
 		if _, err := Load(write(t, body), true); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 10 {
+	if len(Fields()) != 11 {
 		t.Error("fields")
+	}
+}
+
+func TestSessionGrace(t *testing.T) {
+	if g := (Retention{}).Grace(); g != DefaultSessionGrace {
+		t.Errorf("default: %v", g)
+	}
+	c, err := Load(write(t, Example), true)
+	if err != nil || c.Retention.Grace() != 24*time.Hour {
+		t.Fatalf("example: %v %v", c.Retention.Grace(), err)
+	}
+	c, err = Load(write(t, `{"retention":{"session_grace":"72h"}}`), true)
+	if err != nil || c.Retention.Grace() != 72*time.Hour {
+		t.Fatalf("72h: %v %v", c.Retention.Grace(), err)
 	}
 }
 

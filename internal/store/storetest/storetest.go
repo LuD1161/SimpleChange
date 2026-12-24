@@ -54,6 +54,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"InsertTwiceDeduplicates", func(t *testing.T, s store.Store) { testInsertTwice(t, s, o.Bulk) }},
 		{"TwoWritersNewerWins", testTwoWriters},
 		{"DroppedWrites", testDroppedWrites},
+		{"PruneSessions", testPruneSessions},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { tc.fn(t, open(t)) })

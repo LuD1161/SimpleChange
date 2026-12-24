@@ -46,6 +46,7 @@ type backfillOpts struct {
 	// and regions of the bucket.
 	trailAccounts csvList
 	trailRegions  csvList
+	sessionGrace  time.Duration
 }
 
 // csvList is a repeatable flag whose values may also be comma-separated.
@@ -96,6 +97,7 @@ func backfillCommand() *Command {
 			fs.StringVar(&o.trailBucket, "trail-bucket", "", "S3 bucket a trail delivers its log files to; skips trail discovery (DescribeTrails)")
 			fs.StringVar(&o.trailPrefix, "trail-prefix", "", "the trail's S3 key prefix, if it has one; used with --trail-bucket")
 			fs.StringVar(&o.trailRegion, "trail-region", "", "region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect")
+			sessionGraceFlag(fs, &o.sessionGrace)
 			fs.DurationVar(&o.trailRescan, "trail-rescan", awsingest.DefaultRescan, "store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run")
 			fs.Var(&o.trailAccounts, "trail-accounts", "trail reads: read only these 12-digit accounts' log files from the bucket (comma-separated or repeated). An organization trail's bucket holds every member account; without this flag all of them are read. Other accounts' directories are never listed")
 			fs.Var(&o.trailRegions, "trail-regions", "trail reads: read only these regions' log files (comma-separated or repeated); without this flag every region the trail holds is read. No file of another region is listed or downloaded")
@@ -209,7 +211,10 @@ func runBackfill(e *env, o any) (err error) {
 		}
 		// Coverage is claimed only once the run finished every stream, so an
 		// interrupted run under-claims rather than over-claims (ADR-0008).
-		return bs.ClaimCoverage(e.ctx)
+		if err := bs.ClaimCoverage(e.ctx); err != nil {
+			return err
+		}
+		return e.pruneSessions(&opts.common, opts.sessionGrace, db, opts.org)
 	}
 
 	w, closeOut, err := openOutput(opts.out, e.stdout)

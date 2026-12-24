@@ -49,6 +49,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	ingest mode recorded on rows: backfill or live (default "backfill")
   -org string
     	org id the rows belong to (default "local")
+  -session-grace duration
+    	how long an STS session that no stored change uses is kept after it expired, counted back from the newest event in the store; at the end of the run every other unused session is deleted (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired stays unattributed, its caller ARN still shown. 0 takes retention.session_grace from the config file (default 24h)
   -state string
     	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -stdin-format string
@@ -288,6 +290,8 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
     	an AWS region to cover with LookupEvents; repeat for several. us-east-1 is always covered (global services, including STS, log there). A trail read covers every region the trail holds
   -role-arn string
     	ARN of the read-only ingest role to assume (required; see deploy/onboarding)
+  -session-grace duration
+    	how long an STS session that no stored change uses is kept after it expired, counted back from the newest event in the store; at the end of the run every other unused session is deleted (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired stays unattributed, its caller ARN still shown. 0 takes retention.session_grace from the config file (default 24h)
   -source string
     	where to read history from: auto reads a trail's log files from S3 when CloudTrail reports a trail that delivers to S3 (or --trail-bucket names one) and its newest file in the window can be read, and otherwise walks LookupEvents; trail requires the S3 files and fails without them; lookup always walks LookupEvents (default "auto")
   -state string

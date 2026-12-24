@@ -46,3 +46,23 @@ func TestSSOPermissionSet(t *testing.T) {
 		t.Error("the key must name the user")
 	}
 }
+
+func TestSSOSignInKeyOf(t *testing.T) {
+	created := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	const issuer = "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/us-east-1/AWSReservedSSO_Admin_0123456789abcdef"
+	a := Actor{IssuerARN: issuer, OnBehalfOfUserID: "user-0001", SessionCreatedAt: created}
+	if got, want := SSOSignInKeyOf(&a), SSOSignInKey("111111111111", "Admin", "user-0001"); got != want {
+		t.Errorf("key %q, want %q", got, want)
+	}
+	for name, b := range map[string]Actor{
+		"no user":     {IssuerARN: issuer, SessionCreatedAt: created},
+		"no creation": {IssuerARN: issuer, OnBehalfOfUserID: "user-0001"},
+		"not sso":     {IssuerARN: "arn:aws:iam::111111111111:role/app", OnBehalfOfUserID: "user-0001", SessionCreatedAt: created},
+		"no permset":  {IssuerARN: "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/", OnBehalfOfUserID: "user-0001", SessionCreatedAt: created},
+		"no account":  {IssuerARN: "x:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_0123456789abcdef", OnBehalfOfUserID: "u", SessionCreatedAt: created},
+	} {
+		if got := SSOSignInKeyOf(&b); got != "" {
+			t.Errorf("%s: %q, want none", name, got)
+		}
+	}
+}

@@ -198,6 +198,34 @@ func SSOSignInKey(account, permissionSet, userID string) string {
 	return "sso-sign-in:" + account + ":" + permissionSet + ":" + userID
 }
 
+// ssoReservedRole marks the IAM Identity Center roles in a member account
+// (arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/...).
+const ssoReservedRole = ":role/aws-reserved/sso.amazonaws.com/"
+
+// SSOSignInKeyOf returns the SSOSignInKey an Identity Center session's calls
+// look their sign-in up under, or "" when a is not such a session (no
+// onBehalfOf user, no creation time, or an issuer that is not an Identity
+// Center role). Attribution joins by it, and session pruning keeps the
+// sign-ins it can reach, so both use this one definition.
+func SSOSignInKeyOf(a *Actor) string {
+	if a.OnBehalfOfUserID == "" || a.SessionCreatedAt.IsZero() || !strings.Contains(a.IssuerARN, ssoReservedRole) {
+		return ""
+	}
+	account := ""
+	if p := strings.Split(a.IssuerARN, ":"); len(p) >= 5 {
+		account = p[4]
+	}
+	role := ""
+	if i := strings.LastIndexByte(a.IssuerARN, '/'); i >= 0 {
+		role = a.IssuerARN[i+1:]
+	}
+	ps := SSOPermissionSet(role)
+	if account == "" || ps == "" {
+		return ""
+	}
+	return SSOSignInKey(account, ps, a.OnBehalfOfUserID)
+}
+
 // Session is one successful STS call that issued temporary credentials: a
 // stored fact, like a Row. Later calls signed with AccessKeyID belong to it,
 // so attribution can walk from a change to whoever started the session, in

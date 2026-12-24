@@ -2,7 +2,6 @@ package attrib
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -47,14 +46,12 @@ const (
 // the record's own console signal decides, exactly as without the
 // management account's trail. Each session is looked up once per engine.
 func (e *Engine) ssoSignIn(a *timeline.Actor) signIn {
-	if a.OnBehalfOfUserID == "" || a.SessionCreatedAt.IsZero() || !strings.Contains(a.IssuerARN, ssoReserved) {
+	key := timeline.SSOSignInKeyOf(a)
+	if key == "" {
 		return signIn{}
 	}
 	account, ps := accountOf(a.IssuerARN), timeline.SSOPermissionSet(roleName(a.IssuerARN))
-	if account == "" || ps == "" {
-		return signIn{}
-	}
-	ck := signInCacheKey{key: timeline.SSOSignInKey(account, ps, a.OnBehalfOfUserID), created: a.SessionCreatedAt}
+	ck := signInCacheKey{key: key, created: a.SessionCreatedAt}
 	e.signInMu.Lock()
 	si, ok := e.signIns[ck]
 	e.signInMu.Unlock()

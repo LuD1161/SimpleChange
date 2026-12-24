@@ -112,6 +112,10 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
 
 A later write to a dropped month creates its partition again. A process that ran while its month was dropped (a long `serve` or ingest) still believes that month exists and would write the row to the `DEFAULT` partition, which `store.default_partition_rows` reports; ingest does not normally write months older than the window.
 
+### Unused sessions
+
+Apart from `db prune`, every `timeline ingest` and store-mode `backfill` that finishes deletes, for its organisation, the rows of `sc_sts_sessions` that no stored change can use and that expired more than `--session-grace` (default 24h, config `retention.session_grace`) before the organisation's newest event. It runs in one transaction under the organisation's writer lock, as the runtime role (`DELETE` by primary key, in batches of 5,000), and bumps the generation when it deleted anything. Which sessions are kept, and why, is in [ADR-0015](adr/0015-prune-unused-sessions.md); the counts are in telemetry under `store.session_prune`. The sessions are derived from the trail, so reading the same files again restores them.
+
 Without a database URL, `db prune` applies the same retention to the JSONL snapshot at `--state` (same window, same session lag, same coverage trim), under the state lock.
 
 The run's telemetry line has a `prune` object: whether it applied, the window, row and session months dropped, rows, sessions and dropped writes removed, coverage intervals before and after with how many were merged, cut and dropped, and its duration ([telemetry.md](telemetry.md)).
