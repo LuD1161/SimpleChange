@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/LuD1161/SimpleChange/internal/attrib"
+	"github.com/LuD1161/SimpleChange/internal/awsenvtest"
 )
 
 const (
@@ -312,8 +313,11 @@ func TestS3(t *testing.T) {
 }
 
 func TestDefaultS3(t *testing.T) {
-	t.Setenv("AWS_CONFIG_FILE", "testdata/nope")
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "testdata/nope")
+	// The developer's own AWS_PROFILE (or any AWS_ variable) must not reach
+	// the SDK: a profile missing from the test's config file fails the load.
+	t.Setenv("AWS_PROFILE", "developer-profile-not-in-the-test-config")
+	t.Setenv("AWS_DEFAULT_PROFILE", "developer-profile-not-in-the-test-config")
+	awsenvtest.Isolate(t)
 	c, err := DefaultS3(context.Background(), "eu-west-1")
 	if err != nil || c == nil {
 		t.Fatalf("%v %v", c, err)
