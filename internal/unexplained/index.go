@@ -43,6 +43,10 @@ type Actor struct {
 	Type             string `json:"type,omitempty"`
 	AssertedIdentity string `json:"asserted_identity,omitempty"`
 	IssuerARN        string `json:"issuer_arn,omitempty"`
+	// InvokedBy is the AWS service that sent the call (userIdentity.invokedBy);
+	// AccountID the account of an AWSAccount identity, which has no ARN.
+	InvokedBy string `json:"invoked_by,omitempty"`
+	AccountID string `json:"account_id,omitempty"`
 }
 
 // Index holds one org's changes, newest first. It is built from a store
@@ -110,7 +114,8 @@ func newChange(r *timeline.Row, a *Attribution, minConfidence string, rs *rules.
 		Account: r.SourceTenant, Region: r.SourceRegion, OccurredAt: r.OccurredAt.UTC(),
 		Action: r.Action, SourceAction: r.SourceAction,
 		Actor: Actor{SourceIdentity: r.Actor.SourceIdentity, Type: r.Actor.Type,
-			AssertedIdentity: r.Actor.AssertedIdentity, IssuerARN: r.Actor.IssuerARN},
+			AssertedIdentity: r.Actor.AssertedIdentity, IssuerARN: r.Actor.IssuerARN,
+			InvokedBy: r.Actor.InvokedBy, AccountID: r.Actor.AccountID},
 		Attribution: *a,
 	}
 	if c.Attribution.Evidence == nil {

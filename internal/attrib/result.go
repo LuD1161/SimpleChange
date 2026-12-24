@@ -163,6 +163,7 @@ const (
 	ReasonSelfAssertedSession = "self_asserted_session_name" // a role session whose only identity is a name the caller chose
 	ReasonIAMUserNoOwner      = "iam_user_no_owner"          // an IAM user (or a session it issued) with no owner tag
 	ReasonCrossAccount        = "cross_account_caller"       // another account called; its records are not here
+	ReasonServiceForAccount   = "aws_service_for_account"    // an AWS service called for an account; who started it is not in the record
 	ReasonChainUnattributed   = "chain_origin_unattributed"  // the session chain leads to an unattributed caller
 	ReasonChainTooDeep        = "chain_too_deep"             // more session hops than the engine walks
 	ReasonNoIdentity          = "no_identity"                // the record carries no usable identity
@@ -174,7 +175,8 @@ const (
 var ReasonDocs = map[string]string{
 	ReasonSelfAssertedSession: "A role session whose only identity is the session name, which whoever assumed the role chose, and no AssumeRole record for its key was read. The name is shown as evidence, never as the actor.",
 	ReasonIAMUserNoOwner:      "An IAM user, or a session it issued, with no owner or email tag. Display-name tags are not read as a person.",
-	ReasonCrossAccount:        "Another AWS account made the call (identity type AWSAccount); its own records are not in the data read.",
+	ReasonCrossAccount:        "Another AWS account made the call (identity type AWSAccount, no invokedBy); its own records are not in the data read. The evidence names the account whose CloudTrail would show who acted.",
+	ReasonServiceForAccount:   "An AWS service made the call for an account (identity type AWSAccount with userIdentity.invokedBy naming the service, as CloudFormation StackSets do when they assume the execution role). The record names only the service and the account, so who started the service's operation is not known; the service is not shown as the actor.",
 	ReasonChainUnattributed:   "The session chain was walked back to a caller that is itself unattributed.",
 	ReasonChainTooDeep:        "More than 5 session hops, or a loop: the walk stops.",
 	ReasonNoIdentity:          "The record carries no identity type.",
@@ -182,7 +184,7 @@ var ReasonDocs = map[string]string{
 }
 
 // Reasons lists every unattributed reason.
-var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCrossAccount, ReasonChainUnattributed,
+var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCrossAccount, ReasonServiceForAccount, ReasonChainUnattributed,
 	ReasonChainTooDeep, ReasonNoIdentity, ReasonNoRule}
 
 // RuleDocs says what each rule matches and the confidence it gives, for

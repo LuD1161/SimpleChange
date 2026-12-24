@@ -25,7 +25,8 @@ The engine tries these rules in order; the first that matches decides. Why they 
 |---|---|
 | `self_asserted_session_name` | A role session whose only identity is the session name, which whoever assumed the role chose, and no AssumeRole record for its key was read. The name is shown as evidence, never as the actor. |
 | `iam_user_no_owner` | An IAM user, or a session it issued, with no owner or email tag. Display-name tags are not read as a person. |
-| `cross_account_caller` | Another AWS account made the call (identity type AWSAccount); its own records are not in the data read. |
+| `cross_account_caller` | Another AWS account made the call (identity type AWSAccount, no invokedBy); its own records are not in the data read. The evidence names the account whose CloudTrail would show who acted. |
+| `aws_service_for_account` | An AWS service made the call for an account (identity type AWSAccount with userIdentity.invokedBy naming the service, as CloudFormation StackSets do when they assume the execution role). The record names only the service and the account, so who started the service's operation is not known; the service is not shown as the actor. |
 | `chain_origin_unattributed` | The session chain was walked back to a caller that is itself unattributed. |
 | `chain_too_deep` | More than 5 session hops, or a loop: the walk stops. |
 | `no_identity` | The record carries no identity type. |

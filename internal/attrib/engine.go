@@ -309,7 +309,7 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 	case "FederatedUser":
 		return e.iamUser(a.IssuerARN, "federated user "+a.SourceIdentity+" was issued by "+a.IssuerARN)
 	case "AWSAccount":
-		return unattributed(ReasonCrossAccount, "another account ("+firstNonEmpty(a.SourceIdentity, "unnamed")+") made the call; the record names only that account")
+		return awsAccount(a)
 	case "AssumedRole":
 		if a.AssertedIdentity != "" {
 			ev := []string{fmt.Sprintf("role session name %q was chosen by whoever assumed %s; it is not evidence of who that was", a.AssertedIdentity, a.IssuerARN)}
@@ -324,6 +324,37 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 	return unattributed(ReasonNoRule, "no rule covers identity type "+a.Type+" ("+a.SourceIdentity+")")
 }
 
+// awsAccount is the result for identity type AWSAccount. With invokedBy
+// naming an AWS service, the service made the call for the account (a
+// StackSet operation assuming its execution role); otherwise another
+// account did. Either way the record does not say who started it.
+func awsAccount(a *timeline.Actor) Result {
+	acct := firstNonEmpty(a.AccountID, accountOfPrincipal(a.SourceIdentity))
+	if svc := a.InvokedBy; awsServicePrincipal(svc) {
+		forWhom := "an account the record does not name"
+		if acct != "" {
+			forWhom = "account " + acct
+		}
+		return unattributed(ReasonServiceForAccount,
+			fmt.Sprintf("the AWS service %s made the call for %s (identity type AWSAccount, userIdentity.invokedBy %s)", ServiceName(svc), forWhom, svc),
+			"the record names only the service and the account, so who started the "+ServiceName(svc)+" operation is not known")
+	}
+	if acct == "" {
+		return unattributed(ReasonCrossAccount, "another account ("+firstNonEmpty(a.SourceIdentity, "unnamed")+") made the call; the record names only that account")
+	}
+	return unattributed(ReasonCrossAccount, "another account ("+acct+") made the call; the record names only that account",
+		"account "+acct+"'s own CloudTrail records would show who in that account made the call: load them to attribute it")
+}
+
+// accountOfPrincipal returns a principal id that is an account id (12
+// digits), or "".
+func accountOfPrincipal(p string) string {
+	if len(p) == 12 && strings.Trim(p, "0123456789") == "" {
+		return p
+	}
+	return ""
+}
+
 // viaService records, on a result, that an AWS service made the call with
 // the caller's credentials (userIdentity.invokedBy). It adds a field and
 // evidence only: the actor, rule, confidence and unattributed reason stay
@@ -335,6 +366,10 @@ func viaService(r *Result, a *timeline.Actor) {
 		return
 	}
 	r.InvokedBy = svc
+	if a.Type == "AWSAccount" {
+		// awsAccount's evidence already says the service called.
+		return
+	}
 	who := firstNonEmpty(a.SourceIdentity, "the caller")
 	ev := fmt.Sprintf("the call was made through %s (userIdentity.invokedBy is %s), with the credentials of %s", ServiceName(svc), svc, who)
 	if r.Attributed() {

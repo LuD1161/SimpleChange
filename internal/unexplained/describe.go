@@ -121,6 +121,15 @@ func identityText(a *Actor) string {
 		return s
 	case "AWSService":
 		return "an AWS service"
+	case "AWSAccount":
+		acct := "an account the record does not name"
+		if a.AccountID != "" {
+			acct = "account " + a.AccountID
+		}
+		if a.InvokedBy != "" {
+			return "the AWS service " + a.InvokedBy + " acting for " + acct
+		}
+		return "another AWS account (" + strings.TrimPrefix(acct, "account ") + ")"
 	}
 	if a.SourceIdentity == "" {
 		return "an unnamed identity"
@@ -218,6 +227,7 @@ var unattributedWords = map[string]string{
 	attrib.ReasonSelfAssertedSession: "the only name on the session is one the caller chose",
 	attrib.ReasonIAMUserNoOwner:      "it is an IAM user with no owner tag naming a person",
 	attrib.ReasonCrossAccount:        "the caller is in another AWS account, whose records are not read here",
+	attrib.ReasonServiceForAccount:   "an AWS service made the call for an account, and the record does not say who started that service's operation",
 	attrib.ReasonChainUnattributed:   "the chain of role sessions leads back to a caller nobody is linked to",
 	attrib.ReasonChainTooDeep:        "the chain of role sessions is longer than attribution follows",
 	attrib.ReasonNoIdentity:          "the record carries no usable identity",

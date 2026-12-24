@@ -237,6 +237,9 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 		// made the call with that identity's credentials.
 		a.InvokedBy = ui.InvokedBy
 	}
+	if ui.Type == "AWSAccount" {
+		a.AccountID = ui.AccountID
+	}
 	if ob := ui.OnBehalfOf; ob != nil {
 		a.OnBehalfOfUserID, a.IdentityStoreARN = ob.UserID, ob.IdentityStoreArn
 		if ob.UserID != "" {

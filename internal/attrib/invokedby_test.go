@@ -105,3 +105,70 @@ func TestActorOfInvokedBy(t *testing.T) {
 		t.Fatalf("aws service: %+v", a)
 	}
 }
+
+// TestAWSAccountCaller: an AWSAccount identity with invokedBy naming an AWS
+// service is that service acting for the account (a StackSet assuming its
+// execution role), not "another account"; a real cross-account caller
+// keeps that wording and names the account whose logs would show who.
+func TestAWSAccountCaller(t *testing.T) {
+	svc := New(Options{}).Attribute(Input{OccurredAt: t0, Actor: timeline.Actor{Type: "AWSAccount",
+		SourceIdentity: "cloudformation.amazonaws.com", InvokedBy: "cloudformation.amazonaws.com", AccountID: "222222222222"}})
+	ev := strings.Join(svc.Evidence, "\n")
+	if svc.Attributed() || svc.Unattributed != ReasonServiceForAccount || svc.InvokedBy != "cloudformation.amazonaws.com" || svc.Path != PathAWSService {
+		t.Fatalf("service for account: %+v", svc)
+	}
+	if strings.Contains(ev, "another account") || !strings.Contains(ev, "the AWS service CloudFormation made the call for account 222222222222") ||
+		!strings.Contains(ev, "who started the CloudFormation operation is not known") {
+		t.Fatalf("evidence:\n%s", ev)
+	}
+	noAcct := awsAccount(&timeline.Actor{Type: "AWSAccount", InvokedBy: "cloudformation.amazonaws.com"})
+	if !strings.Contains(noAcct.Evidence[0], "for an account the record does not name") {
+		t.Errorf("no account: %v", noAcct.Evidence)
+	}
+
+	cross := New(Options{}).Attribute(Input{OccurredAt: t0, Actor: timeline.Actor{Type: "AWSAccount", SourceIdentity: "AIDAEXAMPLEPRINCIPAL", AccountID: "222222222222"}})
+	ev = strings.Join(cross.Evidence, "\n")
+	if cross.Unattributed != ReasonCrossAccount || cross.InvokedBy != "" || cross.Path != PathAPI ||
+		!strings.Contains(ev, "another account (222222222222) made the call") || !strings.Contains(ev, "account 222222222222's own CloudTrail records would show who") {
+		t.Fatalf("cross account: %+v", cross)
+	}
+	// An older stored actor without account_id: a principal id that is an
+	// account id still names it; anything else keeps the old sentence.
+	if r := awsAccount(&timeline.Actor{Type: "AWSAccount", SourceIdentity: "222222222222"}); len(r.Evidence) != 2 {
+		t.Errorf("principal account: %v", r.Evidence)
+	}
+	if r := awsAccount(&timeline.Actor{Type: "AWSAccount", SourceIdentity: "AIDAEXAMPLE"}); len(r.Evidence) != 1 || !strings.Contains(r.Evidence[0], "another account (AIDAEXAMPLE)") {
+		t.Errorf("unknown principal: %v", r.Evidence)
+	}
+
+	// The same AWSAccount caller on the AssumeRole that issued a session:
+	// the change made with that session says the service, not "another
+	// account", and stays unattributed.
+	in := Input{OccurredAt: t0, Write: true, Actor: timeline.Actor{Type: "AssumedRole",
+		SourceIdentity: "arn:aws:sts::111111111111:assumed-role/stackset-exec/sess-0002", IssuerARN: "arn:aws:iam::111111111111:role/stackset-exec",
+		AssertedIdentity: "sess-0002", AccessKeyID: "ASIASTACK2"}}
+	sess := timeline.Session{Tenant: "111111111111", EventID: "assume-stack", Kind: timeline.SessionAssumeRole, AccessKeyID: "ASIASTACK2",
+		IssuedAt: t0.Add(-time.Minute), Expires: t0.Add(time.Hour), RoleARN: "arn:aws:iam::111111111111:role/stackset-exec",
+		SessionARN: "arn:aws:sts::111111111111:assumed-role/stackset-exec/sess-0002",
+		Caller:     timeline.Actor{Type: "AWSAccount", SourceIdentity: "cloudformation.amazonaws.com", InvokedBy: "cloudformation.amazonaws.com", AccountID: "222222222222"}}
+	r := New(Options{Sessions: []timeline.Session{sess}}).Attribute(in)
+	ev = strings.Join(r.Evidence, "\n")
+	if r.Attributed() || r.Unattributed != ReasonChainUnattributed || strings.Contains(ev, "another account") ||
+		!strings.Contains(ev, "the AWS service CloudFormation made the call for account 222222222222") {
+		t.Fatalf("chain to a StackSet: %+v", r)
+	}
+}
+
+// TestActorOfAccountID: the account id is kept only for an AWSAccount
+// identity, so every other row's stored facts are unchanged.
+func TestActorOfAccountID(t *testing.T) {
+	rec := &cloudtrail.Record{UserIdentity: cloudtrail.UserIdentity{Type: "AWSAccount", PrincipalID: "AIDAEXAMPLE", AccountID: "222222222222",
+		InvokedBy: "cloudformation.amazonaws.com"}}
+	if a, _ := normalize.ActorOf(rec); a.AccountID != "222222222222" || a.InvokedBy != "cloudformation.amazonaws.com" {
+		t.Fatalf("aws account: %+v", a)
+	}
+	rec.UserIdentity = cloudtrail.UserIdentity{Type: "IAMUser", ARN: "arn:aws:iam::111111111111:user/u", AccountID: "111111111111"}
+	if a, _ := normalize.ActorOf(rec); a.AccountID != "" {
+		t.Fatalf("iam user: %+v", a)
+	}
+}

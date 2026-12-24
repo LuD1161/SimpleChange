@@ -325,6 +325,13 @@ func TestDescribe(t *testing.T) {
 			[]string{"identity AIDAEXAMPLE created", "by hand in the AWS console", "Made by hand in the AWS console, not through code.", "Nobody linked: the record does not prove which person or repository acted."}},
 		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{Type: "AWSService"}, []string{"UTC, an AWS service created"}},
 		{Attribution{ActorKind: ActorUnknown}, timeline.Actor{}, []string{"an unnamed identity"}},
+		{Attribution{ActorKind: ActorUnknown, UnattributedReason: attrib.ReasonServiceForAccount}, timeline.Actor{Type: "AWSAccount", SourceIdentity: "cloudformation.amazonaws.com",
+			InvokedBy: "cloudformation.amazonaws.com", AccountID: "222222222222"},
+			[]string{"the AWS service cloudformation.amazonaws.com acting for account 222222222222 created", "an AWS service made the call for an account"}},
+		{Attribution{ActorKind: ActorUnknown, UnattributedReason: attrib.ReasonCrossAccount}, timeline.Actor{Type: "AWSAccount", SourceIdentity: "AIDAEXAMPLE", AccountID: "222222222222"},
+			[]string{"another AWS account (222222222222) created", "another AWS account, whose records are not read here"}},
+		{Attribution{ActorKind: ActorUnknown, UnattributedReason: attrib.ReasonCrossAccount}, timeline.Actor{Type: "AWSAccount", SourceIdentity: "AIDAEXAMPLE"},
+			[]string{"another AWS account (an account the record does not name) created"}},
 	}
 	for i, c := range cases {
 		ch := mk(c.a, c.actor)

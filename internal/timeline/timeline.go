@@ -138,6 +138,11 @@ type Actor struct {
 	// already SourceIdentity. It says how the change was made, never who
 	// started it.
 	InvokedBy string `json:"invoked_by,omitempty"`
+	// AccountID is userIdentity.accountId, kept only for identity type
+	// AWSAccount (a call from another account, or an AWS service acting
+	// for one), whose record names no ARN: it is the account whose own
+	// records would show who acted.
+	AccountID string `json:"account_id,omitempty"`
 }
 
 // SubjectFromErrorMessage is Row.SubjectFrom for a subject read from the
