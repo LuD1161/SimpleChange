@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/awsenvtest"
 	"github.com/LuD1161/SimpleChange/internal/awsstub"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 )
@@ -33,6 +34,7 @@ func TestBackfillCLIAssumesRoleThroughSDK(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	// Only the stub: no shared config, no instance metadata, a synthetic caller.
+	awsenvtest.Isolate(t) // nothing from the developer's own AWS environment
 	dir := t.TempDir()
 	for k, v := range map[string]string{
 		"AWS_ENDPOINT_URL":            srv.URL,

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/awsenvtest"
 	"github.com/LuD1161/SimpleChange/internal/awsstub"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/secret"
@@ -38,6 +39,7 @@ func trailStub(t *testing.T) *awsstub.Server {
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 
+	awsenvtest.Isolate(t) // nothing from the developer's own AWS environment
 	dir := t.TempDir()
 	for k, v := range map[string]string{
 		"AWS_ENDPOINT_URL":            srv.URL,

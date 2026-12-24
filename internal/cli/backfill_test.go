@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 
+	"github.com/LuD1161/SimpleChange/internal/awsenvtest"
 	"github.com/LuD1161/SimpleChange/internal/awsingest"
 )
 
@@ -159,6 +160,7 @@ func TestBackfillFullRunThroughCLI(t *testing.T) {
 }
 
 func TestAssumeRoleClientsBuildsPerRegion(t *testing.T) {
+	awsenvtest.Isolate(t) // a developer's AWS_PROFILE must not fail the config load
 	c, err := assumeRoleClients(context.Background(), "arn:aws:iam::111111111111:role/Ingest", "ext")
 	if err != nil {
 		t.Fatalf("assumeRoleClients: %v", err)
