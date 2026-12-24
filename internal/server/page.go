@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/identity"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/unexplained"
 )
@@ -27,6 +28,23 @@ var staticFS embed.FS
 
 //go:embed page.html.tmpl
 var pageSrc string
+
+//go:embed changes.html.tmpl
+var changesSrc string
+
+//go:embed change.html.tmpl
+var changeSrc string
+
+// identityKinds say, in brackets after a caller, what kind of principal the
+// record names (identity.Kind*).
+var identityKinds = map[string]string{
+	identity.KindAssumedRole:   "a session of an IAM role",
+	identity.KindIAMUser:       "an IAM user",
+	identity.KindRoot:          "the account root user",
+	identity.KindFederatedUser: "a federated user",
+	identity.KindAWSService:    "an AWS service",
+	identity.KindAWSAccount:    "an AWS account, whose own CloudTrail shows who acted",
+}
 
 var reasonLabels = map[unexplained.Reason]string{
 	unexplained.ReasonClickOps:      "Made in the console",
@@ -44,7 +62,7 @@ var dropReasonLabels = map[string]string{
 	normalize.DropNoRuleOff:       "have no rule, and this rule set keeps no rows for such calls",
 }
 
-var pageTmpl = template.Must(template.New("page").Funcs(template.FuncMap{
+var funcs = template.FuncMap{
 	"pct": func(f float64) string { return fmt.Sprintf("%.0f%%", math.Floor(f*100)) },
 	"pctp": func(f *float64) string {
 		if f == nil {
@@ -69,7 +87,13 @@ var pageTmpl = template.Must(template.New("page").Funcs(template.FuncMap{
 		}
 		return (time.Duration(*ms) * time.Millisecond).Round(time.Second).String()
 	},
-}).Parse(pageSrc))
+	"kind": func(k string) string { return identityKinds[k] },
+}
+
+var (
+	pageTmpl    = template.Must(template.Must(template.New("page").Funcs(funcs).Parse(pageSrc)).Parse(changeSrc))
+	changesTmpl = template.Must(template.Must(template.New("changes").Funcs(funcs).Parse(changesSrc)).Parse(changeSrc))
+)
 
 // pageData is what the template renders.
 type pageData struct {
@@ -98,13 +122,7 @@ func (s *Server) pageUnexplained(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, c, code, err := s.list(r, org)
 	if err != nil {
-		if code >= 500 {
-			s.opt.Log.Error("page failed", "err", err)
-			err = fmt.Errorf("internal error")
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(code)
-		_, _ = fmt.Fprintf(w, "Bad request: %v\n", err)
+		s.badPage(w, code, err)
 		return
 	}
 	now := s.opt.Now()
@@ -138,21 +156,81 @@ func (s *Server) pageUnexplained(w http.ResponseWriter, r *http.Request) {
 		q.Set("cursor", resp.NextCursor)
 		d.NextURL = (&url.URL{Path: "/unexplained", RawQuery: q.Encode()}).String()
 	}
-	tmpl, err := pageTmpl.Clone()
+	if s.render(w, pageTmpl, now, &d) {
+		s.noteShown(org, "page", c, len(resp.Groups))
+	}
+}
+
+// render executes a page template with the request's clock and writes it.
+func (s *Server) render(w http.ResponseWriter, t *template.Template, now time.Time, data any) bool {
+	tmpl, err := t.Clone()
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
-		return
+		return false
 	}
 	tmpl.Funcs(template.FuncMap{"ago": func(t any) string { return unexplained.Ago(now, timeOf(t)) }})
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, &d); err != nil {
+	if err := tmpl.Execute(&buf, data); err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
-		return
+		return false
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(buf.Bytes())
-	s.noteShown(org, "page", c, len(resp.Groups))
+	return true
+}
+
+// changesData is what the changes template renders.
+type changesData struct {
+	Resp     *ChangesResponse
+	Title    string
+	FromDate string
+	ToDate   string
+	NextURL  string
+}
+
+func (s *Server) pageChanges(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	resp, code, err := s.changes(r, org)
+	if err != nil {
+		s.badPage(w, code, err)
+		return
+	}
+	d := changesData{Resp: resp, Title: "All changes"}
+	switch f := resp.Filters; {
+	case f.Identity != "" && f.Resource != "":
+		d.Title = "Changes by " + f.Identity + " to " + f.Resource
+	case f.Identity != "":
+		d.Title = "Changes by " + f.Identity
+	case f.Resource != "":
+		d.Title = "Changes to " + f.Resource
+	}
+	if f := resp.Filters.From; f != nil {
+		d.FromDate = f.Format(time.DateOnly)
+	}
+	if t := resp.Filters.To; t != nil {
+		d.ToDate = t.Add(-24 * time.Hour).Format(time.DateOnly)
+	}
+	if resp.NextCursor != "" {
+		q := r.URL.Query()
+		q.Set("cursor", resp.NextCursor)
+		d.NextURL = (&url.URL{Path: "/changes", RawQuery: q.Encode()}).String()
+	}
+	s.render(w, changesTmpl, s.opt.Now(), &d)
+}
+
+// badPage answers a page request that failed.
+func (s *Server) badPage(w http.ResponseWriter, code int, err error) {
+	if code >= 500 {
+		s.opt.Log.Error("page failed", "err", err)
+		err = fmt.Errorf("internal error")
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = fmt.Fprintf(w, "Bad request: %v\n", err)
 }
 
 var staticTypes = map[string]string{".svg": "image/svg+xml", ".css": "text/css; charset=utf-8"}

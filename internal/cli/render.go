@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LuD1161/SimpleChange/internal/attrib"
+	"github.com/LuD1161/SimpleChange/internal/identity"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
@@ -209,10 +210,13 @@ func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 	if row.SubjectFrom == timeline.SubjectFromErrorMessage {
 		fmt.Fprintf(b, "%starget from the error message: the record has no request parameters\n", ind)
 	}
-	actor := "by " + row.Actor.SourceIdentity + "  [" + actorText(&rv.Actor) + "]"
+	// The identity the record states comes first; the bracket is the
+	// reading of it (resolution or attribution).
+	by := "by " + safe(callerText(&row.Actor, row.SourceTenant))
+	actor := by + "  [" + actorText(&rv.Actor) + "]"
 	who, attributed := r.o.who[row.SourceEventID]
 	if attributed {
-		actor = "by " + safe(row.Actor.SourceIdentity) + "  [" + attribText(&who) + "]"
+		actor = by + "  [" + attribText(&who) + "]"
 	}
 	if r.o.verbose || actor != r.lastActor {
 		fmt.Fprintf(b, "%s%s\n", ind, actor)
@@ -249,6 +253,29 @@ func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 		}
 		fmt.Fprintf(b, "%s%s\n", ind, note)
 	}
+}
+
+// callerText is the caller as the record states it: its ARN, then, for a
+// role session, the role the session came from (marked when the record did
+// not give the role's path), or the account an AWSAccount caller names.
+func callerText(a *timeline.Actor, tenant string) string {
+	id := identity.Of(a, "", tenant) // the key, the only use of the partition, is not printed
+	switch {
+	case id.RoleARN != "" && id.RolePathKnown:
+		return a.SourceIdentity + " (role " + id.RoleARN + ")"
+	case id.RoleARN != "":
+		return a.SourceIdentity + " (role " + id.RoleARN + ", path not in the record)"
+	case id.Kind == identity.KindAWSAccount && a.AccountID != "":
+		through := a.InvokedBy
+		if through == "" {
+			through = a.SourceIdentity
+		}
+		if through == "" || through == a.AccountID {
+			return "account " + a.AccountID
+		}
+		return "account " + a.AccountID + " (through " + through + ")"
+	}
+	return a.SourceIdentity
 }
 
 // identity prints what --verbose adds about a row: the record's identity

@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/entitykey"
+	"github.com/LuD1161/SimpleChange/internal/identity"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -18,8 +21,13 @@ import (
 // Change is one successful change with its attribution and the plain-language
 // text the page shows. Failed calls are not changes and never appear.
 type Change struct {
-	ID           string      `json:"id"` // the source event id: GET /sec/change/events/{id}
-	Subject      string      `json:"subject"`
+	ID      string `json:"id"` // the source event id: GET /sec/change/events/{id}
+	Subject string `json:"subject"`
+	// ResourceARN is the changed resource's ARN, the source of truth for
+	// what changed: the subject with its IAM path when the record gave one.
+	// Empty when the resource has no AWS ARN (an access key, or a call with
+	// no rule that names no resource).
+	ResourceARN  string      `json:"resource_arn,omitempty"`
 	EntityKey    string      `json:"entity_key"`
 	EntityType   string      `json:"entity_type"`
 	Account      string      `json:"account"`
@@ -47,6 +55,18 @@ type Actor struct {
 	// AccountID the account of an AWSAccount identity, which has no ARN.
 	InvokedBy string `json:"invoked_by,omitempty"`
 	AccountID string `json:"account_id,omitempty"`
+	// CallerARN is the caller's ARN exactly as the record gives it: for a
+	// role session, the session ARN. RoleARN is the role a session came
+	// from; RolePathUnknown says its IAM path was not in the record, so
+	// the ARN is name-only. Identity is the key every change by the same
+	// principal shares (package identity), and IdentityKind what kind of
+	// principal it is. These are read from the record, never from
+	// attribution.
+	CallerARN       string `json:"caller_arn,omitempty"`
+	RoleARN         string `json:"role_arn,omitempty"`
+	RolePathUnknown bool   `json:"role_path_unknown,omitempty"`
+	Identity        string `json:"identity,omitempty"`
+	IdentityKind    string `json:"identity_kind"`
 }
 
 // Index holds one org's changes, newest first. It is built from a store
@@ -57,6 +77,8 @@ type Index struct {
 	MinConfidence string
 	changes       []Change // every successful change, newest first
 	byEvent       map[string][]int
+	byIdentity    map[string][]int // Actor.Identity and Actor.CallerARN to changes, newest first
+	byEntity      map[string][]int // entity key to changes, newest first
 	unexplained   int
 	noRule        int
 	noRuleUnexpl  int
@@ -71,7 +93,8 @@ func Build(ctx context.Context, st store.Store, rs *rules.Set, org string, at At
 	if err != nil {
 		return nil, fmt.Errorf("unexplained: %w", err)
 	}
-	ix := &Index{Org: org, MinConfidence: minConfidence, byEvent: map[string][]int{}}
+	ix := &Index{Org: org, MinConfidence: minConfidence, byEvent: map[string][]int{},
+		byIdentity: map[string][]int{}, byEntity: map[string][]int{}}
 	for _, s := range subjects {
 		rows, err := st.EntityRows(ctx, org, s)
 		if err != nil {
@@ -93,7 +116,15 @@ func Build(ctx context.Context, st store.Store, rs *rules.Set, org string, at At
 		return cmp.Or(b.OccurredAt.Compare(a.OccurredAt), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Subject, b.Subject))
 	})
 	for i := range ix.changes {
-		ix.byEvent[ix.changes[i].ID] = append(ix.byEvent[ix.changes[i].ID], i)
+		c := &ix.changes[i]
+		ix.byEvent[c.ID] = append(ix.byEvent[c.ID], i)
+		ix.byEntity[c.EntityKey] = append(ix.byEntity[c.EntityKey], i)
+		if k := c.Actor.Identity; k != "" {
+			ix.byIdentity[k] = append(ix.byIdentity[k], i)
+		}
+		if k := c.Actor.CallerARN; k != "" && k != c.Actor.Identity {
+			ix.byIdentity[k] = append(ix.byIdentity[k], i)
+		}
 		unexpl := len(ix.changes[i].Reasons) > 0
 		if unexpl {
 			ix.unexplained++
@@ -109,13 +140,16 @@ func Build(ctx context.Context, st store.Store, rs *rules.Set, org string, at At
 }
 
 func newChange(r *timeline.Row, a *Attribution, minConfidence string, rs *rules.Set) Change {
+	id := identity.Of(&r.Actor, partitionOf(r), r.SourceTenant)
 	c := Change{
-		ID: r.SourceEventID, Subject: r.Subject, EntityKey: r.EntityKey, EntityType: r.EntityType,
+		ID: r.SourceEventID, Subject: r.Subject, ResourceARN: resourceARN(r), EntityKey: r.EntityKey, EntityType: r.EntityType,
 		Account: r.SourceTenant, Region: r.SourceRegion, OccurredAt: r.OccurredAt.UTC(),
 		Action: r.Action, SourceAction: r.SourceAction,
 		Actor: Actor{SourceIdentity: r.Actor.SourceIdentity, Type: r.Actor.Type,
 			AssertedIdentity: r.Actor.AssertedIdentity, IssuerARN: r.Actor.IssuerARN,
-			InvokedBy: r.Actor.InvokedBy, AccountID: r.Actor.AccountID},
+			InvokedBy: r.Actor.InvokedBy, AccountID: r.Actor.AccountID,
+			CallerARN: id.CallerARN, RoleARN: id.RoleARN, RolePathUnknown: id.RoleARN != "" && !id.RolePathKnown,
+			Identity: id.Key, IdentityKind: id.Kind},
 		Attribution: *a,
 	}
 	if c.Attribution.Evidence == nil {
@@ -144,6 +178,27 @@ func newChange(r *timeline.Row, a *Attribution, minConfidence string, rs *rules.
 	}
 	c.Text = Describe(&c, rs)
 	return c
+}
+
+// partitionOf is the partition of the call: the caller's ARN's, else the
+// subject's; "" (the default partition) when neither is an ARN.
+func partitionOf(r *timeline.Row) string {
+	if p := identity.PartitionOf(r.Actor.SourceIdentity); p != "" {
+		return p
+	}
+	return identity.PartitionOf(r.Subject)
+}
+
+// resourceARN is the row's subject as an ARN, with the IAM path the record
+// gave, or "" when the subject is not an AWS resource ARN: an access key id,
+// or the account-scoped subject of a no-rule call that names no resource
+// (arn:...:simplechange:..., not an AWS service).
+func resourceARN(r *timeline.Row) string {
+	p := strings.SplitN(r.Subject, ":", 6)
+	if len(p) != 6 || p[0] != "arn" || p[2] == rules.NoRuleNamespace {
+		return ""
+	}
+	return entitykey.WithIAMPath(r.Subject, r.SubjectPath)
 }
 
 // Counts are the headline numbers of an org.
@@ -341,4 +396,144 @@ func clamp(v, def, maxV int) int {
 		return def
 	}
 	return min(v, maxV)
+}
+
+// ChangeQuery selects changes, explained or not, by who made them or what
+// they changed: the activity of one identity, or the timeline of one
+// resource.
+type ChangeQuery struct {
+	// Identity is an identity key (Actor.Identity), a caller ARN as the
+	// record gives it, or any ARN of the principal: a role or user ARN with
+	// or without its path, or a role session ARN, which then selects that
+	// one session.
+	Identity string
+	// Resource is a resource ARN (with or without its IAM path), a subject
+	// exactly as the source names it, or an entity key.
+	Resource string
+	Account  string    // source tenant (AWS account id)
+	From, To time.Time // occurred_at in [From, To); zero means open
+	Limit    int
+	Cursor   string
+}
+
+// ChangeQuery limits.
+const (
+	DefaultChangeLimit = 100
+	MaxChangeLimit     = 500
+)
+
+// ChangePage is one page of changes, newest first.
+type ChangePage struct {
+	Changes []Change `json:"changes"`
+	// Matched counts every change the filters keep, over all pages.
+	Matched    int    `json:"matched"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+type changeCursor struct {
+	At      int64  `json:"t"`
+	ID      string `json:"i"`
+	Subject string `json:"s"`
+}
+
+// changeOrder compares a cursor position with c in the index order (newest
+// first, then id, then subject): zero or more means c is at or before the
+// cursor, so a previous page already listed it.
+func changeOrder(at int64, id, subject string, c *Change) int {
+	return cmp.Or(cmp.Compare(c.OccurredAt.UnixNano(), at), cmp.Compare(id, c.ID), cmp.Compare(subject, c.Subject))
+}
+
+// identityCandidates returns the index positions an identity filter can
+// match, newest first; nil when it matches none.
+func (ix *Index) identityCandidates(v string) []int {
+	if v == "" {
+		return nil
+	}
+	if idx, ok := ix.byIdentity[v]; ok {
+		return idx
+	}
+	if strings.HasPrefix(v, "arn:") {
+		// A role or user ARN with its path, or a session ARN never seen
+		// as a caller: match the principal's key.
+		return ix.byIdentity[identity.KeyOfARN(v)]
+	}
+	return nil
+}
+
+func (ix *Index) resourceCandidates(v string) []int {
+	if idx, ok := ix.byEntity[v]; ok {
+		return idx
+	}
+	if strings.HasPrefix(v, "arn:") {
+		nameOnly, _, _ := entitykey.SplitIAMPath(v)
+		if k, err := entitykey.AWS(nameOnly); err == nil {
+			return ix.byEntity[k]
+		}
+	}
+	// A subject spelled as the source names it, which may not be an ARN.
+	var out []int
+	for i := range ix.changes {
+		if ix.changes[i].Subject == v {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// Changes returns one page of changes, explained or not, newest first. With
+// neither Identity nor Resource it lists every change.
+func (ix *Index) Changes(q ChangeQuery) (ChangePage, error) {
+	limit := clamp(q.Limit, DefaultChangeLimit, MaxChangeLimit)
+	var after *changeCursor
+	if q.Cursor != "" {
+		var c changeCursor
+		b, err := base64.RawURLEncoding.DecodeString(q.Cursor)
+		if err != nil || json.Unmarshal(b, &c) != nil || c.ID == "" {
+			return ChangePage{}, ErrBadCursor
+		}
+		after = &c
+	}
+	var cand []int
+	switch {
+	case q.Identity != "":
+		cand = ix.identityCandidates(q.Identity)
+	case q.Resource != "":
+		cand = ix.resourceCandidates(q.Resource)
+	default:
+		cand = make([]int, len(ix.changes))
+		for i := range cand {
+			cand[i] = i
+		}
+	}
+	var resKeep map[int]bool
+	if q.Identity != "" && q.Resource != "" {
+		resKeep = map[int]bool{}
+		for _, i := range ix.resourceCandidates(q.Resource) {
+			resKeep[i] = true
+		}
+	}
+	page := ChangePage{Changes: []Change{}}
+	var last *Change
+	for _, i := range cand {
+		c := &ix.changes[i]
+		switch {
+		case resKeep != nil && !resKeep[i],
+			q.Account != "" && c.Account != q.Account,
+			!q.From.IsZero() && c.OccurredAt.Before(q.From),
+			!q.To.IsZero() && !c.OccurredAt.Before(q.To):
+			continue
+		}
+		page.Matched++
+		if after != nil && changeOrder(after.At, after.ID, after.Subject, c) >= 0 {
+			continue
+		}
+		if len(page.Changes) < limit {
+			page.Changes = append(page.Changes, *c)
+			last = c
+		} else if page.NextCursor == "" {
+			b, _ := json.Marshal(changeCursor{At: last.OccurredAt.UnixNano(), ID: last.ID, Subject: last.Subject})
+			page.NextCursor = base64.RawURLEncoding.EncodeToString(b)
+		}
+	}
+	return page, nil
 }

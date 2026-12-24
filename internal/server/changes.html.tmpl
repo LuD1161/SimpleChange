@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}} · SimpleChange</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/page.css">
+</head>
+<body>
+{{- $r := .Resp}}
+<header class="top">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="/static/logo-dark.svg">
+    <img src="/static/logo-light.svg" alt="SimpleChange" height="40">
+  </picture>
+  <span class="org">Organization <code>{{$r.Org}}</code></span>
+</header>
+
+<main>
+<p><a href="/unexplained">Unexplained changes</a></p>
+<h1>{{.Title}}</h1>
+<p class="lede">Every change read so far, explained or not, newest first.
+{{- if $r.Filters.Identity}} An identity is followed by the ARN the CloudTrail record gives, so this list holds even when no person or repository is linked to it: every session of a role shares the role's identity, and a session ARN selects that one session.{{end}}
+{{- if $r.Filters.Resource}} A resource is followed by its ARN across every lifetime of that name.{{end}}</p>
+
+<form class="filters" method="get" action="/changes">
+  <label>Identity <input name="identity" value="{{$r.Filters.Identity}}" placeholder="arn:aws:iam::111111111111:role/example"></label>
+  <label>Resource <input name="resource" value="{{$r.Filters.Resource}}" placeholder="arn:aws:s3:::example-bucket"></label>
+  <label>Account <input name="account" value="{{$r.Filters.Account}}" placeholder="111111111111" inputmode="numeric"></label>
+  <label>From <input type="date" name="from" value="{{.FromDate}}"></label>
+  <label>Through <input type="date" name="to" value="{{.ToDate}}"></label>
+  <button type="submit">Apply</button> <a href="/changes">Clear</a>
+</form>
+
+<p class="summary-line">{{$r.Matched}} change{{if ne $r.Matched 1}}s{{end}}{{if $r.Partial}}, from the history read so far{{end}}.</p>
+
+{{- if $r.Changes}}
+<ol class="changes">
+  {{- range $r.Changes}}{{template "change" .}}
+  {{- end}}
+</ol>
+{{- else}}
+<section class="empty"><h2>No changes match</h2><p>No change read so far matches these filters.</p></section>
+{{- end}}
+
+{{- if .NextURL}}
+<nav class="pager"><a href="{{.NextURL}}">Older changes</a></nav>
+{{- end}}
+</main>
+
+<footer>
+  <p>Generated {{utc $r.GeneratedAt}}. Attribution: <code>{{$r.Engine}}</code>. API: <a href="/sec/change/openapi.json">OpenAPI</a>.</p>
+</footer>
+</body>
+</html>
