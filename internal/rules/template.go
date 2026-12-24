@@ -383,7 +383,7 @@ func (e *Event) Build(rec *cloudtrail.Record, h *secret.Hinter) ([]Built, []erro
 			errs = append(errs, fmt.Errorf("%s subject: %w", r.EntityType, err))
 			continue
 		}
-		changes, err := r.changes(rec, e.set.SecretHint, h)
+		changes, err := r.changes(rec, e.set, h)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s change: %w", r.EntityType, err))
 			continue
@@ -459,7 +459,7 @@ func (e *Event) BuildForResource(rec *cloudtrail.Record, arn string, h *secret.H
 		if r.Action != "" {
 			action = r.Action
 		}
-		changes, _ := r.changesOf(rec, e.set.SecretHint, h, true) // lenient: never fails
+		changes, _ := r.changesOf(rec, e.set, h, true) // lenient: never fails
 		et := r.EntityType
 		if r.RefineEntityType {
 			et = e.set.refine(arn, et)
@@ -469,13 +469,14 @@ func (e *Event) BuildForResource(rec *cloudtrail.Record, arn string, h *secret.H
 	return out
 }
 
-func (r *Row) changes(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hinter) ([]timeline.Changed, error) {
-	return r.changesOf(rec, p, h, false)
+func (r *Row) changes(rec *cloudtrail.Record, s *Set, h *secret.Hinter) ([]timeline.Changed, error) {
+	return r.changesOf(rec, s, h, false)
 }
 
 // changesOf fills the row's changes. lenient skips a change whose path the
 // record cannot fill, instead of failing the row.
-func (r *Row) changesOf(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hinter, lenient bool) ([]timeline.Changed, error) {
+func (r *Row) changesOf(rec *cloudtrail.Record, s *Set, h *secret.Hinter, lenient bool) ([]timeline.Changed, error) {
+	p := s.SecretHint
 	if len(r.Changes) == 0 {
 		return nil, nil
 	}
@@ -507,8 +508,16 @@ func (r *Row) changesOf(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hint
 				if err != nil {
 					return nil, fmt.Errorf("after %s", c.After) // the value may be a secret: not in the error
 				}
-				if c.secret {
+				switch {
+				case c.secret:
 					b = hint(b, p, h)
+				case s.holdsSecret(v):
+					// An object or list value with a secret field at
+					// any depth (a response's
+					// pendingModifiedValues.masterUserPassword) is not
+					// recorded at all: a hint of its JSON could show
+					// the secret's edges.
+					ch.Secret, b = true, nil
 				}
 				ch.After, ch.AfterKnown = b, b != nil
 			}
@@ -516,6 +525,26 @@ func (r *Row) changesOf(rec *cloudtrail.Record, p *secret.Policy, h *secret.Hint
 		out = append(out, ch)
 	}
 	return out, nil
+}
+
+// holdsSecret reports whether a value read from a record is an object, or a
+// list holding one, with a key that names a secret field at any depth.
+func (s *Set) holdsSecret(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if s.NamesSecret(k) || s.holdsSecret(e) {
+				return true
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if s.holdsSecret(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hint replaces a secret value (as JSON) with its stored hint, or returns

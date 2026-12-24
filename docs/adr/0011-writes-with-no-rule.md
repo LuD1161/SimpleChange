@@ -77,3 +77,10 @@ Option 3.
   captured record (`ModifySecurityGroupRules`, `AssociateIamInstanceProfile`'s
   query shape, S3 account Block Public Access). Their `why` says so; if the
   shape differs, the call is still kept as a no-rule row rather than lost.
+- Every added call has a test record shaped as the AWS API reference
+  documents its request (CloudTrail logs the members in camelCase; EC2's
+  newer calls a PascalCase `*Request` wrapper), including the forms with
+  optional members left out or given the other documented way (stack
+  instances by organizational unit, a stack or trail named by ARN, an IPv6
+  or prefix-list route). Those records are synthetic: they check that a
+  rule reads the documented shape, not that every service logs it so.

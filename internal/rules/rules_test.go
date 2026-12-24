@@ -222,7 +222,7 @@ func TestBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := &Row{Changes: []*Change{ch}}
-	got, err := row.changes(rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"n","requestParameters":{"l":["a","b"]}}`), &secret.Policy{}, nil)
+	got, err := row.changes(rec(t, `{"eventVersion":"1.10","eventID":"e","eventTime":"2026-10-25T00:00:00Z","eventSource":"s","eventName":"n","requestParameters":{"l":["a","b"]}}`), &Set{SecretHint: &secret.Policy{}}, nil)
 	var list []string
 	if err != nil || json.Unmarshal(got[0].After, &list) != nil || len(list) != 2 {
 		t.Errorf("fan-out after: %s %v", got[0].After, err)
@@ -544,5 +544,26 @@ func TestAWSServiceEvents(t *testing.T) {
 	}
 	if ev := rs.Lookup("ec2.amazonaws.com", "SharedSnapshotVolumeCreated"); ev == nil || ev.Change {
 		t.Error("SharedSnapshotVolumeCreated must be classified, as not a change")
+	}
+}
+
+// A value read whole is a secret when a secret field sits at any depth in
+// it, in an object or in a list of objects, matched without case.
+func TestHoldsSecret(t *testing.T) {
+	s := &Set{SecretFields: []string{"masterUserPassword"}}
+	for _, c := range []struct {
+		v    any
+		want bool
+	}{
+		{"masterUserPassword", false}, // a plain string value names nothing
+		{map[string]any{"MasterUserPassword": "x"}, true},
+		{map[string]any{"pendingModifiedValues": map[string]any{"masterUserPassword": "x"}}, true},
+		{[]any{map[string]any{"a": 1}, map[string]any{"b": []any{map[string]any{"masterUserPassword": "x"}}}}, true},
+		{map[string]any{"a": []any{"masterUserPassword"}}, false},
+		{nil, false},
+	} {
+		if got := s.holdsSecret(c.v); got != c.want {
+			t.Errorf("holdsSecret(%v) = %v, want %v", c.v, got, c.want)
+		}
 	}
 }

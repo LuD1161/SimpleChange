@@ -23,6 +23,31 @@ func writeRec(t *testing.T, source, name, extra string) string {
 		head, source, name, extra)
 }
 
+// addedInV14 lists the 45 calls rule set 14 added.
+var addedInV14 = func() [][2]string {
+	var out [][2]string
+	for src, names := range map[string]string{
+		"cloudformation.amazonaws.com": "CreateStackSet UpdateStackSet DeleteStackSet CreateStackInstances DeleteStackInstances ExecuteChangeSet",
+		"organizations.amazonaws.com":  "AttachPolicy DetachPolicy",
+		"sso.amazonaws.com":            "CreateAccountAssignment DeleteAccountAssignment",
+		"iam.amazonaws.com": "PutRolePermissionsBoundary DeleteRolePermissionsBoundary UpdateRole CreateInstanceProfile DeleteInstanceProfile " +
+			"AddRoleToInstanceProfile RemoveRoleFromInstanceProfile CreateOpenIDConnectProvider DeleteOpenIDConnectProvider",
+		"kms.amazonaws.com":            "PutKeyPolicy ScheduleKeyDeletion CancelKeyDeletion DisableKey EnableKey",
+		"secretsmanager.amazonaws.com": "PutSecretValue PutResourcePolicy DeleteResourcePolicy",
+		"rds.amazonaws.com":            "CreateDBInstance ModifyDBInstance DeleteDBInstance",
+		"ec2.amazonaws.com": "ModifySecurityGroupRules CreateRoute DeleteRoute ReplaceRoute AssociateIamInstanceProfile " +
+			"ModifyNetworkInterfaceAttribute RebootInstances StopInstances StartInstances",
+		"cloudtrail.amazonaws.com": "UpdateTrail",
+		"guardduty.amazonaws.com":  "CreateDetector UpdateDetector DeleteDetector",
+		"s3.amazonaws.com":         "PutAccountPublicAccessBlock DeleteAccountPublicAccessBlock",
+	} {
+		for _, n := range strings.Fields(names) {
+			out = append(out, [2]string{src, n})
+		}
+	}
+	return out
+}()
+
 // Writes rule set 13 dropped: each now makes a row of
 // the expected entity type and action, from a synthetic record shaped as
 // AWS documents the call.
@@ -61,6 +86,62 @@ func TestRuleSetCoversReportedWrites(t *testing.T) {
 		{"guardduty.amazonaws.com", "DeleteDetector", `"requestParameters":{"detectorId":"11111111111111111111111111111111"}`, "guardduty_detector", "delete", "arn:aws:guardduty:us-east-1:111111111111:detector/11111111111111111111111111111111"},
 		{"s3.amazonaws.com", "PutAccountPublicAccessBlock", `"requestParameters":{"PublicAccessBlockConfiguration":{"BlockPublicAcls":false,"IgnorePublicAcls":false,"BlockPublicPolicy":false,"RestrictPublicBuckets":false}}`,
 			"s3_account_public_access_block", "update", "arn:aws:s3::111111111111:account-public-access-block"},
+
+		// The counterparts added with them, each shaped as the API
+		// reference documents its request (CloudTrail logs the members
+		// in camelCase; EC2's newer calls log a PascalCase *Request
+		// wrapper, the S3 Control calls PascalCase bodies).
+		{"cloudformation.amazonaws.com", "DeleteStackSet", `"requestParameters":{"stackSetName":"baseline"}`, "cloudformation_stack_set", "delete", "arn:aws:cloudformation:us-east-1:111111111111:stackset/baseline"},
+		{"cloudformation.amazonaws.com", "CreateStackInstances", `"requestParameters":{"stackSetName":"baseline","accounts":["222222222222"],"regions":["us-east-1","eu-west-1"]}`, "cloudformation_stack_set", "update", ""},
+		{"organizations.amazonaws.com", "DetachPolicy", `"requestParameters":{"policyId":"p-examplepolicy","targetId":"ou-exam-11111111"}`, "organizations_policy", "update", "arn:aws:organizations::111111111111:policy/p-examplepolicy"},
+		{"sso.amazonaws.com", "DeleteAccountAssignment", `"requestParameters":{"instanceArn":"arn:aws:sso:::instance/ssoins-1111111111111111","targetId":"222222222222","targetType":"AWS_ACCOUNT","permissionSetArn":"arn:aws:sso:::permissionSet/ssoins-1111111111111111/ps-1111111111111111","principalType":"GROUP","principalId":"11111111-2222-3333-4444-555555555555"}`,
+			"sso_permission_set", "update", "arn:aws:sso:::permissionSet/ssoins-1111111111111111/ps-1111111111111111"},
+		{"iam.amazonaws.com", "DeleteRolePermissionsBoundary", `"requestParameters":{"roleName":"app"}`, "iam_role", "update", "arn:aws:iam::111111111111:role/app"},
+		{"iam.amazonaws.com", "CreateInstanceProfile", `"requestParameters":{"instanceProfileName":"app-profile","path":"/"}`, "iam_instance_profile", "create", "arn:aws:iam::111111111111:instance-profile/app-profile"},
+		{"iam.amazonaws.com", "DeleteInstanceProfile", `"requestParameters":{"instanceProfileName":"app-profile"}`, "iam_instance_profile", "delete", "arn:aws:iam::111111111111:instance-profile/app-profile"},
+		{"iam.amazonaws.com", "RemoveRoleFromInstanceProfile", `"requestParameters":{"instanceProfileName":"app-profile","roleName":"app"}`, "iam_instance_profile", "update", "arn:aws:iam::111111111111:instance-profile/app-profile"},
+		{"iam.amazonaws.com", "DeleteOpenIDConnectProvider", `"requestParameters":{"openIDConnectProviderArn":"arn:aws:iam::111111111111:oidc-provider/token.example.com"}`, "iam_openidconnect_provider", "delete", "arn:aws:iam::111111111111:oidc-provider/token.example.com"},
+		{"kms.amazonaws.com", "CancelKeyDeletion", `"requestParameters":{"keyId":"11111111-2222-3333-4444-555555555555"},"responseElements":{"keyId":"arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555"}`, "kms_key", "update", "arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555"},
+		{"kms.amazonaws.com", "DisableKey", `"requestParameters":{"keyId":"11111111-2222-3333-4444-555555555555"}`, "kms_key", "update", "arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555"},
+		{"kms.amazonaws.com", "EnableKey", `"requestParameters":{"keyId":"arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555"}`, "kms_key", "update", "arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555"},
+		{"secretsmanager.amazonaws.com", "DeleteResourcePolicy", `"requestParameters":{"secretId":"arn:aws:secretsmanager:us-east-1:111111111111:secret:prod/db-AbCdEf"}`, "secretsmanager_secret", "update", "arn:aws:secretsmanager:us-east-1:111111111111:secret:prod/db-AbCdEf"},
+		{"rds.amazonaws.com", "CreateDBInstance", `"requestParameters":{"dBInstanceIdentifier":"prod-db","dBInstanceClass":"db.t4g.micro","engine":"postgres","masterUsername":"admin","publiclyAccessible":false,"storageEncrypted":true},"responseElements":{"dBInstanceArn":"arn:aws:rds:us-east-1:111111111111:db:prod-db","pendingModifiedValues":{"masterUserPassword":"****"}}`,
+			"rds_db_instance", "create", "arn:aws:rds:us-east-1:111111111111:db:prod-db"},
+		{"ec2.amazonaws.com", "DeleteRoute", `"requestParameters":{"routeTableId":"rtb-0example0000001","destinationIpv6CidrBlock":"::/0"}`, "ec2_route_table", "update", "arn:aws:ec2:us-east-1:111111111111:route-table/rtb-0example0000001"},
+		{"ec2.amazonaws.com", "ReplaceRoute", `"requestParameters":{"routeTableId":"rtb-0example0000001","destinationCidrBlock":"0.0.0.0/0","natGatewayId":"nat-0example0000001"}`, "ec2_route_table", "update", "arn:aws:ec2:us-east-1:111111111111:route-table/rtb-0example0000001"},
+		{"ec2.amazonaws.com", "StopInstances", `"requestParameters":{"instancesSet":{"items":[{"instanceId":"i-0example0000001"}]},"force":false}`, "ec2_instance", "update", "arn:aws:ec2:us-east-1:111111111111:instance/i-0example0000001"},
+		{"ec2.amazonaws.com", "StartInstances", `"requestParameters":{"instancesSet":{"items":[{"instanceId":"i-0example0000001"}]}}`, "ec2_instance", "update", "arn:aws:ec2:us-east-1:111111111111:instance/i-0example0000001"},
+		{"guardduty.amazonaws.com", "CreateDetector", `"requestParameters":{"enable":true,"findingPublishingFrequency":"SIX_HOURS"},"responseElements":{"detectorId":"11111111111111111111111111111111"}`, "guardduty_detector", "create", "arn:aws:guardduty:us-east-1:111111111111:detector/11111111111111111111111111111111"},
+		{"guardduty.amazonaws.com", "UpdateDetector", `"requestParameters":{"detectorId":"11111111111111111111111111111111","enable":false}`, "guardduty_detector", "update", "arn:aws:guardduty:us-east-1:111111111111:detector/11111111111111111111111111111111"},
+		{"s3.amazonaws.com", "DeleteAccountPublicAccessBlock", `"requestParameters":{"x-amz-account-id":"111111111111"}`, "s3_account_public_access_block", "update", "arn:aws:s3::111111111111:account-public-access-block"},
+
+		// Optional members left out, or given in their other documented
+		// form.
+		{"cloudformation.amazonaws.com", "DeleteStackInstances", `"requestParameters":{"stackSetName":"baseline","deploymentTargets":{"organizationalUnitIds":["ou-exam-11111111"]},"regions":["us-east-1"],"retainStacks":true}`, "cloudformation_stack_set", "update", ""},
+		{"cloudformation.amazonaws.com", "CreateStackInstances", `"requestParameters":{"stackSetName":"baseline","deploymentTargets":{"organizationalUnitIds":["ou-exam-11111111"]},"regions":["us-east-1"]}`, "cloudformation_stack_set", "update", ""},
+		{"cloudformation.amazonaws.com", "ExecuteChangeSet", `"requestParameters":{"changeSetName":"cs-1","stackName":"arn:aws:cloudformation:us-east-1:111111111111:stack/app/11111111-2222-3333-4444-555555555555"}`,
+			"cloudformation_stack", "update", "arn:aws:cloudformation:us-east-1:111111111111:stack/app/11111111-2222-3333-4444-555555555555"},
+		{"cloudformation.amazonaws.com", "CreateStackSet", `"requestParameters":{"stackSetName":"baseline","templateURL":"https://example.com/t.yaml"}`, "cloudformation_stack_set", "create", "arn:aws:cloudformation:us-east-1:111111111111:stackset/baseline"},
+		{"iam.amazonaws.com", "UpdateRole", `"requestParameters":{"roleName":"app","description":"app role"}`, "iam_role", "update", "arn:aws:iam::111111111111:role/app"},
+		{"rds.amazonaws.com", "ModifyDBInstance", `"requestParameters":{"dBInstanceIdentifier":"prod-db","applyImmediately":true,"masterUserPassword":"****"},"responseElements":{"pendingModifiedValues":{"masterUserPassword":"****"}}`, "rds_db_instance", "update", "arn:aws:rds:us-east-1:111111111111:db:prod-db"},
+		{"rds.amazonaws.com", "DeleteDBInstance", `"requestParameters":{"dBInstanceIdentifier":"prod-db","skipFinalSnapshot":false,"finalDBSnapshotIdentifier":"prod-db-final","deleteAutomatedBackups":true}`, "rds_db_instance", "delete", "arn:aws:rds:us-east-1:111111111111:db:prod-db"},
+		{"ec2.amazonaws.com", "ModifyNetworkInterfaceAttribute", `"requestParameters":{"networkInterfaceId":"eni-0example0000001","sourceDestCheck":{"value":false}}`, "ec2_resource", "update", "arn:aws:ec2:us-east-1:111111111111:network-interface/eni-0example0000001"},
+		{"ec2.amazonaws.com", "CreateRoute", `"requestParameters":{"routeTableId":"rtb-0example0000001","destinationPrefixListId":"pl-0example0000001","transitGatewayId":"tgw-0example0000001"}`, "ec2_route_table", "update", ""},
+		{"cloudtrail.amazonaws.com", "UpdateTrail", `"requestParameters":{"name":"arn:aws:cloudtrail:us-east-1:111111111111:trail/org-trail","s3BucketName":"example-trail-bucket"}`, "cloudtrail_trail", "update", "arn:aws:cloudtrail:us-east-1:111111111111:trail/org-trail"},
+		{"secretsmanager.amazonaws.com", "PutSecretValue", `"requestParameters":{"secretId":"prod/db","clientRequestToken":"11111111-2222-3333-4444-555555555555","secretString":"HIDDEN_DUE_TO_SECURITY_REASONS"}`, "secretsmanager_secret", "update", "arn:aws:secretsmanager:us-east-1:111111111111:secret:prod/db"},
+	}
+	covered := map[[2]string]bool{}
+	for _, c := range cases {
+		covered[[2]string{c.source, c.name}] = true
+	}
+	// Every call rule set 14 added has a documented-shape case here.
+	for _, k := range addedInV14 {
+		if !covered[k] {
+			t.Errorf("%s %s: added in rule set 14 but has no documented-shape case", k[0], k[1])
+		}
+		if e := newN(nil).Rules.Lookup(k[0], k[1]); e == nil || !e.Change {
+			t.Errorf("%s %s: not a change rule", k[0], k[1])
+		}
 	}
 	for _, c := range cases {
 		tel := telemetry.NewIngest(observed)
@@ -101,6 +182,25 @@ func TestReportedWritesValues(t *testing.T) {
 	b, _ := json.Marshal(r)
 	if strings.Contains(string(b), "hunter2") || len(r.Changed) != 1 || r.Changed[0].Path != "secretValue" || !r.Changed[0].Secret || r.Changed[0].AfterKnown {
 		t.Errorf("PutSecretValue row %s", b)
+	}
+	// RDS logs the master password (normally masked) in the request and
+	// in the response's pendingModifiedValues; neither reaches a row,
+	// even unmasked in a synthetic record.
+	for _, name := range []string{"CreateDBInstance", "ModifyDBInstance"} {
+		r := one("rds.amazonaws.com", name, `"requestParameters":{"dBInstanceIdentifier":"prod-db","masterUserPassword":"hunter2-not-a-real-secret","publiclyAccessible":false},`+
+			`"responseElements":{"pendingModifiedValues":{"masterUserPassword":"hunter2-not-a-real-secret"}}`)
+		if b, _ := json.Marshal(r); strings.Contains(string(b), "hunter2") {
+			t.Errorf("%s row holds the master password: %s", name, b)
+		}
+	}
+	// A value read as a whole object is hinted whole when a secret field
+	// sits anywhere inside it.
+	r = one("ec2.amazonaws.com", "ModifyNetworkInterfaceAttribute", `"requestParameters":{"networkInterfaceId":"eni-1","attachment":{"attachmentId":"eni-attach-1","extra":[{"password":"hunter2-not-a-real-secret"}]}}`)
+	if b, _ := json.Marshal(r); strings.Contains(string(b), "hunter2") || len(r.Changed) != 1 || !r.Changed[0].Secret || r.Changed[0].AfterKnown {
+		t.Errorf("nested secret row %s", b)
+	}
+	if r := one("ec2.amazonaws.com", "ModifyNetworkInterfaceAttribute", `"requestParameters":{"networkInterfaceId":"eni-1","attachment":{"attachmentId":"eni-attach-1","deleteOnTermination":true}}`); len(r.Changed) != 1 || r.Changed[0].Secret || !r.Changed[0].AfterKnown {
+		t.Errorf("an object with no secret field was hinted: %+v", r.Changed)
 	}
 	if got := changed(one("kms.amazonaws.com", "ScheduleKeyDeletion", `"requestParameters":{"keyId":"k-1"}`)); got["keyState|"] != `"PendingDeletion"` {
 		t.Errorf("ScheduleKeyDeletion %v", got)
