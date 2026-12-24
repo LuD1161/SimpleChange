@@ -33,7 +33,7 @@ func (Engine) Name() string { return EngineAttrib }
 func FromResult(r *attrib.Result) Attribution {
 	a := Attribution{
 		ActorKind: string(r.ActorKind), ActorID: r.ActorID, Ref: r.Ref, Commit: r.Commit, OwnerID: r.OwnerID, RepoID: r.RepoID, PersonKey: r.PersonKey,
-		Confidence: string(r.Confidence), Rule: r.Rule, Path: r.Path, Via: r.Via, Evidence: r.Evidence,
+		Confidence: string(r.Confidence), Rule: r.Rule, Path: r.Path, Via: r.Via, InvokedBy: r.InvokedBy, Evidence: r.Evidence,
 		UnattributedReason: r.Unattributed, ClickOps: r.ClickOps, ManagedInCode: string(r.ManagedInCode),
 		PlannedInCode: string(r.PlannedInCode), CodeAddress: r.CodeAddress, ActorIsPlatform: r.ActorIsPlatform, Engine: EngineAttrib,
 	}

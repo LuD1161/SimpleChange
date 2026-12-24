@@ -57,6 +57,9 @@ func Describe(c *Change, rs *rules.Set) Text {
 	}
 	t.When = c.OccurredAt.UTC().Format(TimeLayout)
 	t.How = pathText(c.Path)
+	if svc := c.Attribution.InvokedBy; svc != "" && c.Path == PathAWSService {
+		t.How = "through " + attrib.ServiceName(svc) + " (" + svc + "), which made the call with that identity's credentials"
+	}
 	t.Why = make([]string, 0, len(c.Reasons))
 	for _, r := range c.Reasons {
 		t.Why = append(t.Why, whyText(r, c))

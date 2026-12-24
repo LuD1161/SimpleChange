@@ -90,6 +90,13 @@ type Result struct {
 	// Via lists the roles walked from the actor to the change, first hop
 	// first, when the actor was found through a chain of sessions.
 	Via []string `json:"via,omitempty"`
+	// InvokedBy is the AWS service that made the call
+	// (userIdentity.invokedBy, such as cloudformation.amazonaws.com), when
+	// the record names one and the caller is not that service itself. It
+	// says how the change was made. It is never the actor, and it never
+	// raises the confidence: the actor, or the unattributed reason, is
+	// still about the identity whose credentials the service used.
+	InvokedBy string `json:"invoked_by,omitempty"`
 	// Evidence says, in plain sentences, what the result rests on.
 	Evidence []string `json:"evidence"`
 	// Unattributed is why no actor could be named; set only when ActorKind

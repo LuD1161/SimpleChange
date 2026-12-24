@@ -231,6 +231,12 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 	if a.SourceIdentity == "" {
 		a.SourceIdentity = firstNonEmpty(ui.InvokedBy, ui.PrincipalID, ui.Type)
 	}
+	if ui.Type != "AWSService" {
+		// An AWSService record's invokedBy is the caller itself
+		// (SourceIdentity); on any other identity it is the service that
+		// made the call with that identity's credentials.
+		a.InvokedBy = ui.InvokedBy
+	}
 	if ob := ui.OnBehalfOf; ob != nil {
 		a.OnBehalfOfUserID, a.IdentityStoreARN = ob.UserID, ob.IdentityStoreArn
 		if ob.UserID != "" {

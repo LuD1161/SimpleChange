@@ -407,6 +407,10 @@
             },
             "description": "Role hops walked to reach the actor."
           },
+          "invoked_by": {
+            "type": "string",
+            "description": "The AWS service that made the call with the caller's credentials (userIdentity.invokedBy, such as cloudformation.amazonaws.com). It says how the change was made; it is never the actor and never raises the confidence."
+          },
           "unattributed_reason": {
             "type": "string",
             "description": "Why nothing could be attributed."

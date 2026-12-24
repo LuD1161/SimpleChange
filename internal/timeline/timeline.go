@@ -132,6 +132,12 @@ type Actor struct {
 	// joins such a session to the management account's sign-in record
 	// (SessionSSOFederate or SessionSSORoleCredentials) by it.
 	SessionCreatedAt time.Time `json:"session_created_at,omitzero"`
+	// InvokedBy is userIdentity.invokedBy: the AWS service that made the
+	// call (cloudformation.amazonaws.com when a stack operation did it),
+	// kept for every identity type but AWSService, whose service is
+	// already SourceIdentity. It says how the change was made, never who
+	// started it.
+	InvokedBy string `json:"invoked_by,omitempty"`
 }
 
 // SubjectFromErrorMessage is Row.SubjectFrom for a subject read from the

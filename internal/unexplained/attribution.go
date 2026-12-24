@@ -86,13 +86,18 @@ type Attribution struct {
 	// when the OIDC token used the immutable subject form. A deleted and
 	// re-created repo keeps its name but gets a new repo id, so the ids tell
 	// two repos of the same name apart.
-	OwnerID            string   `json:"owner_id,omitempty"`
-	RepoID             string   `json:"repo_id,omitempty"`
-	PersonKey          string   `json:"person_key,omitempty"`
-	Confidence         string   `json:"confidence"`
-	Rule               string   `json:"rule,omitempty"`
-	Path               string   `json:"path"`
-	Via                []string `json:"via,omitempty"`
+	OwnerID    string   `json:"owner_id,omitempty"`
+	RepoID     string   `json:"repo_id,omitempty"`
+	PersonKey  string   `json:"person_key,omitempty"`
+	Confidence string   `json:"confidence"`
+	Rule       string   `json:"rule,omitempty"`
+	Path       string   `json:"path"`
+	Via        []string `json:"via,omitempty"`
+	// InvokedBy is the AWS service that made the call with the caller's
+	// credentials (userIdentity.invokedBy), such as
+	// cloudformation.amazonaws.com. It says how the change was made, never
+	// who started it.
+	InvokedBy          string   `json:"invoked_by,omitempty"`
 	Evidence           []string `json:"evidence"`
 	UnattributedReason string   `json:"unattributed_reason,omitempty"`
 	ClickOps           bool     `json:"clickops"`

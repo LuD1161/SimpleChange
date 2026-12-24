@@ -197,6 +197,7 @@ func (e *Engine) Attribute(in Input) Result {
 	if r.Evidence == nil {
 		r.Evidence = []string{}
 	}
+	viaService(&r, &in.Actor)
 	si := e.ssoSignIn(&in.Actor)
 	e.flags(&r, &in, &si)
 	e.tel.count(&r)
@@ -219,6 +220,9 @@ func (e *Engine) flags(r *Result, in *Input, si *signIn) {
 		r.Path = PathAWSService
 	case r.ActorKind == KindRepo || r.Rule == RuleCIRole:
 		r.Path = PathCI
+	case r.InvokedBy != "":
+		// The service, not the caller's own client, sent the call.
+		r.Path = PathAWSService
 	default:
 		r.Path = PathAPI
 	}
@@ -318,6 +322,56 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		return unattributed(ReasonNoIdentity, "the record carries no identity type")
 	}
 	return unattributed(ReasonNoRule, "no rule covers identity type "+a.Type+" ("+a.SourceIdentity+")")
+}
+
+// viaService records, on a result, that an AWS service made the call with
+// the caller's credentials (userIdentity.invokedBy). It adds a field and
+// evidence only: the actor, rule, confidence and unattributed reason stay
+// those of the identity, so a stack operation's change never names the
+// service (or anyone else) as the person who started it.
+func viaService(r *Result, a *timeline.Actor) {
+	svc := a.InvokedBy
+	if r.Rule == RuleAWSService || !awsServicePrincipal(svc) {
+		return
+	}
+	r.InvokedBy = svc
+	who := firstNonEmpty(a.SourceIdentity, "the caller")
+	ev := fmt.Sprintf("the call was made through %s (userIdentity.invokedBy is %s), with the credentials of %s", ServiceName(svc), svc, who)
+	if r.Attributed() {
+		ev += "; the actor is whose credentials the service used, not the service"
+	} else {
+		ev += "; who started the " + ServiceName(svc) + " operation is not in this record"
+	}
+	r.Evidence = append(r.Evidence, ev)
+}
+
+// awsServicePrincipal reports whether invokedBy names an AWS service: a
+// service principal (cloudformation.amazonaws.com), or "AWS Internal".
+// Anything else, such as a partner's name, is not read as one.
+func awsServicePrincipal(s string) bool {
+	return strings.HasSuffix(s, ".amazonaws.com") || strings.HasSuffix(s, ".amazonaws.com.cn") || s == "AWS Internal"
+}
+
+// serviceNames are the display names of the services that most often make
+// calls for a caller; any other principal is shown as it is.
+var serviceNames = map[string]string{
+	"cloudformation.amazonaws.com": "CloudFormation",
+	"servicecatalog.amazonaws.com": "Service Catalog",
+	"ssm.amazonaws.com":            "Systems Manager",
+	"config.amazonaws.com":         "AWS Config",
+	"autoscaling.amazonaws.com":    "EC2 Auto Scaling",
+	"lambda.amazonaws.com":         "Lambda",
+	"AWS Internal":                 "an AWS internal service",
+}
+
+// ServiceName is the display name of an AWS service principal, such as
+// CloudFormation for cloudformation.amazonaws.com; an unknown principal is
+// returned as it is.
+func ServiceName(principal string) string {
+	if n, ok := serviceNames[principal]; ok {
+		return n
+	}
+	return principal
 }
 
 // PlatformRoleKey checks that arn is an IAM role ARN and returns the key the
