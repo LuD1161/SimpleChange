@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 14. Rows carry `normalizer_version` = `aws.cloudtrail/v14+dfaadd367190`.
+Source `aws.cloudtrail`, version 15. Rows carry `normalizer_version` = `aws.cloudtrail/v15+07a9982bda6b`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. `create` starts a lifetime of the subject and `delete` ends one.
 

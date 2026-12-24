@@ -53,6 +53,14 @@ type Record struct {
 	// present on many management events. The OCSF normalizer reads the first
 	// entry as the event's primary resource.
 	Resources []Resource `json:"resources,omitempty"`
+
+	// Raw is the record's own JSON as it was read: the raw record, the
+	// EventBridge detail, or a LookupEvents item's CloudTrailEvent. It may
+	// share memory with the reader's buffer, which the next item reuses, so
+	// it is valid only while the record's item is handled: copy it to keep
+	// it. Nothing stores it as read; the store keeps a redacted copy of the
+	// records that became changes (rules.Set.RawRecord).
+	Raw []byte `json:"-"`
 }
 
 // Resource is one entry of a record's top-level resources list.

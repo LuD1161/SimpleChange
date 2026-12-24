@@ -129,8 +129,10 @@ type ObjectWriter interface {
 	// position for none).
 	ResumeKey(ctx context.Context, scope string) (TrailPosition, error)
 	// Object persists one file's raw records and scope's new position,
-	// atomically. An empty raw still saves the position.
-	Object(ctx context.Context, scope string, raw [][]byte, pos TrailPosition) error
+	// atomically. src names the file the records came from
+	// (s3://bucket/key), for each record's raw_ref; an empty raw, which
+	// still saves the position, has an empty src.
+	Object(ctx context.Context, scope, src string, raw [][]byte, pos TrailPosition) error
 }
 
 // TrailConfig configures a TrailReader.
@@ -592,9 +594,9 @@ func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStr
 			r.stats.StoreResumed.Add(1)
 		}
 	}
-	emit := func(raw [][]byte, next TrailPosition) error {
+	emit := func(key string, raw [][]byte, next TrailPosition) error {
 		if r.store != nil {
-			if err := r.store.Object(ctx, scope, raw, next); err != nil {
+			if err := r.store.Object(ctx, scope, "s3://"+r.cfg.Trail.Bucket+"/"+key, raw, next); err != nil {
 				return err
 			}
 		} else {
@@ -652,7 +654,7 @@ func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStr
 				if newer {
 					next.High = k
 				}
-				if err := emit(raw, next); err != nil {
+				if err := emit(k, raw, next); err != nil {
 					return err
 				}
 				pos = next
@@ -699,7 +701,7 @@ func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStr
 			if next.High == "" {
 				next.High = k
 			}
-			if err := emit(raw, next); err != nil {
+			if err := emit(k, raw, next); err != nil {
 				return err
 			}
 			pos = next
@@ -711,7 +713,7 @@ func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStr
 	}
 	if r.store != nil {
 		pos.Done = true
-		if err := r.store.Object(ctx, scope, nil, pos); err != nil {
+		if err := r.store.Object(ctx, scope, "", nil, pos); err != nil {
 			return err
 		}
 	}

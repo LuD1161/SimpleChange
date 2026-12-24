@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>CloudTrail record {{.Resp.ID}} · SimpleChange</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/page.css">
+</head>
+<body>
+<header class="top">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="/static/logo-dark.svg">
+    <img src="/static/logo-light.svg" alt="SimpleChange" height="40">
+  </picture>
+  <span class="org">Organization <code>{{.Resp.Org}}</code></span>
+</header>
+
+<main>
+<p><a href="/unexplained">Unexplained changes</a> · <a href="/changes">All changes</a></p>
+<h1>CloudTrail record <code>{{.Resp.ID}}</code></h1>
+<p class="lede">The record exactly as CloudTrail logged it, with one difference: the value of every field that can hold a secret (a password, a secret value, a private key, session credentials, Lambda environment variables, EC2 user data) was replaced before the record was stored. A replaced value shows its length and a fingerprint (<code>fp:</code>), or <code>simplechange_redacted</code>; SimpleChange never stores the secret itself. <a href="/sec/change/events/{{.Resp.ID}}/raw">JSON</a> · <a href="/sec/change/events/{{.Resp.ID}}">the event's changes (JSON)</a></p>
+{{- range .Records}}
+<section class="raw">
+  <dl class="ids">
+    <dt>Account</dt><dd><code>{{.Tenant}}</code></dd>
+    <dt>When</dt><dd>{{utc .OccurredAt}}</dd>
+    <dt>Read from</dt><dd>{{if .RawRef}}<code>{{.RawRef}}</code>{{else}}not recorded{{end}}</dd>
+    <dt>Size</dt><dd>{{.Bytes}} bytes{{if .Truncated}}; <strong>longer than the stored limit</strong>, so only its small top-level fields are shown, and <code>simplechange_truncated</code> names the fields left out. The full record is at the place it was read from.{{end}}</dd>
+  </dl>
+  <pre class="record"><code>{{.Pretty}}</code></pre>
+</section>
+{{- end}}
+</main>
+</body>
+</html>

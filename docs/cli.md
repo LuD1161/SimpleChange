@@ -11,6 +11,7 @@ Usage:
   simple-change timeline export  Write every successful row in the SimpleEvents timeline predictions format, for simple-events score-timeline.
   simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
+  simple-change timeline raw     Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3).
   simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
   simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary.
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
@@ -174,6 +175,33 @@ simple-change timeline find --fp fp:3f9c
     	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -fp string
     	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
+  -org string
+    	org id the rows belong to (default "local")
+  -state string
+    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change timeline raw
+
+Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3). Every field that can hold a secret was replaced by its hint (length and fp: fingerprint) or by simplechange_redacted before the record was stored: the store never holds the secret. Records are kept only for events that became changes.
+
+```bash
+simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
+```
+
+```text
+  -config string
+    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db simple-change db migrate
+    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -event string
+    	CloudTrail eventID, as timeline show --verbose or the change page prints it (required)
+  -json
+    	print the records as the API's JSON (GET /sec/change/events/{id}/raw)
   -org string
     	org id the rows belong to (default "local")
   -state string

@@ -57,6 +57,18 @@ ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
 
 const deleteDropped = `DELETE FROM sc_dropped_writes WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4`
 
+// upsertRaw keeps the copy first stored when the same record comes again
+// from another file (raw_ref differs, record does not).
+const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, bytes, truncated)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
+  occurred_at = EXCLUDED.occurred_at, raw_ref = EXCLUDED.raw_ref, record = EXCLUDED.record, bytes = EXCLUDED.bytes,
+  truncated = EXCLUDED.truncated
+WHERE (sc_raw_records.record, sc_raw_records.bytes, sc_raw_records.truncated)
+  IS DISTINCT FROM (EXCLUDED.record, EXCLUDED.bytes, EXCLUDED.truncated)`
+
+const deleteRaw = `DELETE FROM sc_raw_records WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4`
+
 const sessionColumns = `org_id, source_tenant, source_event_id, issued_at, kind, access_key_id, expires, role_arn,
 session_name, session_arn, caller, provider, subject`
 
@@ -377,6 +389,7 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 		return res
 	}
 	k := b.Key
+	hadRows := len(old) > 0
 	switch {
 	case b.Dropped != nil:
 		rec := store.DroppedRecord{Key: k, Version: b.Version, Dropped: *b.Dropped}
@@ -428,7 +441,37 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 		queue(upsertRow, e.args()...)
 		old[r.Subject] = stored{occurred: r.OccurredAt, hash: e.hash, version: r.NormalizerVersion}
 	}
+	// The raw record follows the rows (store.EventBatch.Raw): it goes with
+	// the event's last row, and is written when given beside rows.
+	switch {
+	case len(old) == 0 && hadRows:
+		queue(deleteRaw, k.Org, k.Source, k.Tenant, k.EventID)
+	case len(old) > 0 && b.Raw != nil:
+		queue(upsertRaw, k.Org, k.Source, k.Tenant, k.EventID, b.Raw.OccurredAt.UTC(), b.Raw.RawRef, string(b.Raw.Record),
+			b.Raw.Bytes, b.Raw.Truncated)
+	}
 	return res
+}
+
+// RawRecords implements store.Store.
+func (d *DB) RawRecords(ctx context.Context, org, eventID string) ([]store.RawRecord, error) {
+	rows, err := d.pool.Query(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, bytes, truncated
+FROM sc_raw_records WHERE org_id = $1 AND source_event_id = $2 ORDER BY source, source_tenant`, org, eventID)
+	if err != nil {
+		return nil, d.wrap("raw records", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.RawRecord, error) {
+		r := store.RawRecord{Key: timeline.EventKey{Org: org, EventID: eventID}}
+		var rec string
+		err := row.Scan(&r.Key.Source, &r.Key.Tenant, &r.OccurredAt, &r.RawRef, &rec, &r.Bytes, &r.Truncated)
+		r.OccurredAt = r.OccurredAt.UTC()
+		r.Record = json.RawMessage(rec)
+		return r, err
+	})
+	if err != nil {
+		return nil, d.wrap("raw records", err)
+	}
+	return out, nil
 }
 
 // sameDropped compares two dropped writes as stored: times at the

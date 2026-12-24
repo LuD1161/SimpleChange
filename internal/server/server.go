@@ -40,6 +40,7 @@ var routeNames = []string{
 	"api_unexplained", "api_event", "api_progress", "api_openapi",
 	"page_root", "page_unexplained", "static", "not_found",
 	"api_changes", "page_changes",
+	"api_event_raw", "page_event_raw",
 }
 
 const (
@@ -53,6 +54,8 @@ const (
 	routeNotFound
 	routeAPIChanges
 	routePageChanges
+	routeAPIEventRaw
+	routePageEventRaw
 )
 
 // RouteNames returns the route names telemetry counts.
@@ -63,6 +66,7 @@ func RouteNames() []string { return routeNames }
 var APIRoutes = []string{
 	"GET /sec/change/unexplained",
 	"GET /sec/change/events/{id}",
+	"GET /sec/change/events/{id}/raw",
 	"GET /sec/change/changes",
 	"GET /sec/change/progress",
 	"GET /sec/change/openapi.json",
@@ -149,6 +153,7 @@ func New(opt Options) (*Server, error) {
 	s := &Server{opt: opt, mux: http.NewServeMux(), cache: map[string]*cached{}}
 	s.handle("GET /sec/change/unexplained", routeAPIUnexplained, s.apiUnexplained)
 	s.handle("GET /sec/change/events/{id}", routeAPIEvent, s.apiEvent)
+	s.handle("GET /sec/change/events/{id}/raw", routeAPIEventRaw, s.apiEventRaw)
 	s.handle("GET /sec/change/changes", routeAPIChanges, s.apiChanges)
 	s.handle("GET /sec/change/progress", routeAPIProgress, s.apiProgress)
 	s.handle("GET /sec/change/openapi.json", routeAPIOpenAPI, s.apiOpenAPI)
@@ -157,6 +162,7 @@ func New(opt Options) (*Server, error) {
 	})
 	s.handle("GET /unexplained", routePageUnexplained, s.pageUnexplained)
 	s.handle("GET /changes", routePageChanges, s.pageChanges)
+	s.handle("GET /events/{id}/raw", routePageEventRaw, s.pageEventRaw)
 	s.handle("GET /static/{file}", routeStatic, serveStatic)
 	// GET only: another method on a known path is answered 405 by the mux.
 	s.handle("GET /", routeNotFound, func(w http.ResponseWriter, r *http.Request) {

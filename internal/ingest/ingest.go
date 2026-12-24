@@ -534,7 +534,35 @@ func EventOf(n *normalize.Normalizer, rec *cloudtrail.Record, res normalize.Resu
 	} else {
 		b.SessionsOnly = !res.Writes()
 	}
+	if !b.SessionsOnly && b.Dropped == nil && len(b.Rows) > 0 {
+		b.Raw = rawOf(n, rec, rows[0].RawRef)
+	}
 	return b, true
+}
+
+// rawOf is the redacted copy of a record that became rows, or nil when the
+// record kept no JSON of its own or cannot be redacted. Only records with
+// rows get one, so the store's copies grow with changes, not with traffic.
+func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *store.RawRecord {
+	if len(rec.Raw) == 0 {
+		return nil
+	}
+	tel := n.Tel
+	c, err := n.Rules.RawRecord(rec.Raw, rec.EventSource, rec.EventName, n.Hinter)
+	if err != nil {
+		if tel != nil {
+			tel.RawRecordsFailed.Add(1)
+		}
+		return nil
+	}
+	if tel != nil {
+		tel.RawRecordsKept.Add(1)
+		tel.RawRecordBytes.Add(uint64(len(c.Record)))
+		if c.Truncated {
+			tel.RawRecordsTruncated.Add(1)
+		}
+	}
+	return &store.RawRecord{OccurredAt: rec.EventTime.UTC(), RawRef: rawRef, Record: c.Record, Bytes: c.Bytes, Truncated: c.Truncated}
 }
 
 // flush sends the pending events to the store as one batch and counts what

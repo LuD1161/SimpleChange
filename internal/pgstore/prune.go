@@ -140,6 +140,11 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 		return res, d.wrap("count dropped writes", err)
 	}
 	res.DroppedWrites = uint64(nd)
+	var nr int64
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM sc_raw_records WHERE occurred_at < $1`, start).Scan(&nr); err != nil {
+		return res, d.wrap("count raw records", err)
+	}
+	res.RawRecords = uint64(nr)
 	orgs, err := d.orgsWithData(ctx)
 	if err != nil {
 		return res, err
@@ -160,7 +165,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 			trimmed[org] = out
 		}
 	}
-	if !apply || (len(drop) == 0 && len(trimmed) == 0 && nd == 0) {
+	if !apply || (len(drop) == 0 && len(trimmed) == 0 && nd == 0 && nr == 0) {
 		res.Applied = apply
 		return res, nil
 	}
@@ -175,7 +180,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 // row) or has coverage.
 func (d *DB) orgsWithData(ctx context.Context) ([]string, error) {
 	rows, err := d.pool.Query(ctx, `SELECT org_id FROM sc_org_generation UNION SELECT org_id FROM sc_coverage
-UNION SELECT org_id FROM sc_dropped_writes`)
+UNION SELECT org_id FROM sc_dropped_writes UNION SELECT org_id FROM sc_raw_records`)
 	if err != nil {
 		return nil, d.wrap("list orgs", err)
 	}
@@ -234,6 +239,11 @@ func (d *DB) pruneTx(ctx context.Context, orgs []string, drop []partition, trimm
 	// event, and go by time like the rows.
 	if _, err := tx.Exec(ctx, `DELETE FROM sc_dropped_writes WHERE occurred_at < $1`, start); err != nil {
 		return d.wrap("prune: dropped writes", err)
+	}
+	// Raw records go with their rows: an event's rows all occurred at its
+	// time, so the records before start are those of the dropped months.
+	if _, err := tx.Exec(ctx, `DELETE FROM sc_raw_records WHERE occurred_at < $1`, start); err != nil {
+		return d.wrap("prune: raw records", err)
 	}
 	for _, org := range slices.Sorted(maps.Keys(trimmed)) {
 		// Re-read under the lock: an ingest that finished between the plan

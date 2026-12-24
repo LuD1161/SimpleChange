@@ -226,6 +226,65 @@
         }
       }
     },
+    "/sec/change/events/{id}/raw": {
+      "get": {
+        "operationId": "getEventRaw",
+        "summary": "The CloudTrail record of one event, with every secret replaced",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "CloudTrail eventID.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "org",
+            "in": "query",
+            "required": false,
+            "description": "Optional. Must be the caller's own org; any other org is answered 404.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event's redacted records, one per account that logged it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RawRecords"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token (token mode only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found: no record is kept for this event (no such event, an event that is not a change, one ingested before records were kept), or another org's event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "The record each stored change came from, as CloudTrail logged it, so a reader can check what the change rests on. Before it was stored, the value of every field that can hold a secret (the rule set's secret_fields at any depth, any field whose name contains password or passphrase, Lambda environment variables, EC2 user data) was replaced by the hint a row stores (length and keyed fingerprint) or by {\"simplechange_redacted\": \"value not stored\"}. Records are kept only for events that became changes, never for reads, dropped writes or ignored calls, and go when the event's rows go. A record longer than the rule set's raw_record.max_bytes keeps only its small top-level fields, with simplechange_truncated naming the rest."
+      }
+    },
     "/sec/change/changes": {
       "get": {
         "operationId": "listChanges",
@@ -1294,6 +1353,73 @@
           },
           "next_cursor": {
             "type": "string"
+          }
+        }
+      },
+      "RawRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "source_tenant",
+          "occurred_at",
+          "bytes",
+          "truncated",
+          "record"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The log the record came from (aws.cloudtrail)."
+          },
+          "source_tenant": {
+            "type": "string",
+            "description": "The AWS account that logged it (recipientAccountId)."
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "raw_ref": {
+            "type": "string",
+            "description": "Where SimpleChange read the record: file#L12, stdin#L3, s3://bucket/key#3 (the record's position in the trail file) or lookupevents:<scope>#3."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The redacted record's size in bytes, before any truncation."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when the record was longer than the stored limit and only its small top-level fields were kept."
+          },
+          "record": {
+            "type": "object",
+            "description": "The redacted CloudTrail record, keys in the order CloudTrail wrote them."
+          }
+        }
+      },
+      "RawRecords": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "org_id",
+          "id",
+          "records"
+        ],
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "records": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/RawRecord"
+            }
           }
         }
       }

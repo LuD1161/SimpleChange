@@ -134,6 +134,9 @@ type PruneResult struct {
 	// DroppedWrites is how many stored dropped writes (Store.DroppedWrites)
 	// occurred before Start.
 	DroppedWrites uint64
+	// RawRecords is how many redacted source records (Store.RawRecords)
+	// belong to events that occurred before Start: they go with the rows.
+	RawRecords uint64
 	// Coverage sums the trim over every org.
 	Coverage CoverageTrim
 	Applied  bool
@@ -214,6 +217,15 @@ func (m *Memory) Prune(_ context.Context, start time.Time, apply bool) (PruneRes
 		}
 	}
 	res.DroppedWrites = uint64(len(oldDropped))
+	var oldRaw []timeline.EventKey
+	for _, recs := range m.raw {
+		for k, r := range recs {
+			if r.OccurredAt.Before(start) {
+				oldRaw = append(oldRaw, k)
+			}
+		}
+	}
+	res.RawRecords = uint64(len(oldRaw))
 	trimmed := map[string][]timeline.Interval{}
 	for org, ivs := range m.coverage {
 		out, st := TrimCoverage(ivs, start)
@@ -244,6 +256,9 @@ func (m *Memory) Prune(_ context.Context, start time.Time, apply bool) (PruneRes
 	}
 	for _, k := range oldDropped {
 		m.setDroppedLocked(k, "", nil)
+	}
+	for _, k := range oldRaw {
+		m.deleteRawLocked(k)
 	}
 	for org, ivs := range trimmed {
 		if len(ivs) == 0 {
