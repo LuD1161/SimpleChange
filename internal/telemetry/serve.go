@@ -87,6 +87,8 @@ type OrgSummary struct {
 	Unexplained      int      `json:"unexplained"`
 	UnexplainedShare *float64 `json:"unexplained_share"`
 	BackfillRead     float64  `json:"backfill_read_share"`
+	NoRule           int      `json:"no_rule"`
+	NotStored        int      `json:"not_stored"`
 }
 
 // ServeSummary is the serve part of a summary line.

@@ -131,6 +131,9 @@ type PruneResult struct {
 	SessionMonths []MonthCount
 	Rows          uint64
 	Sessions      uint64
+	// DroppedWrites is how many stored dropped writes (Store.DroppedWrites)
+	// occurred before Start.
+	DroppedWrites uint64
 	// Coverage sums the trim over every org.
 	Coverage CoverageTrim
 	Applied  bool
@@ -165,8 +168,8 @@ func monthCounts(m map[string]uint64) ([]MonthCount, uint64) {
 }
 
 // Prune applies retention to every org in the store, as the Postgres
-// store does by dropping monthly partitions: rows that occurred before
-// start, sessions issued before SessionCutoff(start), and coverage
+// store does by dropping monthly partitions: rows and dropped writes that
+// occurred before start, sessions issued before SessionCutoff(start), and coverage
 // trimmed with TrimCoverage. With apply false it only reports. The
 // in-memory store removes entries one by one; that is only memory, and
 // the snapshot is rewritten whole on save anyway.
@@ -202,6 +205,15 @@ func (m *Memory) Prune(_ context.Context, start time.Time, apply bool) (PruneRes
 		}
 	}
 	res.SessionMonths, res.Sessions = monthCounts(sessMonths)
+	var oldDropped []timeline.EventKey
+	for _, recs := range m.dropped {
+		for k, r := range recs {
+			if r.OccurredAt.Before(start) {
+				oldDropped = append(oldDropped, k)
+			}
+		}
+	}
+	res.DroppedWrites = uint64(len(oldDropped))
 	trimmed := map[string][]timeline.Interval{}
 	for org, ivs := range m.coverage {
 		out, st := TrimCoverage(ivs, start)
@@ -229,6 +241,9 @@ func (m *Memory) Prune(_ context.Context, start time.Time, apply bool) (PruneRes
 		if len(t.byEvent) == 0 {
 			delete(m.sessions, oldSessionOrgs[i])
 		}
+	}
+	for _, k := range oldDropped {
+		m.setDroppedLocked(k, "", nil)
 	}
 	for org, ivs := range trimmed {
 		if len(ivs) == 0 {

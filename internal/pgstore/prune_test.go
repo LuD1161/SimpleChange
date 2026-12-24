@@ -40,6 +40,14 @@ func pruneFixture(t *testing.T, stores ...store.Store) {
 		batch = append(batch, store.EventBatch{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: s.Tenant, EventID: s.EventID},
 			SessionsOnly: true, Sessions: []timeline.Session{s}})
 	}
+	// Dropped writes: two before the window start, one after, one of org p.
+	for i, w := range []struct {
+		org string
+		ts  time.Time
+	}{{"o", at(2024, 10, 5)}, {"o", at(2024, 11, 30)}, {"o", at(2024, 12, 3)}, {"p", at(2024, 9, 1)}} {
+		batch = append(batch, store.EventBatch{Key: timeline.EventKey{Org: w.org, Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: fmt.Sprintf("d%d", i)},
+			Dropped: &store.Dropped{EventSource: "ec2.amazonaws.com", EventName: "RebootInstances", Reason: "failed", OccurredAt: w.ts}})
+	}
 	cov := []timeline.Interval{
 		pruneIv("a", timeline.CoverageBackfilled, at(2024, 10, 1), at(2024, 12, 10)),
 		pruneIv("a", timeline.CoverageBackfilled, at(2024, 12, 10), at(2025, 1, 31)),
@@ -88,13 +96,13 @@ func TestPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dry.Applied || dry.Rows != 4 || fmt.Sprint(dry.RowMonths) != "[{2024-09 0} {2024-10 3} {2024-11 1}]" ||
-		dry.Sessions != 2 || fmt.Sprint(dry.SessionMonths) != "[{2024-09 1} {2024-10 1}]" {
+		dry.Sessions != 2 || fmt.Sprint(dry.SessionMonths) != "[{2024-09 1} {2024-10 1}]" || dry.DroppedWrites != 3 {
 		t.Fatalf("dry run %+v", dry)
 	}
 	memDry, _ := mem.Prune(ctx, start, false)
 	// sc_ensure_month creates a month of both tables, so Postgres also
 	// lists the empty row partition of 2024-09; the counts match memory.
-	if fmt.Sprint(dry.Rows, dry.Sessions, dry.SessionMonths, dry.Coverage) != fmt.Sprint(memDry.Rows, memDry.Sessions, memDry.SessionMonths, memDry.Coverage) {
+	if fmt.Sprint(dry.Rows, dry.Sessions, dry.SessionMonths, dry.Coverage, dry.DroppedWrites) != fmt.Sprint(memDry.Rows, memDry.Sessions, memDry.SessionMonths, memDry.Coverage, memDry.DroppedWrites) {
 		t.Errorf("dry run differs from memory:\n%+v\n%+v", dry, memDry)
 	}
 	if !tableExists(t, d, "sc_timeline_rows_2024_10") || countRows(t, d, "o") != 5 {
@@ -120,7 +128,7 @@ func TestPrune(t *testing.T) {
 
 	admin := open(t, db.migrateURL, &Telemetry{})
 	res, err := admin.Prune(ctx, start, true, 0)
-	if err != nil || !res.Applied || res.Rows != 4 || res.Sessions != 2 {
+	if err != nil || !res.Applied || res.Rows != 4 || res.Sessions != 2 || res.DroppedWrites != 3 {
 		t.Fatalf("prune %+v %v", res, err)
 	}
 	memRes, _ := mem.Prune(ctx, start, true)
@@ -150,6 +158,11 @@ func TestPrune(t *testing.T) {
 				t.Errorf("%s %s: %d rows, memory %d", org, s, len(a), len(b))
 			}
 		}
+		dw, _ := d.DroppedWrites(ctx, org, -1)
+		mdw, _ := mem.DroppedWrites(ctx, org, -1)
+		if dw.Total != mdw.Total || dw.Total != map[string]int{"o": 1, "p": 0}[org] {
+			t.Errorf("%s dropped writes %d, memory %d", org, dw.Total, mdw.Total)
+		}
 		c, _ := d.Coverage(ctx, org)
 		mc, _ := mem.Coverage(ctx, org)
 		if fmt.Sprint(c) != fmt.Sprint(mc) {
@@ -176,7 +189,7 @@ func TestPrune(t *testing.T) {
 	}
 
 	again, err := admin.Prune(ctx, start, true, 0)
-	if err != nil || again.Rows+again.Sessions != 0 || len(again.RowMonths) != 0 || again.Coverage.Changed() {
+	if err != nil || again.Rows+again.Sessions+again.DroppedWrites != 0 || len(again.RowMonths) != 0 || again.Coverage.Changed() {
 		t.Errorf("second prune %+v %v", again, err)
 	}
 	// A later write to a dropped month creates its partition again.

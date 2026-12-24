@@ -164,11 +164,11 @@ func TestDBMigratePostgres(t *testing.T) {
 	tel := filepath.Join(dir, "tel.jsonl")
 	r := sc(t, "db", "migrate", "--telemetry", tel, "--config", cfg)
 	if r.code != 0 || !strings.Contains(r.stdout, "applied 20261219200000_accounts_cursors_generation.sql") ||
-		!strings.Contains(r.stdout, "schema is now at version 20261219210000") || !strings.Contains(r.stdout, "granted "+role) {
+		!strings.Contains(r.stdout, "schema is now at version 20261224000000") || !strings.Contains(r.stdout, "granted "+role) {
 		t.Fatalf("first run: code %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	r = sc(t, "db", "migrate", "--telemetry", tel)
-	if r.code != 0 || r.stdout != "schema is up to date at version 20261219210000\n" {
+	if r.code != 0 || r.stdout != "schema is up to date at version 20261224000000\n" {
 		t.Fatalf("re-run: code %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	s := readSummaries(t, tel)
@@ -176,8 +176,8 @@ func TestDBMigratePostgres(t *testing.T) {
 		t.Fatalf("%d summaries", len(s))
 	}
 	// JSON numbers decode as float64.
-	if s[0].Store["backend"] != "postgres" || s[0].Store["migrations_applied"] != float64(2) || s[0].Store["runtime_grants"] != float64(10) ||
-		s[1].Store["migrations_applied"] != float64(0) || s[1].Store["schema_version"] != float64(20261219210000) {
+	if s[0].Store["backend"] != "postgres" || s[0].Store["migrations_applied"] != float64(3) || s[0].Store["runtime_grants"] != float64(11) ||
+		s[1].Store["migrations_applied"] != float64(0) || s[1].Store["schema_version"] != float64(20261224000000) {
 		t.Errorf("store telemetry %v / %v", s[0].Store, s[1].Store)
 	}
 	b, _ := os.ReadFile(tel)

@@ -54,6 +54,8 @@ type Index struct {
 	changes       []Change // every successful change, newest first
 	byEvent       map[string][]int
 	unexplained   int
+	noRule        int
+	noRuleUnexpl  int
 }
 
 // Build reads every row of org from st and attributes the successful ones.
@@ -88,8 +90,15 @@ func Build(ctx context.Context, st store.Store, rs *rules.Set, org string, at At
 	})
 	for i := range ix.changes {
 		ix.byEvent[ix.changes[i].ID] = append(ix.byEvent[ix.changes[i].ID], i)
-		if len(ix.changes[i].Reasons) > 0 {
+		unexpl := len(ix.changes[i].Reasons) > 0
+		if unexpl {
 			ix.unexplained++
+		}
+		if ix.changes[i].EntityType == rules.NoRuleEntityType {
+			ix.noRule++
+			if unexpl {
+				ix.noRuleUnexpl++
+			}
 		}
 	}
 	return ix, nil
@@ -138,11 +147,17 @@ type Counts struct {
 	Unexplained int `json:"unexplained"`
 	// UnexplainedShare is unexplained / changes, or null with no changes.
 	UnexplainedShare *float64 `json:"unexplained_share"`
+	// NoRule is how many of Changes are writes kept without a detailed
+	// rule (entity type no_rule, ADR-0011): the time, caller and call are
+	// known, what changed is not. NoRuleUnexplained is how many of those
+	// are also unexplained.
+	NoRule            int `json:"no_rule"`
+	NoRuleUnexplained int `json:"no_rule_unexplained"`
 }
 
 // Counts returns the org's totals, unfiltered.
 func (ix *Index) Counts() Counts {
-	c := Counts{Changes: len(ix.changes), Unexplained: ix.unexplained}
+	c := Counts{Changes: len(ix.changes), Unexplained: ix.unexplained, NoRule: ix.noRule, NoRuleUnexplained: ix.noRuleUnexpl}
 	if c.Changes > 0 {
 		s := float64(c.Unexplained) / float64(c.Changes)
 		c.UnexplainedShare = &s

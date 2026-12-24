@@ -51,6 +51,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"BatchSessionsOnly", testBatchSessionsOnly},
 		{"InsertTwiceDeduplicates", func(t *testing.T, s store.Store) { testInsertTwice(t, s, o.Bulk) }},
 		{"TwoWritersNewerWins", testTwoWriters},
+		{"DroppedWrites", testDroppedWrites},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { tc.fn(t, open(t)) })
@@ -611,5 +612,126 @@ func must2(t *testing.T) func(any, error) {
 	return func(_ any, err error) {
 		t.Helper()
 		must(t, err)
+	}
+}
+
+// dropped is a synthetic dropped write at second sec of 2026-10-25.
+func dropped(src, name, reason string, sec int) *store.Dropped {
+	return &store.Dropped{EventSource: src, EventName: name, Region: "us-east-1", Reason: reason,
+		OccurredAt: time.Date(2026, 10, 25, 0, 0, sec, 0, time.UTC)}
+}
+
+// docs/adr/0012: a write that produced no row is stored once per event, a
+// batch that writes rows for the event removes it, and an older rule set
+// never undoes a newer one.
+func testDroppedWrites(t *testing.T, m store.Store) {
+	key := func(id string) timeline.EventKey {
+		return timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: id}
+	}
+	const v13, v14 = "aws.cloudtrail/v13+aa", "aws.cloudtrail/v14+bb"
+	batch := []store.EventBatch{
+		{Key: key("d1"), Version: v13, Dropped: dropped("ec2.amazonaws.com", "RebootInstances", "failed", 1)},
+		{Key: key("d2"), Version: v13, Dropped: dropped("ec2.amazonaws.com", "RebootInstances", "failed", 2)},
+		{Key: key("d3"), Version: v13, Dropped: dropped("kms.amazonaws.com", "ScheduleKeyDeletion", "readonly_unknown", 3)},
+		{Key: key("d4"), Version: v13, Dropped: dropped("a.amazonaws.com", "Zeta", "aws_service_event", 4)},
+		{Key: key("d5"), Version: v13, Dropped: dropped("a.amazonaws.com", "Alpha", "no_row_built", 5)},
+	}
+	res, err := m.ReplaceEvents(ctx, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range res {
+		if r.DroppedChanged != 1 || r.Written+r.Removed+r.SkippedOlder != 0 {
+			t.Errorf("entry %d: %+v", i, r)
+		}
+	}
+	// Read twice: stored once, nothing changed.
+	res, err = m.ReplaceEvents(ctx, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range res {
+		if r != (store.Result{}) {
+			t.Errorf("re-read entry %d changed: %+v", i, r)
+		}
+	}
+	s, err := m.DroppedWrites(ctx, "o", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Total != 5 || s.CallNames != 4 || s.Reasons["failed"] != 2 || s.Reasons["readonly_unknown"] != 1 ||
+		s.Reasons["aws_service_event"] != 1 || s.Reasons["no_row_built"] != 1 {
+		t.Errorf("summary %+v", s)
+	}
+	// Most first, then source and name: a.amazonaws.com Alpha before Zeta.
+	want := []store.DroppedCall{{EventSource: "ec2.amazonaws.com", EventName: "RebootInstances", Count: 2},
+		{EventSource: "a.amazonaws.com", EventName: "Alpha", Count: 1}}
+	if !slices.Equal(s.Calls, want) {
+		t.Errorf("top calls %+v, want %+v", s.Calls, want)
+	}
+	if s.Since == nil || s.Until == nil || !s.Since.Equal(time.Date(2026, 10, 25, 0, 0, 1, 0, time.UTC)) ||
+		!s.Until.Equal(time.Date(2026, 10, 25, 0, 0, 5, 0, time.UTC)) {
+		t.Errorf("span %v %v", s.Since, s.Until)
+	}
+	if all, _ := m.DroppedWrites(ctx, "o", -1); len(all.Calls) != 4 {
+		t.Errorf("top -1 kept %d calls, want all 4", len(all.Calls))
+	}
+	if other, _ := m.DroppedWrites(ctx, "other", 10); other.Total != 0 || other.Since != nil || len(other.Calls) != 0 || other.Calls == nil {
+		t.Errorf("another org sees %+v", other)
+	}
+	// A newer rule set makes a row from d1: the dropped write goes.
+	r := Row("111111111111", "d1", "arn:aws:ec2:us-east-1:111111111111:instance/i-0abc", 1)
+	r.NormalizerVersion = v14
+	res, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: key("d1"), Version: v14, Rows: []timeline.Row{r}}})
+	if err != nil || res[0].Written != 1 || res[0].DroppedChanged != 1 {
+		t.Fatalf("rows for a dropped event: %+v %v", res, err)
+	}
+	// An older rule set reading d1 again does not drop it again.
+	res, err = m.ReplaceEvents(ctx, batch[:1])
+	if err != nil || res[0].SkippedOlder != 1 || res[0].DroppedChanged != 0 {
+		t.Fatalf("older rule set: %+v %v", res, err)
+	}
+	// A newer rule set's dropped write on d3 is not undone by an older one
+	// that makes rows from it either.
+	if res, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: key("d3"), Version: v14,
+		Dropped: dropped("kms.amazonaws.com", "ScheduleKeyDeletion", "failed", 3)}}); err != nil || res[0].DroppedChanged != 1 {
+		t.Fatalf("newer dropped: %+v %v", res, err)
+	}
+	r3 := Row("111111111111", "d3", "arn:aws:kms:us-east-1:111111111111:key/k1", 3)
+	r3.NormalizerVersion = v13
+	if res, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: key("d3"), Version: v13, Rows: []timeline.Row{r3}}}); err != nil || res[0].SkippedOlder != 1 {
+		t.Fatalf("older rows over a newer dropped write: %+v %v", res, err)
+	}
+	// ReplaceEvent (one event, no dropped write) clears one too.
+	r5 := Row("111111111111", "d5", "arn:aws:a::111111111111:thing", 5)
+	if _, err := m.ReplaceEvent(ctx, key("d5"), "", []timeline.Row{r5}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = m.DroppedWrites(ctx, "o", -1)
+	if s.Total != 3 || s.Reasons["failed"] != 2 || s.Reasons["readonly_unknown"] != 0 || s.Reasons["no_row_built"] != 0 {
+		t.Errorf("after rows: %+v", s)
+	}
+	// A dropped write with rows, or sessions-only, or without its call, is refused.
+	for _, b := range []store.EventBatch{
+		{Key: key("x1"), Dropped: dropped("s", "n", "failed", 1), Rows: []timeline.Row{Row("111111111111", "x1", "s", 1)}},
+		{Key: key("x2"), Dropped: dropped("s", "n", "failed", 1), SessionsOnly: true},
+		{Key: key("x3"), Dropped: dropped("", "n", "failed", 1)},
+		{Key: key("x4"), Dropped: dropped("s", "n", "", 1)},
+	} {
+		if _, err := m.ReplaceEvents(ctx, []store.EventBatch{b}); err == nil {
+			t.Errorf("accepted %+v", b)
+		}
+	}
+	// A dropped write that replaces stale rows of its event removes them.
+	r6 := Row("111111111111", "d6", "arn:aws:a::111111111111:six", 6)
+	if _, err := m.ReplaceEvent(ctx, key("d6"), "", []timeline.Row{r6}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: key("d6"), Dropped: dropped("a.amazonaws.com", "Six", "failed", 6)}}); err != nil ||
+		res[0].Removed != 1 || res[0].DroppedChanged != 1 {
+		t.Fatalf("dropped over rows: %+v %v", res, err)
+	}
+	if rows, _ := m.EntityRows(ctx, "o", r6.Subject); len(rows) != 0 {
+		t.Errorf("stale row left: %+v", rows)
 	}
 }

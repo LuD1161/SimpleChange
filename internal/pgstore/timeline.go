@@ -48,6 +48,15 @@ WHERE sc_timeline_rows.facts_hash IS DISTINCT FROM EXCLUDED.facts_hash`
 const deleteRow = `DELETE FROM sc_timeline_rows
 WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4 AND subject = $5 AND occurred_at = $6`
 
+const upsertDropped = `INSERT INTO sc_dropped_writes (org_id, source, source_tenant, source_event_id, event_source, event_name,
+region, reason, occurred_at, normalizer_version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
+  event_source = EXCLUDED.event_source, event_name = EXCLUDED.event_name, region = EXCLUDED.region,
+  reason = EXCLUDED.reason, occurred_at = EXCLUDED.occurred_at, normalizer_version = EXCLUDED.normalizer_version`
+
+const deleteDropped = `DELETE FROM sc_dropped_writes WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4`
+
 const sessionColumns = `org_id, source_tenant, source_event_id, issued_at, kind, access_key_id, expires, role_arn,
 session_name, session_arn, caller, provider, subject`
 
@@ -279,6 +288,10 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	if err != nil {
 		return nil, err
 	}
+	dropped, err := d.loadDropped(ctx, tx, batch)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]store.Result, len(batch))
 	pb := &pgx.Batch{}
 	var owner []int // the batch entry each queued statement belongs to
@@ -298,7 +311,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 		if b.SessionsOnly {
 			continue
 		}
-		results[i] = decide(b, enc[i], state, func(sql string, args ...any) { queue(i, sql, args...) })
+		results[i] = decide(b, enc[i], state, dropped, func(sql string, args ...any) { queue(i, sql, args...) })
 	}
 	br := tx.SendBatch(ctx, pb)
 	// An org's generation moves only when its data did: a row written,
@@ -307,7 +320,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	// already stored bumps nothing, so serve keeps its cached pages.
 	changed := map[string]bool{}
 	for i := range results {
-		if results[i].Written+results[i].Removed > 0 {
+		if results[i].Written+results[i].Removed+results[i].DroppedChanged > 0 {
 			changed[batch[i].Key.Org] = true
 		}
 	}
@@ -347,22 +360,42 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 
 // decide applies one event to the stored state as store.Memory's
 // ReplaceEvent does, queues the writes that takes, and returns the counts.
-func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]map[string]stored, queue func(string, ...any)) store.Result {
+func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]map[string]stored,
+	dropped map[timeline.EventKey]store.DroppedRecord, queue func(string, ...any)) store.Result {
 	var res store.Result
 	old := state[b.Key]
-	versions := make([]string, 0, len(old))
+	versions := make([]string, 0, len(old)+1)
 	for _, s := range old {
 		versions = append(versions, s.version)
+	}
+	prevDropped, hadDropped := dropped[b.Key]
+	if hadDropped {
+		versions = append(versions, prevDropped.Version)
 	}
 	if store.OlderThan(b.Version, versions) {
 		res.SkippedOlder = 1
 		return res
 	}
+	k := b.Key
+	switch {
+	case b.Dropped != nil:
+		rec := store.DroppedRecord{Key: k, Version: b.Version, Dropped: *b.Dropped}
+		rec.OccurredAt = rec.OccurredAt.UTC()
+		if !hadDropped || !sameDropped(prevDropped, rec) {
+			queue(upsertDropped, k.Org, k.Source, k.Tenant, k.EventID, rec.EventSource, rec.EventName, rec.Region,
+				rec.Reason, rec.OccurredAt, rec.Version)
+			dropped[k] = rec
+			res.DroppedChanged = 1
+		}
+	case hadDropped:
+		queue(deleteDropped, k.Org, k.Source, k.Tenant, k.EventID)
+		delete(dropped, k)
+		res.DroppedChanged = 1
+	}
 	seen := make(map[string]bool, len(rows))
 	for i := range rows {
 		seen[rows[i].row.Subject] = true
 	}
-	k := b.Key
 	// Stale rows go in subject order, so the statements (and their locks)
 	// are the same on every run.
 	for _, subj := range sortedKeys(old) {
@@ -396,6 +429,15 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 		old[r.Subject] = stored{occurred: r.OccurredAt, hash: e.hash, version: r.NormalizerVersion}
 	}
 	return res
+}
+
+// sameDropped compares two dropped writes as stored: times at the
+// database's microsecond precision.
+func sameDropped(a, b store.DroppedRecord) bool {
+	a.OccurredAt = a.OccurredAt.Truncate(time.Microsecond)
+	b.OccurredAt = b.OccurredAt.Truncate(time.Microsecond)
+	return a.Key == b.Key && a.Version == b.Version && a.EventSource == b.EventSource && a.EventName == b.EventName &&
+		a.Region == b.Region && a.Reason == b.Reason && a.OccurredAt.Equal(b.OccurredAt)
 }
 
 func sortedKeys(m map[string]stored) []string {
@@ -448,6 +490,106 @@ JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS k(org_id, source,
 		return nil, d.wrap("read stored rows", err)
 	}
 	return state, nil
+}
+
+// loadDropped reads the stored dropped writes of the batch's events in one
+// query.
+func (d *DB) loadDropped(ctx context.Context, tx pgx.Tx, batch []store.EventBatch) (map[timeline.EventKey]store.DroppedRecord, error) {
+	var orgs, sources, tenants, ids []string
+	seen := map[timeline.EventKey]bool{}
+	for i := range batch {
+		k := batch[i].Key
+		if batch[i].SessionsOnly || seen[k] {
+			continue
+		}
+		seen[k] = true
+		orgs, sources, tenants, ids = append(orgs, k.Org), append(sources, k.Source), append(tenants, k.Tenant), append(ids, k.EventID)
+	}
+	out := map[timeline.EventKey]store.DroppedRecord{}
+	if len(orgs) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT w.org_id, w.source, w.source_tenant, w.source_event_id, w.event_source, w.event_name,
+  w.region, w.reason, w.occurred_at, w.normalizer_version
+FROM sc_dropped_writes w
+JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS k(org_id, source, tenant, event_id)
+  ON w.org_id = k.org_id AND w.source = k.source AND w.source_tenant = k.tenant AND w.source_event_id = k.event_id`,
+		orgs, sources, tenants, ids)
+	if err != nil {
+		return nil, d.wrap("read stored dropped writes", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r store.DroppedRecord
+		if err := rows.Scan(&r.Key.Org, &r.Key.Source, &r.Key.Tenant, &r.Key.EventID, &r.EventSource, &r.EventName,
+			&r.Region, &r.Reason, &r.OccurredAt, &r.Version); err != nil {
+			return nil, d.wrap("read stored dropped writes", err)
+		}
+		r.OccurredAt = r.OccurredAt.UTC()
+		out[r.Key] = r
+	}
+	if err := rows.Err(); err != nil {
+		return nil, d.wrap("read stored dropped writes", err)
+	}
+	return out, nil
+}
+
+// DroppedWrites implements store.Store. Postgres adds them up; only the
+// top calls leave the database.
+func (d *DB) DroppedWrites(ctx context.Context, org string, top int) (store.DroppedSummary, error) {
+	s := store.DroppedSummary{Reasons: map[string]int{}, Calls: []store.DroppedCall{}}
+	var since, until *time.Time
+	if err := d.pool.QueryRow(ctx, `SELECT count(*), min(occurred_at), max(occurred_at),
+  count(DISTINCT (event_source, event_name)) FROM sc_dropped_writes WHERE org_id = $1`, org).Scan(&s.Total, &since, &until, &s.CallNames); err != nil {
+		return s, d.wrap("dropped writes", err)
+	}
+	if s.Total == 0 {
+		return s, nil
+	}
+	if since != nil {
+		t := since.UTC()
+		s.Since = &t
+	}
+	if until != nil {
+		t := until.UTC()
+		s.Until = &t
+	}
+	rows, err := d.pool.Query(ctx, `SELECT reason, count(*) FROM sc_dropped_writes WHERE org_id = $1 GROUP BY reason`, org)
+	if err != nil {
+		return s, d.wrap("dropped writes", err)
+	}
+	for rows.Next() {
+		var r string
+		var n int
+		if err := rows.Scan(&r, &n); err != nil {
+			rows.Close()
+			return s, d.wrap("dropped writes", err)
+		}
+		s.Reasons[r] = n
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return s, d.wrap("dropped writes", err)
+	}
+	limit := any(nil) // NULL: no limit
+	if top >= 0 {
+		limit = top
+	}
+	rows, err = d.pool.Query(ctx, `SELECT event_source, event_name, count(*) AS n FROM sc_dropped_writes WHERE org_id = $1
+GROUP BY event_source, event_name ORDER BY n DESC, event_source COLLATE "C", event_name COLLATE "C" LIMIT $2`, org, limit)
+	if err != nil {
+		return s, d.wrap("dropped writes", err)
+	}
+	calls, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (store.DroppedCall, error) {
+		var c store.DroppedCall
+		err := r.Scan(&c.EventSource, &c.EventName, &c.Count)
+		return c, err
+	})
+	if err != nil {
+		return s, d.wrap("dropped writes", err)
+	}
+	s.Calls = append(s.Calls, calls...)
+	return s, nil
 }
 
 // EntityRows implements store.Store. The (org_id, subject, occurred_at)

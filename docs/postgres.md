@@ -24,6 +24,7 @@ Every table starts with `org_id`, and every key starts with it, so each query is
 | `sc_timeline_rows` | (org_id, source, source_tenant, source_event_id, subject, occurred_at) | one row per entity changed by one event: the fields of a timeline row, `changed` as `json` (not `jsonb`, which would rewrite numbers such as `1e5` in recorded values), `actor` as `jsonb`, the normalizer version and a facts hash. Index (org_id, subject, occurred_at). Partitioned by month on `occurred_at` |
 | `sc_sts_sessions` | (org_id, source_tenant, source_event_id, issued_at) | STS calls that issued temporary credentials, for attribution. Indexes (org_id, access_key_id, issued_at) and (org_id, kind, role_arn, provider). Partitioned by month on `issued_at` |
 | `sc_coverage` | (org_id, source, source_tenant, region, event_class, from_ts, to_ts, status) | which streams were read for which span; not partitioned |
+| `sc_dropped_writes` | (org_id, source, source_tenant, source_event_id) | write records that produced no timeline row (a failed call, a record without a `readOnly` flag, an AWS service event, a call no row could be built from), one per event with its call name, reason and time, so the Unexplained page can show them beside its headline ([ADR-0012](adr/0012-show-writes-that-made-no-change.md)). Indexes (org_id, event_source, event_name) and (org_id, occurred_at). Not partitioned |
 | `schema_migrations` | id | the applied migration versions, owned by the migration tool ([goose](https://github.com/pressly/goose)) |
 
 A re-delivered event is recognised by its key and a SHA-256 hash of the row without `observed_at`, `raw_ref` and `ingest_mode`, the same fields the JSONL store compares, so a re-delivery is counted as deduplicated and writes nothing. Two details differ from the JSONL store and change no result: `observed_at` is kept to the microsecond (Postgres `timestamptz`), and a text value with a NUL byte cannot be stored (Postgres rejects it, so the batch fails with the event named).
@@ -67,7 +68,7 @@ SIMPLE_CHANGE_DATABASE_URL='postgres://simplechange_migrate@db.example.com/simpl
 `db migrate` applies only the migrations the database lacks, each in its own transaction, so a re-run prints `schema is up to date` and changes nothing. Two runs at once are safe: they take a Postgres advisory lock and the second waits (up to `database.migrate_lock_timeout`). Without `database.runtime_role`, grant by hand after each migrate:
 
 ```sql
-GRANT SELECT, INSERT, UPDATE, DELETE ON sc_aws_accounts, sc_coverage, sc_ingest_cursors, sc_org_generation, sc_sts_sessions, sc_timeline_rows TO simplechange_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON sc_aws_accounts, sc_coverage, sc_dropped_writes, sc_ingest_cursors, sc_org_generation, sc_sts_sessions, sc_timeline_rows TO simplechange_runtime;
 GRANT SELECT ON schema_migrations, sc_timeline_rows_default, sc_sts_sessions_default TO simplechange_runtime;
 GRANT EXECUTE ON FUNCTION sc_ensure_month(date) TO simplechange_runtime;
 ```
@@ -103,6 +104,7 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
 
 - **Whole months.** It drops the monthly partitions of `sc_timeline_rows` that end on or before the window start (`DROP TABLE`, instant, nothing left for vacuum). Rows are never deleted one by one, and the `DEFAULT` partitions are never dropped: only tables named as `sc_ensure_month` names them, with a monthly bound, are candidates.
 - **Sessions lag one month.** A session issued on the last day of a month can sign calls early in the next, so a month of `sc_sts_sessions` is dropped only together with the row month after it.
+- **Dropped writes go by time.** Rows of `sc_dropped_writes` that occurred before the window start are deleted in the same transaction; the table is small (one row per dropped event), so it is not partitioned.
 - **Coverage is merged and trimmed.** Intervals that end before the window start are deleted; a backfilled interval that crosses it is cut there, its tail kept; backfilled intervals of one stream that overlap or meet within a second are merged. A resource created in a dropped month then reads as existing before the log, never as created on a later date. Other statuses that cross the start are kept as they are: they claim no coverage, and the trail-stop check reads their end points.
 - **Every organisation.** A monthly partition holds every organisation's rows of that month, so the window applies to the whole database. A window per organisation would need partitions per organisation.
 - **One transaction.** With `--yes` it takes every organisation's writer lock first, in the order ingest takes them (so it waits for a running ingest and cannot deadlock with it; `database.migrate_lock_timeout` bounds the wait for table locks), drops, rewrites the changed coverage, bumps every organisation's generation so `serve` rebuilds its pages, and commits. A failure changes nothing.
@@ -112,7 +114,7 @@ A later write to a dropped month creates its partition again. A process that ran
 
 Without a database URL, `db prune` applies the same retention to the JSONL snapshot at `--state` (same window, same session lag, same coverage trim), under the state lock.
 
-The run's telemetry line has a `prune` object: whether it applied, the window, row and session months dropped, rows and sessions removed, coverage intervals before and after with how many were merged, cut and dropped, and its duration ([telemetry.md](telemetry.md)).
+The run's telemetry line has a `prune` object: whether it applied, the window, row and session months dropped, rows, sessions and dropped writes removed, coverage intervals before and after with how many were merged, cut and dropped, and its duration ([telemetry.md](telemetry.md)).
 
 ## Running the integration tests
 

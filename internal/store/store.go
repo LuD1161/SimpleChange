@@ -32,6 +32,9 @@ type Result struct {
 	// rows come from an older rule set than the stored ones (see
 	// ReplaceEvent); nothing else is counted then.
 	SkippedOlder int
+	// DroppedChanged is 1 when the event's stored dropped write was added,
+	// changed or removed (EventBatch.Dropped).
+	DroppedChanged int
 }
 
 // Store is the timeline store.
@@ -79,6 +82,9 @@ type Store interface {
 	// a few hundred events at a time, so a database backend needs one
 	// transaction per batch instead of one per event.
 	ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Result, error)
+	// DroppedWrites adds up the org's stored dropped writes (EventBatch.
+	// Dropped), keeping the top calls; a negative top keeps them all.
+	DroppedWrites(ctx context.Context, org string, top int) (DroppedSummary, error)
 }
 
 // MaxSessionLifetime is the longest STS credentials stay valid:
@@ -106,11 +112,23 @@ type EventBatch struct {
 	// stored earlier, are left as they are. Its Result is zero.
 	SessionsOnly bool
 	Sessions     []timeline.Session
+	// Dropped, when set, marks a write record that produced no row: Rows
+	// must be empty, the event's stored rows are replaced by none, and the
+	// dropped write is stored for the event (Store.DroppedWrites). Any
+	// other entry that is not SessionsOnly removes the event's stored
+	// dropped write, so a newer rule set that makes rows from it clears it.
+	Dropped *Dropped
 }
 
 // Validate checks an entry before anything of its batch is applied, so a
 // backend can reject a bad batch without a partial write.
 func (b *EventBatch) Validate() error {
+	if b.Dropped != nil && (b.SessionsOnly || len(b.Rows) > 0) {
+		return errors.New("store: a dropped write has no rows and is not sessions-only")
+	}
+	if b.Dropped != nil && (b.Dropped.EventSource == "" || b.Dropped.EventName == "" || b.Dropped.Reason == "") {
+		return errors.New("store: a dropped write needs its event source, event name and reason")
+	}
 	if !b.SessionsOnly {
 		if err := ValidateRows(b.Key, b.Version, b.Rows); err != nil {
 			return err
@@ -168,6 +186,8 @@ type Memory struct {
 	bySubject map[subjectKey]map[timeline.Key]struct{}
 	coverage  map[string][]timeline.Interval
 	sessions  map[string]*sessionTable
+	// dropped holds each org's dropped writes by event.
+	dropped map[string]map[timeline.EventKey]DroppedRecord
 }
 
 // sessionTable holds one org's sessions by (tenant, source_event_id), with
@@ -245,6 +265,7 @@ func NewMemory() *Memory {
 		bySubject: map[subjectKey]map[timeline.Key]struct{}{},
 		coverage:  map[string][]timeline.Interval{},
 		sessions:  map[string]*sessionTable{},
+		dropped:   map[string]map[timeline.EventKey]DroppedRecord{},
 	}
 }
 
@@ -278,7 +299,11 @@ func (m *Memory) ReplaceEvent(_ context.Context, k timeline.EventKey, version st
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.replaceLocked(k, version, rows), nil
+	res := m.replaceLocked(k, version, rows)
+	if res.SkippedOlder == 0 {
+		m.setDroppedLocked(k, version, nil)
+	}
+	return res, nil
 }
 
 // ReplaceEvents implements Store as a loop over ReplaceEvent and
@@ -299,6 +324,9 @@ func (m *Memory) ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Resul
 		if !b.SessionsOnly {
 			m.mu.Lock()
 			out[i] = m.replaceLocked(b.Key, b.Version, b.Rows)
+			if out[i].SkippedOlder == 0 && m.setDroppedLocked(b.Key, b.Version, b.Dropped) {
+				out[i].DroppedChanged = 1
+			}
 			m.mu.Unlock()
 		}
 	}
@@ -313,7 +341,7 @@ func (m *Memory) replaceLocked(k timeline.EventKey, version string, rows []timel
 	}
 	var res Result
 	old := m.byEvent[k]
-	if m.olderThanStored(version, old) {
+	if m.olderThanStored(k, version, old) {
 		// Re-reading old input with an older binary must not undo what a
 		// newer rule set derived: the whole event is left as stored.
 		res.SkippedOlder = 1
@@ -354,15 +382,18 @@ func (m *Memory) replaceLocked(k timeline.EventKey, version string, rows []timel
 }
 
 // olderThanStored reports whether version is an older rule set of the same
-// source than any stored row of the event. Versions are
-// "<source>/v<N>+<content hash>"; only N orders them. Versions that cannot
-// be ordered (another source, or another form) are not older.
-func (m *Memory) olderThanStored(version string, stored []timeline.Key) bool {
+// source than any stored row of the event, or its stored dropped write.
+// Versions are "<source>/v<N>+<content hash>"; only N orders them. Versions
+// that cannot be ordered (another source, or another form) are not older.
+func (m *Memory) olderThanStored(k timeline.EventKey, version string, stored []timeline.Key) bool {
 	versions := make([]string, 0, len(stored))
 	for _, key := range stored {
 		if r, ok := m.rows[key]; ok {
 			versions = append(versions, r.NormalizerVersion)
 		}
+	}
+	if v, ok := m.droppedVersion(k); ok {
+		versions = append(versions, v)
 	}
 	return OlderThan(version, versions)
 }
@@ -546,11 +577,12 @@ func compareSessions(a, b timeline.Session) int {
 
 // snapshotLine is one line of a snapshot file.
 type snapshotLine struct {
-	Kind     string             `json:"kind"` // "row", "coverage" or "session"
+	Kind     string             `json:"kind"` // "row", "coverage", "session" or "dropped"
 	Org      string             `json:"org,omitempty"`
 	Row      *timeline.Row      `json:"row,omitempty"`
 	Interval *timeline.Interval `json:"interval,omitempty"`
 	Session  *timeline.Session  `json:"session,omitempty"`
+	Dropped  *DroppedRecord     `json:"dropped,omitempty"`
 }
 
 // SnapshotSchema is the first line of a snapshot file.
@@ -602,6 +634,34 @@ func (m *Memory) Save(w io.Writer) error {
 			}
 		}
 	}
+	orgs = orgs[:0]
+	for o := range m.dropped {
+		orgs = append(orgs, o)
+	}
+	slices.Sort(orgs)
+	for _, o := range orgs {
+		recs := make([]DroppedRecord, 0, len(m.dropped[o]))
+		for _, r := range m.dropped[o] {
+			recs = append(recs, r)
+		}
+		slices.SortFunc(recs, func(a, b DroppedRecord) int {
+			if c := a.OccurredAt.Compare(b.OccurredAt); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.Key.Tenant, b.Key.Tenant); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.Key.Source, b.Key.Source); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Key.EventID, b.Key.EventID)
+		})
+		for i := range recs {
+			if err := enc.Encode(snapshotLine{Kind: "dropped", Org: o, Dropped: &recs[i]}); err != nil {
+				return fmt.Errorf("store: %w", err)
+			}
+		}
+	}
 	if err := bw.Flush(); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
@@ -623,6 +683,7 @@ func (m *Memory) Load(r io.Reader) error {
 	}
 	byEvent := map[timeline.EventKey][]timeline.Row{}
 	var order []timeline.EventKey
+	var dropped []DroppedRecord
 	for {
 		var l snapshotLine
 		if err := dec.Decode(&l); err != nil {
@@ -642,6 +703,8 @@ func (m *Memory) Load(r io.Reader) error {
 			if err := m.PutSession(context.Background(), l.Org, *l.Session); err != nil {
 				return err
 			}
+		case l.Kind == "dropped" && l.Dropped != nil && l.Dropped.Key.Org == l.Org:
+			dropped = append(dropped, *l.Dropped)
 		case l.Kind == "coverage" && l.Interval != nil:
 			if err := m.AddCoverage(context.Background(), l.Org, *l.Interval); err != nil {
 				return err
@@ -655,5 +718,12 @@ func (m *Memory) Load(r io.Reader) error {
 			return err
 		}
 	}
+	// After the rows: ReplaceEvent clears an event's dropped write.
+	m.mu.Lock()
+	for i := range dropped {
+		r := &dropped[i]
+		m.setDroppedLocked(r.Key, r.Version, &r.Dropped)
+	}
+	m.mu.Unlock()
 	return nil
 }

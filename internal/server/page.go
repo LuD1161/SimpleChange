@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/unexplained"
 )
 
@@ -31,6 +34,16 @@ var reasonLabels = map[unexplained.Reason]string{
 	unexplained.ReasonLowConfidence: "Weak link",
 }
 
+// dropReasonLabels say, after a count, why writes made no change
+// (normalize.DropReasons).
+var dropReasonLabels = map[string]string{
+	normalize.DropFailed:          "failed, so they changed nothing",
+	normalize.DropReadOnlyUnknown: "have no rule and a record that does not say whether the call was a write (no readOnly flag)",
+	normalize.DropServiceEvent:    "are AWS service events with no rule: AWS acted, not a caller",
+	normalize.DropNoRow:           "succeeded, but no resource could be named from the record",
+	normalize.DropNoRuleOff:       "have no rule, and this rule set keeps no rows for such calls",
+}
+
 var pageTmpl = template.Must(template.New("page").Funcs(template.FuncMap{
 	"pct": func(f float64) string { return fmt.Sprintf("%.0f%%", math.Floor(f*100)) },
 	"pctp": func(f *float64) string {
@@ -44,6 +57,12 @@ var pageTmpl = template.Must(template.New("page").Funcs(template.FuncMap{
 	"date":   func(t any) string { return timeOf(t).UTC().Format(time.DateOnly) },
 	"ago":    func(any) string { return "" }, // replaced per request with the request's clock
 	"reason": func(r unexplained.Reason) string { return reasonLabels[r] },
+	"dropReason": func(r string) string {
+		if l, ok := dropReasonLabels[r]; ok {
+			return l
+		}
+		return "made no change (" + r + ")"
+	},
 	"dur": func(ms *int64) string {
 		if ms == nil {
 			return ""
@@ -67,6 +86,9 @@ type pageData struct {
 	Days      int
 	Labels    map[unexplained.Reason]string
 	Fast      bool // time to first insight met the target
+	// DropReasons orders the not-stored reasons, then any the page has no
+	// label for.
+	DropReasons []string
 }
 
 func (s *Server) pageUnexplained(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +113,12 @@ func (s *Server) pageUnexplained(w http.ResponseWriter, r *http.Request) {
 		Days: s.opt.BackfillDays, Labels: reasonLabels}
 	for _, rs := range resp.Filters.Reasons {
 		d.Checked[rs] = true
+	}
+	d.DropReasons = slices.Clone(normalize.DropReasons)
+	for _, k := range slices.Sorted(maps.Keys(resp.Progress.NotStored.Reasons)) {
+		if !slices.Contains(d.DropReasons, k) {
+			d.DropReasons = append(d.DropReasons, k)
+		}
 	}
 	if resp.Partial {
 		d.Refresh = RefreshSeconds

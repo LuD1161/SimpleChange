@@ -487,27 +487,54 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 	r.observe(rec)
 	now := r.opt.Now()
 	rows, res := r.opt.Normalizer.Normalize(rec, fmt.Sprintf("%s%d", refPrefix, it.Index), now)
-	var sessions []timeline.Session
-	if s, ok := normalize.SessionOf(rec); ok {
-		// Kept for attribution: later calls signed with the session's key
-		// are joined to it when the timeline is read.
-		sessions = []timeline.Session{s}
-		if tel != nil {
-			tel.SessionsRecorded.Add(1)
-		}
-	}
-	if !res.Writes() && sessions == nil {
+	b, ok := EventOf(r.opt.Normalizer, rec, res, rows)
+	if !ok {
 		return nil
 	}
-	n := r.opt.Normalizer
-	k := timeline.EventKey{Org: n.Org, Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, EventID: rec.EventID}
-	r.pending = append(r.pending, store.EventBatch{Key: k, Version: n.Rules.NormalizerVersion, Rows: rows,
-		SessionsOnly: !res.Writes(), Sessions: sessions})
+	if tel != nil {
+		if len(b.Sessions) > 0 {
+			tel.SessionsRecorded.Add(1)
+		}
+		if b.Dropped != nil {
+			tel.EventsDropped.Add(1)
+		}
+	}
+	r.pending = append(r.pending, b)
 	r.pendingRows += len(rows)
 	if len(r.pending) >= r.opt.BatchSize {
 		return r.flush(ctx)
 	}
 	return nil
+}
+
+// EventOf is the store entry for one normalized record, as every write path
+// (file ingest, backfill store mode) builds it: its rows, the STS session
+// it issued (kept for attribution: later calls signed with the session's key
+// are joined to it when the timeline is read), and, for a write that made no
+// row, why (normalize.DropReason), so the Unexplained page can show it. ok
+// is false when there is nothing to store: a read, a call listed as not a
+// change that issued no session, an ignored call, a data event.
+func EventOf(n *normalize.Normalizer, rec *cloudtrail.Record, res normalize.Result, rows []timeline.Row) (store.EventBatch, bool) {
+	var sessions []timeline.Session
+	if s, ok := normalize.SessionOf(rec); ok {
+		sessions = []timeline.Session{s}
+	}
+	var dropped *store.Dropped
+	if reason := n.DropReason(rec, res, rows); reason != "" {
+		dropped = &store.Dropped{EventSource: rec.EventSource, EventName: rec.EventName, Region: rec.AWSRegion,
+			Reason: reason, OccurredAt: rec.EventTime.UTC()}
+	}
+	if !res.Writes() && sessions == nil && dropped == nil {
+		return store.EventBatch{}, false
+	}
+	k := timeline.EventKey{Org: n.Org, Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, EventID: rec.EventID}
+	b := store.EventBatch{Key: k, Version: n.Rules.NormalizerVersion, Rows: rows, Sessions: sessions, Dropped: dropped}
+	if dropped != nil {
+		b.Rows = nil
+	} else {
+		b.SessionsOnly = !res.Writes()
+	}
+	return b, true
 }
 
 // flush sends the pending events to the store as one batch and counts what

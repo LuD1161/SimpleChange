@@ -103,6 +103,7 @@ func PruneFields() [][2]string {
 		{"prune.session_partitions", "Months of STS sessions dropped (or that would be)."},
 		{"prune.rows_removed", "Timeline rows those months held."},
 		{"prune.sessions_removed", "Sessions those months held."},
+		{"prune.dropped_writes_removed", "Dropped-write records (writes that produced no row, shown on the Unexplained page) older than the window start."},
 		{"prune.coverage_before", "Coverage intervals read, every org."},
 		{"prune.coverage_after", "Coverage intervals left after merging and trimming."},
 		{"prune.coverage_merged", "Backfilled intervals folded into another of their stream."},

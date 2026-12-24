@@ -105,10 +105,11 @@ type Server struct {
 }
 
 type cached struct {
-	gen    uint64
-	ix     *unexplained.Index
-	bf     unexplained.Backfill
-	engine string
+	gen     uint64
+	ix      *unexplained.Index
+	bf      unexplained.Backfill
+	engine  string
+	dropped store.DroppedSummary
 }
 
 // DefaultAttributor is the attribution engine over the org's stored STS
@@ -248,6 +249,10 @@ func (s *Server) index(ctx context.Context, org string) (*cached, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
+	dropped, err := st.DroppedWrites(ctx, org, TopNotStoredCalls)
+	if err != nil {
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	end := s.opt.Now()
 	if s.opt.Onboarding != nil {
 		if t, ok := s.opt.Onboarding.ConnectedAt(org); ok {
@@ -256,7 +261,7 @@ func (s *Server) index(ctx context.Context, org string) (*cached, error) {
 			end = t
 		}
 	}
-	c := &cached{gen: gen, ix: ix, bf: unexplained.Progress(cov, end, s.opt.BackfillDays), engine: engineName(at)}
+	c := &cached{gen: gen, ix: ix, bf: unexplained.Progress(cov, end, s.opt.BackfillDays), engine: engineName(at), dropped: dropped}
 	s.cache[org] = c
 	return c, nil
 }
@@ -275,12 +280,55 @@ const TargetTimeToFirstInsight = 30 * time.Minute
 // Progress is the progress block of the API and page.
 type Progress struct {
 	Counts     unexplained.Counts   `json:"counts"`
+	NotStored  NotStored            `json:"not_stored"`
 	Backfill   unexplained.Backfill `json:"backfill"`
 	Onboarding Onboarding           `json:"onboarding"`
 }
 
+// TopNotStoredCalls is how many calls NotStored lists.
+const TopNotStoredCalls = 10
+
+// NotStored is what the headline does not count: records read from
+// CloudTrail that may be writes but produced no change (store.Dropped, ADR-0012), so the
+// unexplained share is never read as covering them. It covers the whole
+// organization over everything read; the list filters do not apply to it.
+type NotStored struct {
+	// Records is how many such records produced no change. Not all are
+	// known writes: readonly_unknown records lack the readOnly flag.
+	Records int `json:"records"`
+	// Reasons counts them by why (normalize.DropReasons).
+	Reasons map[string]int `json:"reasons"`
+	// TopCalls are the most frequent of them, most first.
+	TopCalls []store.DroppedCall `json:"top_calls"`
+	// CallNames is how many distinct calls they are.
+	CallNames int `json:"call_names"`
+	// Since and Until bound their event times.
+	Since *time.Time `json:"since"`
+	Until *time.Time `json:"until"`
+	// IgnoredCalls is the rule set's reviewed noise list. These calls are
+	// read and counted in ingest telemetry, but neither stored nor counted
+	// here.
+	IgnoredCalls []string `json:"ignored_calls"`
+}
+
+func (s *Server) notStored(c *cached) NotStored {
+	d := c.dropped
+	n := NotStored{Records: d.Total, Reasons: d.Reasons, TopCalls: d.Calls, CallNames: d.CallNames, Since: d.Since, Until: d.Until,
+		IgnoredCalls: []string{}}
+	if n.Reasons == nil {
+		n.Reasons = map[string]int{}
+	}
+	if n.TopCalls == nil {
+		n.TopCalls = []store.DroppedCall{}
+	}
+	for _, ig := range s.opt.Rules.Ignored {
+		n.IgnoredCalls = append(n.IgnoredCalls, ig.EventSource+" "+ig.EventName)
+	}
+	return n
+}
+
 func (s *Server) progress(org string, c *cached) Progress {
-	p := Progress{Counts: c.ix.Counts(), Backfill: c.bf, Onboarding: Onboarding{TargetMS: TargetTimeToFirstInsight.Milliseconds()}}
+	p := Progress{Counts: c.ix.Counts(), NotStored: s.notStored(c), Backfill: c.bf, Onboarding: Onboarding{TargetMS: TargetTimeToFirstInsight.Milliseconds()}}
 	if o := s.opt.Onboarding; o != nil {
 		if t, ok := o.ConnectedAt(org); ok {
 			p.Onboarding.ConnectedAt = &t
@@ -331,7 +379,7 @@ func (s *Server) OrgSummaries() map[string]telemetry.OrgSummary {
 	for org, c := range s.cache {
 		n := c.ix.Counts()
 		out[org] = telemetry.OrgSummary{Changes: n.Changes, Unexplained: n.Unexplained,
-			UnexplainedShare: n.UnexplainedShare, BackfillRead: c.bf.ReadShare}
+			UnexplainedShare: n.UnexplainedShare, BackfillRead: c.bf.ReadShare, NoRule: n.NoRule, NotStored: c.dropped.Total}
 	}
 	return out
 }

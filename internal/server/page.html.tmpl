@@ -29,6 +29,30 @@
   <div class="stat">
     <span class="big">{{$p.Counts.Unexplained}}</span>
     <span>of {{$p.Counts.Changes}} changes read so far are unexplained ({{pctp $p.Counts.UnexplainedShare}}).</span>
+    {{- if $p.Counts.NoRule}}
+    <p class="muted">{{$p.Counts.NoRule}} of those changes ({{$p.Counts.NoRuleUnexplained}} unexplained) are calls SimpleChange has no detailed rule for: the record shows who made which call, not what it changed.</p>
+    {{- end}}
+    {{- with $p.NotStored}}
+    <div class="notstored">
+      {{- if .Records}}
+      <p><strong>Not in this count: {{.Records}} record{{if ne .Records 1}}s{{end}} read from CloudTrail that may be writes but recorded no change</strong>{{if .Since}}, from {{utc .Since}} to {{utc .Until}}{{end}}:</p>
+      <ul>
+        {{- range $reason := $.DropReasons}}{{with index $p.NotStored.Reasons $reason}}
+        <li>{{.}} {{dropReason $reason}}</li>
+        {{- end}}{{end}}
+      </ul>
+      <p>Most frequent{{if gt .CallNames (len .TopCalls)}} ({{len .TopCalls}} of {{.CallNames}} calls){{end}}:</p>
+      <ol class="calls">
+        {{- range .TopCalls}}
+        <li><code>{{.EventSource}} {{.EventName}}</code>: {{.Count}}</li>
+        {{- end}}
+      </ol>
+      {{- else}}
+      <p><strong>No record read from CloudTrail was left out of this count</strong>, apart from what is named next.</p>
+      {{- end}}
+      <p class="muted">These numbers cover the whole organization and everything read so far; the filters below do not change them. Not counted anywhere on this page: data events (object reads and writes, function invokes), which are not configuration{{if .IgnoredCalls}}, and calls on the reviewed noise list ({{range $i, $c := .IgnoredCalls}}{{if $i}}, {{end}}<code>{{$c}}</code>{{end}}){{end}}.</p>
+    </div>
+    {{- end}}
   </div>
   <div class="backfill">
     {{- if $bf.Complete}}

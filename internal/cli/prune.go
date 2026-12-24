@@ -122,7 +122,7 @@ func pruneSnapshot(e *env, opts *dbPruneOpts, start time.Time) (store.PruneResul
 	if err != nil {
 		return res, err
 	}
-	if res.Rows+res.Sessions == 0 && !res.Coverage.Changed() {
+	if res.Rows+res.Sessions+res.DroppedWrites == 0 && !res.Coverage.Changed() {
 		return res, nil
 	}
 	return res, saveState(opts.state, m, e.log)
@@ -138,6 +138,7 @@ func recordPrune(t map[string]uint64, r *store.PruneResult) {
 	t["session_partitions"] = uint64(len(r.SessionMonths))
 	t["rows_removed"] = r.Rows
 	t["sessions_removed"] = r.Sessions
+	t["dropped_writes_removed"] = r.DroppedWrites
 	t["coverage_before"] = uint64(r.Coverage.Before)
 	t["coverage_after"] = uint64(r.Coverage.After)
 	t["coverage_merged"] = uint64(r.Coverage.Merged)
@@ -160,6 +161,9 @@ func printPrune(w io.Writer, months int, r *store.PruneResult) {
 	}
 	if len(r.RowMonths)+len(r.SessionMonths) == 0 {
 		_, _ = fmt.Fprintln(w, "no month is older than the window")
+	}
+	if r.DroppedWrites > 0 {
+		_, _ = fmt.Fprintf(w, "%s %d dropped-write records older than the window\n", verb, r.DroppedWrites)
 	}
 	c := r.Coverage
 	_, _ = fmt.Fprintf(w, "coverage: %d intervals -> %d (merged %d, cut at the window start %d, dropped %d)\n", c.Before, c.After, c.Merged, c.Cut, c.Dropped)

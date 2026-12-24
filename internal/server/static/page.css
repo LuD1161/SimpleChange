@@ -54,6 +54,8 @@ h2 { font-size: 1.2rem; margin: 0 0 0.25rem; }
 .stat .big { display: block; font-size: 2.75rem; font-weight: 600; line-height: 1; color: var(--signal-ink); }
 .backfill p { margin: 0 0 0.5rem; }
 .muted, .meta, .when { color: var(--muted); }
+.notstored { margin-top: 0.75rem; font-size: 0.95rem; }
+.notstored ul, .notstored ol { margin: 0.25rem 0 0.5rem; padding-left: 1.25rem; }
 .warn { color: var(--warn); }
 progress.bar {
   -webkit-appearance: none; appearance: none; display: block;

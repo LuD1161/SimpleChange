@@ -658,7 +658,9 @@
         "required": [
           "changes",
           "unexplained",
-          "unexplained_share"
+          "unexplained_share",
+          "no_rule",
+          "no_rule_unexplained"
         ],
         "properties": {
           "changes": {
@@ -673,6 +675,90 @@
               "null"
             ],
             "description": "unexplained / changes; null with no changes."
+          },
+          "no_rule": {
+            "type": "integer",
+            "description": "Of changes, writes kept without a detailed rule (entity type no_rule): who made which call is known, what it changed is not."
+          },
+          "no_rule_unexplained": {
+            "type": "integer",
+            "description": "Of no_rule, the unexplained ones."
+          }
+        }
+      },
+      "NotStored": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Records read from CloudTrail that may be writes but recorded no change, so are not in counts: the headline never covers them silently. Organization-wide over everything read; the list filters do not apply. Data events and calls on the reviewed ignore list are not included.",
+        "required": [
+          "records",
+          "reasons",
+          "top_calls",
+          "call_names",
+          "since",
+          "until",
+          "ignored_calls"
+        ],
+        "properties": {
+          "records": {
+            "type": "integer",
+            "description": "Records that produced no change: failed calls, records with no readOnly flag (not known to be writes), AWS service events, and writes no row could be built from."
+          },
+          "reasons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Counts by reason: failed (the call failed, nothing changed), readonly_unknown (no rule and no readOnly flag), aws_service_event (AWS acted, no rule), no_row_built (no resource could be named from the record), no_rule_rows_off (no rule, and the rule set keeps no no-rule rows)."
+          },
+          "top_calls": {
+            "type": "array",
+            "description": "The most frequent calls, most first, at most 10.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "event_source",
+                "event_name",
+                "count"
+              ],
+              "properties": {
+                "event_source": {
+                  "type": "string"
+                },
+                "event_name": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "call_names": {
+            "type": "integer",
+            "description": "Distinct calls among them; top_calls is the top of these."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ignored_calls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The rule set's reviewed noise list (\"<eventSource> <eventName>\"): read, counted in ingest telemetry, never stored or counted here."
           }
         }
       },
@@ -788,12 +874,16 @@
         "additionalProperties": false,
         "required": [
           "counts",
+          "not_stored",
           "backfill",
           "onboarding"
         ],
         "properties": {
           "counts": {
             "$ref": "#/components/schemas/Counts"
+          },
+          "not_stored": {
+            "$ref": "#/components/schemas/NotStored"
           },
           "backfill": {
             "$ref": "#/components/schemas/Backfill"
@@ -936,6 +1026,7 @@
         "required": [
           "org_id",
           "counts",
+          "not_stored",
           "backfill",
           "onboarding"
         ],
@@ -945,6 +1036,9 @@
           },
           "counts": {
             "$ref": "#/components/schemas/Counts"
+          },
+          "not_stored": {
+            "$ref": "#/components/schemas/NotStored"
           },
           "backfill": {
             "$ref": "#/components/schemas/Backfill"

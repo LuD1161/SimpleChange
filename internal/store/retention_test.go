@@ -120,12 +120,21 @@ func TestMemoryPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Dropped writes go by time like rows: one before the window, one after.
+	if _, err := m.ReplaceEvents(ctx, []EventBatch{
+		{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: "d1"},
+			Dropped: &Dropped{EventSource: "ec2.amazonaws.com", EventName: "RebootInstances", Reason: "failed", OccurredAt: at(4, 2)}},
+		{Key: timeline.EventKey{Org: "p", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: "d2"},
+			Dropped: &Dropped{EventSource: "ec2.amazonaws.com", EventName: "RebootInstances", Reason: "failed", OccurredAt: at(5, 3)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_ = m.AddCoverage(ctx, "o", iv("a", timeline.CoverageBackfilled, at(2, 1), at(5, 10), ""))
 	_ = m.AddCoverage(ctx, "p", iv("a", timeline.CoverageBackfilled, at(2, 1), at(3, 10), ""))
 	start := day(5, 1)
 
 	dry, err := m.Prune(ctx, start, false)
-	if err != nil || dry.Applied || dry.Rows != 5 || dry.Sessions != 1 || fmt.Sprint(dry.RowMonths) != "[{2026-03 4} {2026-04 1}]" ||
+	if err != nil || dry.Applied || dry.Rows != 5 || dry.Sessions != 1 || dry.DroppedWrites != 1 || fmt.Sprint(dry.RowMonths) != "[{2026-03 4} {2026-04 1}]" ||
 		fmt.Sprint(dry.SessionMonths) != "[{2026-02 1}]" || dry.Coverage != (CoverageTrim{Before: 2, After: 1, Cut: 1, Dropped: 1}) {
 		t.Fatalf("dry run %+v %v", dry, err)
 	}
@@ -133,8 +142,14 @@ func TestMemoryPrune(t *testing.T) {
 		t.Fatalf("dry run removed rows: %d left", len(rows))
 	}
 	res, err := m.Prune(ctx, start, true)
-	if err != nil || !res.Applied || res.Rows != 5 || res.Sessions != 1 {
+	if err != nil || !res.Applied || res.Rows != 5 || res.Sessions != 1 || res.DroppedWrites != 1 {
 		t.Fatalf("prune %+v %v", res, err)
+	}
+	if d, _ := m.DroppedWrites(ctx, "o", -1); d.Total != 0 {
+		t.Errorf("org o dropped writes left %+v", d)
+	}
+	if d, _ := m.DroppedWrites(ctx, "p", -1); d.Total != 1 {
+		t.Errorf("org p dropped writes %+v", d)
 	}
 	if rows, _ := m.EntityRows(ctx, "o", "s"); len(rows) != 1 || rows[0].SourceEventID != "e3" {
 		t.Errorf("rows left %+v", rows)
@@ -158,14 +173,14 @@ func TestMemoryPrune(t *testing.T) {
 		t.Errorf("org p coverage %v", cov)
 	}
 	again, _ := m.Prune(ctx, start, true)
-	if again.Rows+again.Sessions != 0 || again.Coverage.Changed() {
+	if again.Rows+again.Sessions+again.DroppedWrites != 0 || again.Coverage.Changed() {
 		t.Errorf("second prune %+v", again)
 	}
 	// Every session of an org gone: its table goes too.
 	if _, err := m.Prune(ctx, day(12, 1), true); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.sessions) != 0 || len(m.rows) != 0 {
-		t.Errorf("left %d session tables, %d rows", len(m.sessions), len(m.rows))
+	if len(m.sessions) != 0 || len(m.rows) != 0 || len(m.dropped) != 0 {
+		t.Errorf("left %d session tables, %d rows, %d dropped-write orgs", len(m.sessions), len(m.rows), len(m.dropped))
 	}
 }

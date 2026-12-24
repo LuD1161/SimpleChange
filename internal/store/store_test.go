@@ -136,6 +136,13 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	_ = m.AddCoverage(ctx, "o", timeline.Interval{From: t0, To: t0, Status: timeline.CoverageFailed, Reason: "throttled"})
+	for i, org := range []string{"o", "o", "p"} {
+		k := timeline.EventKey{Org: org, Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: fmt.Sprintf("d%d", i)}
+		if _, err := m.ReplaceEvents(ctx, []EventBatch{{Key: k, Version: "aws.cloudtrail/v14+x",
+			Dropped: &Dropped{EventSource: "ec2.amazonaws.com", EventName: "RebootInstances", Region: "us-east-1", Reason: "failed", OccurredAt: t0.Add(time.Duration(i) * time.Second)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var a, b bytes.Buffer
 	if err := m.Save(&a); err != nil {
 		t.Fatal(err)
@@ -147,6 +154,12 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	_ = n.Save(&b)
 	if a.String() != b.String() {
 		t.Errorf("snapshot changed on round trip:\n%s\n---\n%s", a.String(), b.String())
+	}
+	if d, _ := n.DroppedWrites(ctx, "o", -1); d.Total != 2 {
+		t.Errorf("dropped writes after load %+v", d)
+	}
+	if !strings.Contains(a.String(), `"kind":"dropped"`) {
+		t.Error("no dropped line in the snapshot")
 	}
 	if err := NewMemory().Load(strings.NewReader("")); err != nil {
 		t.Errorf("empty snapshot: %v", err)

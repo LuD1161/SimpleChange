@@ -135,6 +135,11 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 			res.Rows += uint64(n)
 		}
 	}
+	var nd int64
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM sc_dropped_writes WHERE occurred_at < $1`, start).Scan(&nd); err != nil {
+		return res, d.wrap("count dropped writes", err)
+	}
+	res.DroppedWrites = uint64(nd)
 	orgs, err := d.orgsWithData(ctx)
 	if err != nil {
 		return res, err
@@ -155,7 +160,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 			trimmed[org] = out
 		}
 	}
-	if !apply || (len(drop) == 0 && len(trimmed) == 0) {
+	if !apply || (len(drop) == 0 && len(trimmed) == 0 && nd == 0) {
 		res.Applied = apply
 		return res, nil
 	}
@@ -169,7 +174,8 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 // orgsWithData lists, sorted, every org that has written (its generation
 // row) or has coverage.
 func (d *DB) orgsWithData(ctx context.Context) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `SELECT org_id FROM sc_org_generation UNION SELECT org_id FROM sc_coverage`)
+	rows, err := d.pool.Query(ctx, `SELECT org_id FROM sc_org_generation UNION SELECT org_id FROM sc_coverage
+UNION SELECT org_id FROM sc_dropped_writes`)
 	if err != nil {
 		return nil, d.wrap("list orgs", err)
 	}
@@ -223,6 +229,11 @@ func (d *DB) pruneTx(ctx context.Context, orgs []string, drop []partition, trimm
 			}
 			return d.wrap("drop "+p.name, err)
 		}
+	}
+	// Dropped writes are not partitioned: they are few, one per dropped
+	// event, and go by time like the rows.
+	if _, err := tx.Exec(ctx, `DELETE FROM sc_dropped_writes WHERE occurred_at < $1`, start); err != nil {
+		return d.wrap("prune: dropped writes", err)
 	}
 	for _, org := range slices.Sorted(maps.Keys(trimmed)) {
 		// Re-read under the lock: an ingest that finished between the plan

@@ -52,14 +52,16 @@ Option 3.
 - A successful write whose rule cannot name its subject from the record (a
   field missing, or a shape the rule does not expect) is kept the same way
   rather than dropped.
-- Not kept as rows, only counted as before: failed calls (they changed
-  nothing), data events (object reads and writes, function invokes are not
-  configuration, and their volume would swamp the timeline), AWS service
-  events, and records without a `readOnly` flag (older records: they are not
-  presumed to be writes).
+- Not kept as timeline rows: failed calls (they changed nothing), data
+  events (object reads and writes, function invokes are not configuration,
+  and their volume would swamp the timeline), AWS service events, and records
+  without a `readOnly` flag (older records: they are not presumed to be
+  writes). Except for data events, each is stored once as a dropped write
+  with its reason and shown beside the Unexplained headline (ADR-0012).
 - `ignored_calls` in the rule set lists known noise, each with a why, reviewed
-  like a rule. Ignored calls are counted (`ingest.events_ignored`) and never
-  written. A call cannot have a rule and be ignored; loading fails.
+  like a rule. Ignored calls are counted (`ingest.events_ignored`), never
+  written as rows or dropped writes, and named on the Unexplained page as not
+  counted (ADR-0012). A call cannot have a rule and be ignored; loading fails.
 - Telemetry: `ingest.events_unclassified` still counts every write with no
   rule, so the number stays comparable across versions; the new
   `ingest.events_no_rule` counts those kept as rows.

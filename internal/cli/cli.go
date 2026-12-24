@@ -697,9 +697,10 @@ func runIngest(e *env, o any) (err error) {
 		}
 	}
 	if tel != nil {
-		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified (%d kept as no-rule rows), %d ignored as noise, %d not CloudTrail, %d malformed, %d failed calls with no subject (no row)\n",
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d records, %d CloudTrail events, %d rows written, %d deduplicated, %d unclassified (%d kept as no-rule rows), %d ignored as noise, %d not CloudTrail, %d malformed, %d failed calls with no subject (no row), %d writes with no row kept for the Unexplained page\n",
 			tel.RecordsRead.Load(), tel.EventsRead.Load(), tel.RowsWritten.Load(), tel.RowsDeduplicated.Load(),
-			tel.EventsUnclassified.Load(), tel.EventsNoRule.Load(), tel.EventsIgnored.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load(), tel.EventsFailedNoSubject.Load())
+			tel.EventsUnclassified.Load(), tel.EventsNoRule.Load(), tel.EventsIgnored.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load(), tel.EventsFailedNoSubject.Load(),
+			tel.EventsDropped.Load())
 	}
 	return nil
 }

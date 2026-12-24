@@ -105,3 +105,51 @@ func TestBackfillStoreModePostgres(t *testing.T) {
 		t.Fatalf("rerun events = %v, want 0", bf2["events"])
 	}
 }
+
+// multiStub serves several records on the ReadOnly=false stream, one page.
+type multiStub struct{ recs []string }
+
+func (s multiStub) LookupEvents(_ context.Context, in *cloudtrail.LookupEventsInput, _ ...func(*cloudtrail.Options)) (*cloudtrail.LookupEventsOutput, error) {
+	if aws.ToString(in.NextToken) != "" || aws.ToString(in.LookupAttributes[0].AttributeValue) != "false" {
+		return &cloudtrail.LookupEventsOutput{}, nil
+	}
+	out := &cloudtrail.LookupEventsOutput{}
+	for i, r := range s.recs {
+		out.Events = append(out.Events, cttypes.Event{EventId: aws.String("x"), EventTime: aws.Time(time.Date(2026, 10, 28, 8, 0, i, 0, time.UTC)),
+			CloudTrailEvent: aws.String(r)})
+	}
+	return out, nil
+}
+
+// docs/adr/0012: backfill store mode keeps a write that made no row as a
+// dropped write (re-reads are the store's to deduplicate: storetest).
+func TestBackfillStoreModeKeepsDroppedWrites(t *testing.T) {
+	dbURL := migratedDB(t) // skips when no test database is configured
+	t.Setenv(secret.EnvKey, "0123456789abcdef0123456789abcdef")
+	failed := `{"eventVersion":"1.10","eventID":"11111111-2222-3333-4444-000000000001","eventTime":"2026-10-28T08:00:00Z","awsRegion":"us-east-1",` +
+		`"recipientAccountId":"111111111111","eventSource":"ec2.amazonaws.com","eventName":"AttachVerifiedAccessTrustProvider","readOnly":false,` +
+		`"eventType":"AwsApiCall","eventCategory":"Management","errorCode":"AccessDenied","userIdentity":{"type":"IAMUser","arn":"arn:aws:iam::111111111111:user/u"}}`
+	orig := backfillClientsFn
+	t.Cleanup(func() { backfillClientsFn = orig })
+	backfillClientsFn = func(context.Context, string, string) (backfillClients, error) {
+		return lookupOnly(func(string) awsingest.Lookup { return multiStub{recs: []string{failed}} }), nil
+	}
+	const role = "arn:aws:iam::111111111111:role/Ingest"
+	ctx := context.Background()
+	d, err := pgstore.Open(ctx, dbURL, pgstore.Options{})
+	if err != nil {
+		t.Fatal(pgstore.RedactURL(err.Error()))
+	}
+	defer d.Close()
+	tel := filepath.Join(t.TempDir(), "tel.jsonl")
+	if r := sc(t, "backfill", "--telemetry", tel, "--role-arn", role, "--external-id", "ext", "--account", "111111111111"); r.code != 0 {
+		t.Fatalf("backfill code = %d; stderr %q", r.code, r.stderr)
+	}
+	if got := readSummaries(t, tel)[0].Ingest["events_dropped"]; got != 1 {
+		t.Errorf("events_dropped %v, want 1", got)
+	}
+	s, err := d.DroppedWrites(ctx, "local", 10)
+	if err != nil || s.Total != 1 || s.Reasons["failed"] != 1 || len(s.Calls) != 1 || s.Calls[0].EventName != "AttachVerifiedAccessTrustProvider" {
+		t.Fatalf("dropped writes %+v %v", s, err)
+	}
+}

@@ -20,6 +20,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.events_unclassified` | Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written. |
 | `ingest.events_no_rule` | Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed. |
 | `ingest.events_ignored` | Writes on the rule set's reviewed ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation). Counted, never written, and not in events_unclassified. |
+| `ingest.events_dropped` | Writes that produced no row (failed calls, records without a readOnly flag, AWS service events, calls no row could be built from), each stored once per event as a dropped write, with its reason, so the Unexplained page can show them beside its headline. Data events and ignored calls are not among them. Counted as each record is read, before the store write: a re-read counts again, and a failed store write is still counted. |
 | `ingest.events_unclassified_readonly_unknown` | Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |
 | `ingest.events_subject_error` | Successful changes whose subject could not be built from the record (a rule or record problem worth a look). |
@@ -70,6 +71,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `serve.orgs.<org>.changes` | serve: successful changes stored for the org at exit. |
 | `serve.orgs.<org>.unexplained` | serve: of those, unexplained (unattributed, below the minimum confidence, or ClickOps). |
 | `serve.orgs.<org>.unexplained_share` | serve: unexplained / changes, the "% unexplained" metric; null with no changes. |
+| `serve.orgs.<org>.no_rule` | serve: of changes, writes kept without a detailed rule (no_rule rows, ADR-0011). |
+| `serve.orgs.<org>.not_stored` | serve: records that may be writes but produced no change (failed calls, records without a readOnly flag, which are not known to be writes, AWS service events, no row built; ADR-0012), shown beside the headline; not in changes. |
 | `serve.orgs.<org>.backfill_read_share` | serve: mean share of the backfill window read over the org's accounts and regions, from coverage. |
 | `run.peak_rss_bytes` | Peak resident set size of the process, in bytes, read once when the line is written (getrusage ru_maxrss). For serve it covers the whole run. Left out where the platform does not report it. |
 | `error` | Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success. |
@@ -88,6 +91,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `prune.session_partitions` | Months of STS sessions dropped (or that would be). |
 | `prune.rows_removed` | Timeline rows those months held. |
 | `prune.sessions_removed` | Sessions those months held. |
+| `prune.dropped_writes_removed` | Dropped-write records (writes that produced no row, shown on the Unexplained page) older than the window start. |
 | `prune.coverage_before` | Coverage intervals read, every org. |
 | `prune.coverage_after` | Coverage intervals left after merging and trimming. |
 | `prune.coverage_merged` | Backfilled intervals folded into another of their stream. |
