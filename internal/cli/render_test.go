@@ -13,7 +13,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
-// A synthetic account that replays the shapes seen on real logs: a role
+// A synthetic account with these shapes: a role
 // created, then in one second policies attached and detached and its trust
 // policy replaced, then deleted; a bucket whose policy two actors change;
 // a user given an access key. Both views are compared with reviewed output.
