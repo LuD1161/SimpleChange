@@ -34,7 +34,8 @@ type Event struct {
 
 // NewForStore builds an engine over the sessions and IAM user owner tags
 // stored for org. Sessions are not loaded: the engine looks them up in the
-// store per access key as it attributes (store.Store.SessionsByKey), so its
+// store per access key as it attributes (store.Store.SessionsByKey, and
+// SessionsByARN for the fallback join by session ARN), so its
 // memory does not grow with the number of sessions. o.Sessions is ignored;
 // owners from o.Owners, when it is an OwnerMap, are added under the ones
 // the timeline shows. The engine reads st for as long as it is used.
@@ -63,6 +64,13 @@ func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*E
 		ss, err := st.SessionsByKey(ctx, org, key, from, to)
 		if err != nil {
 			return nil, fmt.Errorf("attrib: sessions of %s: %w", key, err)
+		}
+		return ss, nil
+	}
+	e.byARN = func(arn string, from, to time.Time) ([]timeline.Session, error) {
+		ss, err := st.SessionsByARN(ctx, org, arn, from, to)
+		if err != nil {
+			return nil, fmt.Errorf("attrib: sessions with ARN %s: %w", arn, err)
 		}
 		return ss, nil
 	}

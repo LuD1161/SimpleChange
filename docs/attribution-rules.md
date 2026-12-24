@@ -14,10 +14,11 @@ The engine tries these rules in order; the first that matches decides. Why they 
 | 6 | `saml_session` | high | A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted. |
 | 7 | `web_identity` | medium | A web identity session from a provider other than GitHub Actions. Actor: the provider and token subject. |
 | 8 | `role_chain` | capped at medium | The access key was issued by AssumeRole (or GetFederationToken) called by another identity; the engine attributes that caller and walks on. Each hop is listed in via. Capped at medium: sessionIssuer shows only the last role. |
-| 9 | `github_session_name` | medium | A GitHub OIDC session (webIdFederationData names GitHub) with no issuing record read, whose role session name follows the documented convention gha@<owner>@<repo>@<commit>. The workflow chose the name, so medium. |
-| 10 | `ci_role` | medium | A GitHub OIDC session with no issuing record read and no session-name convention: only the CI role is known. Actor: the role ARN. |
-| 11 | `iam_user_owner_tag` | low | An IAM user, or a federated or MFA session it issued, whose owner or email tag names a person. Tags are set by whoever administers the user, so low. |
-| 12 | `unattributed` | none | Nothing above matched. The result names the reason (Reasons) and the evidence that was there. |
+| 9 | `session_arn_match` | capped at low | No stored session issued the call's access key, but exactly one stored session has the call's exact assumed-role ARN and was valid at the call's time (issued before it, not yet expired by its recorded expiration, with 5 minutes of clock skew): the call is joined to that session and its caller is attributed as for an access key join. The evidence says the match is by ARN. Capped at low, because a role session name can be reused; with two or more candidates the call stays unattributed (ambiguous_session_arn). |
+| 10 | `github_session_name` | medium | A GitHub OIDC session (webIdFederationData names GitHub) with no issuing record read, whose role session name follows the documented convention gha@<owner>@<repo>@<commit>. The workflow chose the name, so medium. |
+| 11 | `ci_role` | medium | A GitHub OIDC session with no issuing record read and no session-name convention: only the CI role is known. Actor: the role ARN. |
+| 12 | `iam_user_owner_tag` | low | An IAM user, or a federated or MFA session it issued, whose owner or email tag names a person. Tags are set by whoever administers the user, so low. |
+| 13 | `unattributed` | none | Nothing above matched. The result names the reason (Reasons) and the evidence that was there. |
 
 ## Unattributed reasons
 
@@ -29,5 +30,6 @@ The engine tries these rules in order; the first that matches decides. Why they 
 | `aws_service_for_account` | An AWS service made the call for an account (identity type AWSAccount with userIdentity.invokedBy naming the service, as CloudFormation StackSets do when they assume the execution role). The record names only the service and the account, so who started the service's operation is not known; the service is not shown as the actor. |
 | `chain_origin_unattributed` | The session chain was walked back to a caller that is itself unattributed. |
 | `chain_too_deep` | More than 5 session hops, or a loop: the walk stops. |
+| `ambiguous_session_arn` | No stored session issued the call's access key, and more than one session with the call's exact assumed-role ARN could have been valid at its time. Role session names can be reused, so the call is linked to none of them. |
 | `no_identity` | The record carries no identity type. |
 | `no_rule` | An identity no rule covers, or an assume call whose record lacks the token or SAML subject. |

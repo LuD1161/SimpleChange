@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,6 +46,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"NormalizerDowngradeSkipped", testNormalizerDowngradeSkipped},
 		{"Sessions", testSessions},
 		{"SessionsCallerSliceStable", testSessionsCallerSliceStable},
+		{"SessionsByARN", testSessionsByARN},
 		{"RowRoundTrip", testRowRoundTrip},
 		{"BatchMatchesOneByOne", testBatchMatchesOneByOne},
 		{"BatchAllOrNothing", testBatchAllOrNothing},
@@ -320,6 +322,54 @@ func testSessionsCallerSliceStable(t *testing.T, m store.Store) {
 	got, _ := sessionsOf(m, "o", "ASIAEXAMPLEA", "ASIAEXAMPLEC", "ASIAEXAMPLEZ", "ASIAEXAMPLE0")
 	if len(got) != 3 || got[0].EventID != "e0" || got[1].AccessKeyID != "ASIAEXAMPLEZ" || got[2].EventID != "e3" {
 		t.Errorf("sessions %+v", got)
+	}
+}
+
+// testSessionsByARN: the sessions of one session ARN, any access key, in
+// the issue-time window, sorted as SessionsByKey sorts; a re-delivery
+// replaces its session under the ARN too, and another org sees nothing.
+func testSessionsByARN(t *testing.T, m store.Store) {
+	const arnA, arnB = "arn:aws:sts::111111111111:assumed-role/exec/sess-a", "arn:aws:sts::111111111111:assumed-role/exec/sess-b"
+	mk := func(id, key, arn string, sec int) timeline.Session {
+		s := Session(id, key, sec)
+		s.SessionARN = arn
+		return s
+	}
+	for _, s := range []timeline.Session{mk("e1", "ASIAEXAMPLEA", arnA, 1), mk("e2", "ASIAEXAMPLEB", arnA, 2), mk("e3", "ASIAEXAMPLEC", arnB, 3),
+		mk("e4", "ASIAEXAMPLED", "", 4)} {
+		must(t, m.PutSession(ctx, "o", s))
+	}
+	ids := func(from, to time.Time, arn string) string {
+		ss, err := m.SessionsByARN(ctx, "o", arn, from, to)
+		must(t, err)
+		var out []string
+		for _, s := range ss {
+			out = append(out, s.EventID)
+		}
+		return strings.Join(out, " ")
+	}
+	t1, t2 := Session("", "", 1).IssuedAt, Session("", "", 2).IssuedAt
+	for _, c := range []struct {
+		from, to  time.Time
+		arn, want string
+	}{
+		{time.Time{}, FarFuture, arnA, "e1 e2"}, {t2, FarFuture, arnA, "e2"}, {time.Time{}, t1, arnA, "e1"},
+		{time.Time{}, FarFuture, arnB, "e3"}, {time.Time{}, FarFuture, "", ""}, {time.Time{}, FarFuture, "arn:aws:sts::111111111111:assumed-role/exec/none", ""},
+	} {
+		if got := ids(c.from, c.to, c.arn); got != c.want {
+			t.Errorf("%s [%v, %v]: %q, want %q", c.arn, c.from, c.to, got, c.want)
+		}
+	}
+	// A re-delivery of e1 under another ARN moves it.
+	must(t, m.PutSession(ctx, "o", mk("e1", "ASIAEXAMPLEA", arnB, 1)))
+	if got := ids(time.Time{}, FarFuture, arnA); got != "e2" {
+		t.Errorf("after re-delivery %s: %q", arnA, got)
+	}
+	if got := ids(time.Time{}, FarFuture, arnB); got != "e1 e3" {
+		t.Errorf("after re-delivery %s: %q", arnB, got)
+	}
+	if other, _ := m.SessionsByARN(ctx, "other", arnA, time.Time{}, FarFuture); len(other) != 0 {
+		t.Errorf("another org sees %d sessions", len(other))
 	}
 }
 

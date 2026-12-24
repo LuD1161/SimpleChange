@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -54,6 +55,14 @@ func SessionOf(rec *cloudtrail.Record) (timeline.Session, bool) {
 				s.Expires = t.UTC()
 				break
 			}
+		}
+	}
+	if s.Expires.IsZero() {
+		// No expiration in the response: the requested duration gives it.
+		// Without either the expiry stays unknown, and a session-ARN join
+		// (internal/attrib) never uses the session.
+		if d, ok := rec.RequestParameters["durationSeconds"].(float64); ok && d > 0 && d <= store.MaxSessionLifetime.Seconds() {
+			s.Expires = s.IssuedAt.Add(time.Duration(d) * time.Second)
 		}
 	}
 	switch kind {

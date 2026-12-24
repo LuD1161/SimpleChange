@@ -76,8 +76,11 @@ type Engine struct {
 	owners   Owners
 	platform map[string]bool
 	lookup   SessionLookup
-	ciRoles  map[string]bool
-	tel      *Telemetry
+	// byARN looks sessions up by session ARN, for the fallback join when
+	// no session issued a call's access key (sessionByARN).
+	byARN   SessionLookup
+	ciRoles map[string]bool
+	tel     *Telemetry
 	// signIns caches the Identity Center sign-in each SSO session was
 	// joined to, so a session's many calls cost one lookup (one entry per
 	// distinct session).
@@ -94,20 +97,24 @@ type Engine struct {
 type SessionLookup func(accessKeyID string, from, to time.Time) ([]timeline.Session, error)
 
 // sliceLookup is the SessionLookup over sessions held in memory: an index
-// by access key id (ties in the given order), so the slice is held once,
-// not copied into a map. The slice is read, never modified.
-func sliceLookup(sessions []timeline.Session) SessionLookup {
+// by the field field returns (the access key id, or the session ARN; ties
+// in the given order), so the slice is held once, not copied into a map.
+// The slice is read, never modified. An empty value matches nothing.
+func sliceLookup(sessions []timeline.Session, field func(*timeline.Session) string) SessionLookup {
 	byKey := make([]int32, len(sessions))
 	for i := range sessions {
 		byKey[i] = int32(i)
 	}
 	slices.SortStableFunc(byKey, func(a, b int32) int {
-		return strings.Compare(sessions[a].AccessKeyID, sessions[b].AccessKeyID)
+		return strings.Compare(field(&sessions[a]), field(&sessions[b]))
 	})
 	return func(key string, from, to time.Time) ([]timeline.Session, error) {
+		if key == "" {
+			return nil, nil
+		}
 		var out []timeline.Session
-		i, _ := slices.BinarySearchFunc(byKey, key, func(j int32, k string) int { return strings.Compare(sessions[j].AccessKeyID, k) })
-		for ; i < len(byKey) && sessions[byKey[i]].AccessKeyID == key; i++ {
+		i, _ := slices.BinarySearchFunc(byKey, key, func(j int32, k string) int { return strings.Compare(field(&sessions[j]), k) })
+		for ; i < len(byKey) && field(&sessions[byKey[i]]) == key; i++ {
 			s := &sessions[byKey[i]]
 			if s.IssuedAt.After(to) || (!from.IsZero() && s.IssuedAt.Before(from)) {
 				continue
@@ -154,7 +161,7 @@ type Options struct {
 
 // New builds an engine.
 func New(o Options) *Engine {
-	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, lookup: sliceLookup(o.Sessions),
+	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, lookup: sliceLookup(o.Sessions, accessKeyOf), byARN: sliceLookup(o.Sessions, sessionARNOf),
 		ciRoles: map[string]bool{}, tel: o.Tel, signIns: map[signInCacheKey]signIn{}}
 	if e.managed == nil {
 		e.managed = NoState{}
@@ -175,6 +182,9 @@ func New(o Options) *Engine {
 	}
 	return e
 }
+
+func accessKeyOf(s *timeline.Session) string  { return s.AccessKeyID }
+func sessionARNOf(s *timeline.Session) string { return s.SessionARN }
 
 // addCIRole records role as a CI role when GitHub Actions OIDC assumed it.
 func (e *Engine) addCIRole(role, provider string) {
@@ -302,6 +312,16 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		}
 		return r
 	}
+	r := e.noSession(a)
+	if !r.Attributed() && a.Type == "AssumedRole" && strings.Contains(a.SourceIdentity, ":assumed-role/") {
+		return e.sessionByARN(a, at, depth, r)
+	}
+	return r
+}
+
+// noSession runs the rules for an identity whose access key no stored
+// session issued.
+func (e *Engine) noSession(a *timeline.Actor) Result {
 	if isGitHub(a.IdentityProvider) || e.ciRoles[a.IssuerARN] {
 		return ciRole(a)
 	}
@@ -533,6 +553,84 @@ func (e *Engine) lookupSessions(key string, from, to time.Time, unbounded bool) 
 	ss, err := e.lookup(key, from, to)
 	if e.tel != nil {
 		e.tel.lookup(time.Since(start), len(ss), unbounded, err != nil)
+	}
+	if err != nil {
+		e.setErr(err)
+		return nil
+	}
+	return ss
+}
+
+// sessionByARN is the fallback join for a role session whose access key no
+// stored session issued: the session with the call's exact assumed-role
+// ARN. One AWS operation can sign calls with several keys of the same
+// session ARN (a StackSet operation's DeleteStack and DeleteRole), and only
+// one of the AssumeRole records may have been read. A session name can be
+// reused, though, so the join is made only when exactly one session with
+// that ARN, issued before the call, was still valid at its time (by its
+// recorded expiration); the result says the match is by ARN and is capped
+// at low. With more than one candidate the call stays unattributed and the
+// reason says the match is ambiguous. With none, without stays as it is.
+func (e *Engine) sessionByARN(a *timeline.Actor, at time.Time, depth int, without Result) Result {
+	cands := e.lookupByARN(a.SourceIdentity, at.Add(-store.MaxSessionLifetime-sessionSkew), at.Add(sessionSkew))
+	var live, unknown []timeline.Session
+	for _, s := range cands {
+		switch {
+		case s.Expires.IsZero():
+			unknown = append(unknown, s)
+		case !at.After(s.Expires.Add(sessionSkew)):
+			live = append(live, s)
+		}
+	}
+	switch {
+	case len(live) == 1 && len(unknown) == 0:
+		s := live[0]
+		if e.tel != nil {
+			e.tel.SessionARNJoins.Add(1)
+		}
+		r := e.fromSession(a, s, depth)
+		weak := fmt.Sprintf("no session that issued access key %s was read; the call was joined instead to the only session with its exact ARN %s that was valid at its time: event %s, issued %s, expiring %s, access key %s. "+
+			"A role session name can be reused, so this match is weaker than an access key join",
+			firstNonEmpty(a.AccessKeyID, "(none in the record)"), a.SourceIdentity, s.EventID, s.IssuedAt.UTC().Format(time.RFC3339), s.Expires.UTC().Format(time.RFC3339), s.AccessKeyID)
+		r.Evidence = append([]string{weak}, r.Evidence...)
+		if r.Attributed() {
+			r.Rule = RuleSessionARN
+			r.Confidence = capAt(r.Confidence, Low)
+			r.Evidence = append(r.Evidence, "joined by session ARN, not by access key, so at most low")
+		}
+		return r
+	case len(live)+len(unknown) > 1:
+		if e.tel != nil {
+			e.tel.SessionARNAmbiguous.Add(1)
+		}
+		r := without
+		r.Unattributed = ReasonAmbiguousSessionARN
+		r.Evidence = append(slices.Clone(r.Evidence), fmt.Sprintf("%d sessions with the call's exact ARN %s could have been valid at its time; a role session name can be reused, so the call is linked to none of them",
+			len(live)+len(unknown), a.SourceIdentity))
+		return r
+	case len(unknown) == 1:
+		r := without
+		r.Evidence = append(slices.Clone(r.Evidence), "one session with the call's exact ARN "+a.SourceIdentity+" was read (event "+unknown[0].EventID+
+			"), but its record gives no expiration, so whether it was still valid is not known and it is not joined")
+		return r
+	}
+	return without
+}
+
+// lookupByARN runs one session lookup by session ARN, counted with the
+// lookups by key; an error is kept for Err and reads as no session.
+func (e *Engine) lookupByARN(arn string, from, to time.Time) []timeline.Session {
+	if e.byARN == nil {
+		return nil
+	}
+	var start time.Time
+	if e.tel != nil {
+		start = time.Now()
+	}
+	ss, err := e.byARN(arn, from, to)
+	if e.tel != nil {
+		e.tel.lookup(time.Since(start), len(ss), false, err != nil)
+		e.tel.SessionARNLookups.Add(1)
 	}
 	if err != nil {
 		e.setErr(err)

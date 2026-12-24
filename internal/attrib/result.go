@@ -148,6 +148,7 @@ const (
 	RuleSAMLSession       = "saml_session"
 	RuleWebIdentity       = "web_identity"
 	RuleRoleChain         = "role_chain"
+	RuleSessionARN        = "session_arn_match"
 	RuleGitHubSessionName = "github_session_name"
 	RuleCIRole            = "ci_role"
 	RuleIAMUserOwnerTag   = "iam_user_owner_tag"
@@ -156,7 +157,7 @@ const (
 
 // Rules lists every rule name, in order, then RuleUnattributed.
 var Rules = []string{RuleAWSService, RuleRoot, RulePlatformRole, RuleSSOSession, RuleGitHubOIDC, RuleSAMLSession,
-	RuleWebIdentity, RuleRoleChain, RuleGitHubSessionName, RuleCIRole, RuleIAMUserOwnerTag, RuleUnattributed}
+	RuleWebIdentity, RuleRoleChain, RuleSessionARN, RuleGitHubSessionName, RuleCIRole, RuleIAMUserOwnerTag, RuleUnattributed}
 
 // Reasons an event is unattributed.
 const (
@@ -166,6 +167,7 @@ const (
 	ReasonServiceForAccount   = "aws_service_for_account"    // an AWS service called for an account; who started it is not in the record
 	ReasonChainUnattributed   = "chain_origin_unattributed"  // the session chain leads to an unattributed caller
 	ReasonChainTooDeep        = "chain_too_deep"             // more session hops than the engine walks
+	ReasonAmbiguousSessionARN = "ambiguous_session_arn"      // no session issued the key, and several share the call's session ARN
 	ReasonNoIdentity          = "no_identity"                // the record carries no usable identity
 	ReasonNoRule              = "no_rule"                    // an identity no rule covers
 )
@@ -180,12 +182,13 @@ var ReasonDocs = map[string]string{
 	ReasonChainUnattributed:   "The session chain was walked back to a caller that is itself unattributed.",
 	ReasonChainTooDeep:        "More than 5 session hops, or a loop: the walk stops.",
 	ReasonNoIdentity:          "The record carries no identity type.",
+	ReasonAmbiguousSessionARN: "No stored session issued the call's access key, and more than one session with the call's exact assumed-role ARN could have been valid at its time. Role session names can be reused, so the call is linked to none of them.",
 	ReasonNoRule:              "An identity no rule covers, or an assume call whose record lacks the token or SAML subject.",
 }
 
 // Reasons lists every unattributed reason.
 var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCrossAccount, ReasonServiceForAccount, ReasonChainUnattributed,
-	ReasonChainTooDeep, ReasonNoIdentity, ReasonNoRule}
+	ReasonChainTooDeep, ReasonAmbiguousSessionARN, ReasonNoIdentity, ReasonNoRule}
 
 // RuleDocs says what each rule matches and the confidence it gives, for
 // docs/attribution.md.
@@ -198,6 +201,7 @@ var RuleDocs = map[string][2]string{
 	RuleSAMLSession:       {"high", "A SAML session: the access key was issued by AssumeRoleWithSAML, whose SAML subject (NameID) the identity provider asserted."},
 	RuleWebIdentity:       {"medium", "A web identity session from a provider other than GitHub Actions. Actor: the provider and token subject."},
 	RuleRoleChain:         {"capped at medium", "The access key was issued by AssumeRole (or GetFederationToken) called by another identity; the engine attributes that caller and walks on. Each hop is listed in via. Capped at medium: sessionIssuer shows only the last role."},
+	RuleSessionARN:        {"capped at low", "No stored session issued the call's access key, but exactly one stored session has the call's exact assumed-role ARN and was valid at the call's time (issued before it, not yet expired by its recorded expiration, with 5 minutes of clock skew): the call is joined to that session and its caller is attributed as for an access key join. The evidence says the match is by ARN. Capped at low, because a role session name can be reused; with two or more candidates the call stays unattributed (ambiguous_session_arn)."},
 	RuleGitHubSessionName: {"medium", "A GitHub OIDC session (webIdFederationData names GitHub) with no issuing record read, whose role session name follows the documented convention gha@<owner>@<repo>@<commit>. The workflow chose the name, so medium."},
 	RuleCIRole:            {"medium", "A GitHub OIDC session with no issuing record read and no session-name convention: only the CI role is known. Actor: the role ARN."},
 	RuleIAMUserOwnerTag:   {"low", "An IAM user, or a federated or MFA session it issued, whose owner or email tag names a person. Tags are set by whoever administers the user, so low."},

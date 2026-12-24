@@ -231,6 +231,7 @@ var unattributedWords = map[string]string{
 	attrib.ReasonChainUnattributed:   "the chain of role sessions leads back to a caller nobody is linked to",
 	attrib.ReasonChainTooDeep:        "the chain of role sessions is longer than attribution follows",
 	attrib.ReasonNoIdentity:          "the record carries no usable identity",
+	attrib.ReasonAmbiguousSessionARN: "no record of the session's own key was read, and several sessions share its name, so it is linked to none of them",
 	attrib.ReasonNoRule:              "no attribution rule covers this kind of identity",
 }
 

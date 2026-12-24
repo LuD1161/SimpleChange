@@ -27,7 +27,8 @@ const (
 	// version after every migration
 	timelineFile  = "20261219210000_timeline_sessions_coverage.sql"
 	droppedFile   = "20261224000000_dropped_writes.sql"
-	latestVersion = int64(20261224000000)
+	sessionsFile  = "20261224010000_sessions_by_arn.sql"
+	latestVersion = int64(20261224010000)
 )
 
 func account(o, id string, regions ...string) Account {
@@ -52,8 +53,8 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Applied) != 3 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
-		res.Applied[1].File != timelineFile || res.Applied[2].File != droppedFile || res.Version != latestVersion {
+	if len(res.Applied) != 4 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
+		res.Applied[1].File != timelineFile || res.Applied[2].File != droppedFile || res.Applied[3].File != sessionsFile || res.Version != latestVersion {
 		t.Fatalf("first run: %+v", res)
 	}
 	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
@@ -74,7 +75,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	snap := tel.Snapshot()
 	// 6 tables, the migrations table, EXECUTE on sc_ensure_month and SELECT
 	// on the two DEFAULT partitions.
-	if snap["migrations_applied"] != uint64(3) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(11) {
+	if snap["migrations_applied"] != uint64(4) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(11) {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -99,8 +100,8 @@ func TestConcurrentMigrateAppliesOnce(t *testing.T) {
 		}
 		total += len(results[i].Applied)
 	}
-	if total != 3 {
-		t.Errorf("%d migrations applied, want each of the 3 once", total)
+	if total != 4 {
+		t.Errorf("%d migrations applied, want each of the 4 once", total)
 	}
 }
 

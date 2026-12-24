@@ -21,6 +21,7 @@ Rules are tried in the order shown in the generated table. Proven identities com
 
 - **Unattributed is a result, not a gap.** It always carries a reason (`self_asserted_session_name`, `iam_user_no_owner`, and so on) and the evidence that was there. The engine never turns weak evidence into a low-confidence name. The harness gate `guesses = 0` enforces this.
 - **Sessions are joined by access key, at read time.** Ingest stores every successful STS credential call as a session fact. The fact holds the key, the issue and expiry times, the caller, and the OIDC or SAML subject; the session token is never stored. A later call's `accessKeyId` is joined to its session when the timeline is read. A call that arrived before its `AssumeRoleWithWebIdentity` record therefore resolves on the next read, with no reprocessing. A call dated before its session was issued is not joined. A call dated after expiry is joined, with a note in the evidence: key ids are unique, and AWS refuses expired keys.
+- **A role session whose key has no session may be joined by its exact session ARN.** When no stored session issued the call's access key and no other rule named an actor, the engine looks for stored sessions with the call's exact assumed-role ARN that were valid at the call's time. With exactly one, the call is joined to it (rule `session_arn_match`, capped at low, the evidence saying the match is by ARN). With more than one the call stays unattributed with reason `ambiguous_session_arn`: role session names can be reused, so the engine does not pick one ([ADR-0013](adr/0013-session-arn-fallback-join.md)).
 - **Role chains are walked to their origin.** For an `AssumeRole` session, the engine attributes the caller of the `AssumeRole` instead, up to 5 hops, and lists each hop in `via`. The result is capped at medium, because each hop shows only the role that hop assumed.
 
 ## How confidence is decided
@@ -29,7 +30,7 @@ Rules are tried in the order shown in the generated table. Proven identities com
 |---|---|---|
 | high | A party that the caller cannot choose (AWS, the identity provider, the OIDC token) names the actor. | aws_service, root, platform_role, sso_session, github_oidc, saml_session |
 | medium | The actor is known through something the caller influenced: a chain of sessions, a session name following a convention, a CI role. | role_chain, web_identity, github_session_name, ci_role |
-| low | An administrator's label: an IAM user's owner or email tag. | iam_user_owner_tag |
+| low | An administrator's label (an IAM user's owner or email tag), or a session found by its name rather than its key. | iam_user_owner_tag, session_arn_match |
 | none | Unattributed, with a reason. | unattributed |
 
 ### Identity Center sessions

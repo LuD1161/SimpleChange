@@ -70,6 +70,13 @@ type Store interface {
 	// sessions that could have signed a call at time t, ask for
 	// [t - MaxSessionLifetime - skew, t + skew].
 	SessionsByKey(ctx context.Context, org, accessKeyID string, from, to time.Time) ([]timeline.Session, error)
+	// SessionsByARN returns the sessions of org whose assumed-role or
+	// federated-user ARN (Session.SessionARN) is sessionARN, issued in
+	// [from, to], in the order of SessionsByKey. Attribution uses it only
+	// when no session issued a call's access key: role session names can
+	// be reused, so the caller must treat more than one match as
+	// ambiguous. An empty sessionARN matches nothing.
+	SessionsByARN(ctx context.Context, org, sessionARN string, from, to time.Time) ([]timeline.Session, error)
 	// SessionRoles returns the distinct (role ARN, provider) pairs of org's
 	// sessions of one kind (timeline.SessionWebIdentity, ...) that name a
 	// role, sorted by role ARN then provider. It is small: one entry per
@@ -203,6 +210,9 @@ type sessionTable struct {
 	// byKey holds, per access key id, the sessions that issued it; almost
 	// always one, since STS access key ids are unique.
 	byKey map[string][]*timeline.Session
+	// byARN holds, per session ARN, the sessions that carry it, for
+	// SessionsByARN (a session name may be reused, so there can be many).
+	byARN map[string][]*timeline.Session
 	// roles counts sessions per (kind, role, provider), for SessionRoles.
 	roles map[roleKey]int
 }
@@ -212,7 +222,8 @@ type sessionKey struct{ tenant, eventID string }
 type roleKey struct{ kind, role, provider string }
 
 func newSessionTable() *sessionTable {
-	return &sessionTable{byEvent: map[sessionKey]*timeline.Session{}, byKey: map[string][]*timeline.Session{}, roles: map[roleKey]int{}}
+	return &sessionTable{byEvent: map[sessionKey]*timeline.Session{}, byKey: map[string][]*timeline.Session{},
+		byARN: map[string][]*timeline.Session{}, roles: map[roleKey]int{}}
 }
 
 // put stores s, replacing the session of the same (tenant, event id).
@@ -223,6 +234,9 @@ func (t *sessionTable) put(s *timeline.Session) {
 	}
 	t.byEvent[k] = s
 	t.byKey[s.AccessKeyID] = append(t.byKey[s.AccessKeyID], s)
+	if s.SessionARN != "" {
+		t.byARN[s.SessionARN] = append(t.byARN[s.SessionARN], s)
+	}
 	if s.RoleARN != "" {
 		t.roles[roleKey{s.Kind, s.RoleARN, s.Provider}]++
 	}
@@ -234,6 +248,14 @@ func (t *sessionTable) unindex(old *timeline.Session) {
 		delete(t.byKey, old.AccessKeyID)
 	} else {
 		t.byKey[old.AccessKeyID] = list
+	}
+	if old.SessionARN != "" {
+		list := slices.DeleteFunc(t.byARN[old.SessionARN], func(p *timeline.Session) bool { return p == old })
+		if len(list) == 0 {
+			delete(t.byARN, old.SessionARN)
+		} else {
+			t.byARN[old.SessionARN] = list
+		}
 	}
 	if old.RoleARN != "" {
 		rk := roleKey{old.Kind, old.RoleARN, old.Provider}
@@ -512,6 +534,27 @@ func (m *Memory) SessionsByKey(_ context.Context, org, accessKeyID string, from,
 	var out []timeline.Session
 	if t := m.sessions[org]; t != nil {
 		for _, p := range t.byKey[accessKeyID] {
+			if p.IssuedAt.After(to) || (!from.IsZero() && p.IssuedAt.Before(from)) {
+				continue
+			}
+			out = append(out, *p)
+		}
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(out, compareSessions)
+	return out, nil
+}
+
+// SessionsByARN implements Store. It reads only the sessions of one session
+// ARN, through the table's index.
+func (m *Memory) SessionsByARN(_ context.Context, org, sessionARN string, from, to time.Time) ([]timeline.Session, error) {
+	if sessionARN == "" {
+		return nil, nil
+	}
+	m.mu.RLock()
+	var out []timeline.Session
+	if t := m.sessions[org]; t != nil {
+		for _, p := range t.byARN[sessionARN] {
 			if p.IssuedAt.After(to) || (!from.IsZero() && p.IssuedAt.Before(from)) {
 				continue
 			}

@@ -65,6 +65,32 @@ func (d *DB) SessionsByKey(ctx context.Context, org, accessKeyID string, from, t
 	return out, nil
 }
 
+// SessionsByARN implements store.Store. The partial (org_id, session_arn,
+// issued_at) index serves it; as in SessionsByKey the unbounded case is its
+// own statement so a bounded one prunes monthly partitions.
+func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to time.Time) ([]timeline.Session, error) {
+	if sessionARN == "" {
+		return nil, nil
+	}
+	var rows pgx.Rows
+	var err error
+	if from.IsZero() {
+		rows, err = d.pool.Query(ctx, sessionSelect+`WHERE org_id = $1 AND session_arn = $2 AND issued_at <= $3`+sessionOrder,
+			org, sessionARN, to)
+	} else {
+		rows, err = d.pool.Query(ctx, sessionSelect+`WHERE org_id = $1 AND session_arn = $2 AND issued_at >= $3 AND issued_at <= $4`+sessionOrder,
+			org, sessionARN, from, to)
+	}
+	if err != nil {
+		return nil, d.wrap("sessions by arn", err)
+	}
+	out, err := pgx.CollectRows(rows, scanSession)
+	if err != nil {
+		return nil, d.wrap("sessions by arn", err)
+	}
+	return out, nil
+}
+
 // SessionRoles implements store.Store. It lists the distinct roles (and
 // providers) the org's sessions of one kind assumed, sorted bytewise, off
 // the (org_id, kind, role_arn, provider) index.
