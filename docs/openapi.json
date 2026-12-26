@@ -282,7 +282,7 @@
             }
           }
         },
-        "description": "The record each stored change came from, as CloudTrail logged it, so a reader can check what the change rests on. Before it was stored, the value of every field that can hold a secret (the rule set's secret_fields at any depth, any field whose name contains password or passphrase, Lambda environment variables, EC2 user data) was replaced by the hint a row stores (length and keyed fingerprint) or by {\"simplechange_redacted\": \"value not stored\"}. Records are kept only for events that became changes, never for reads, dropped writes or ignored calls, and go when the event's rows go. A record longer than the rule set's raw_record.max_bytes keeps only its small top-level fields, with simplechange_truncated naming the rest."
+        "description": "The record each stored change came from, as CloudTrail logged it, so a reader can check what the change rests on. When only a summary was stored (the default), the full record is read back from the log file raw_ref names at the time of the request; if that fails, record is the summary and unavailable says why. Before it is stored or shown, the value of every field that can hold a secret (the rule set's secret_fields at any depth, any field whose name contains password or passphrase, Lambda environment variables, EC2 user data) is replaced by the hint a row stores (length and keyed fingerprint) or by {\"simplechange_redacted\": \"value not stored\"}. They exist only for events that became changes, never for reads, dropped writes or ignored calls, and go when the event's rows go. A record longer than the rule set's raw_record.max_bytes keeps only its small top-level fields, with simplechange_truncated naming the rest."
       }
     },
     "/sec/change/changes": {
@@ -1256,6 +1256,13 @@
               "$ref": "#/components/schemas/Change"
             },
             "minItems": 1
+          },
+          "requests": {
+            "type": "array",
+            "description": "The source IP, user agent and main request fields of the event's record, secrets replaced. More than one only when two logs hold the same event id.",
+            "items": {
+              "$ref": "#/components/schemas/Request"
+            }
           }
         }
       },
@@ -1373,6 +1380,7 @@
           "occurred_at",
           "bytes",
           "truncated",
+          "summary",
           "record"
         ],
         "properties": {
@@ -1390,7 +1398,7 @@
           },
           "raw_ref": {
             "type": "string",
-            "description": "Where SimpleChange read the record: file#L12, stdin#L3, s3://bucket/key#3 (the record's position in the trail file) or lookupevents:<scope>#3."
+            "description": "Where SimpleChange read the record: file#L12, stdin#L3, s3://bucket/key#3 (the record's position in the trail file) or lookupevents:<scope>#3. A local path is absolute."
           },
           "bytes": {
             "type": "integer",
@@ -1400,6 +1408,14 @@
           "truncated": {
             "type": "boolean",
             "description": "True when the record was longer than the stored limit and only its small top-level fields were kept."
+          },
+          "summary": {
+            "type": "boolean",
+            "description": "True when record holds only the stored summary (source IP, user agent, main request fields), because the full record could not be read back from its log file; unavailable says why."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Why the full record could not be read, as a sentence. Absent when record is the full one."
           },
           "record": {
             "type": "object",
@@ -1427,6 +1443,30 @@
             "minItems": 1,
             "items": {
               "$ref": "#/components/schemas/RawRecord"
+            }
+          }
+        }
+      },
+      "Request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_ip": {
+            "type": "string",
+            "description": "sourceIPAddress as CloudTrail logged it: an address, or the AWS service that made the call."
+          },
+          "user_agent": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "object",
+            "description": "requestParameters, secrets replaced, shortened to about 1 KB."
+          },
+          "left_out": {
+            "type": "array",
+            "description": "Names of request fields too long to include; the full record holds them.",
+            "items": {
+              "type": "string"
             }
           }
         }

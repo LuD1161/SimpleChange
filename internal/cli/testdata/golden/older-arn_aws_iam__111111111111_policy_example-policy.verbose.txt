@@ -11,6 +11,8 @@ lifetime 1 of 1: created 2017-02-20T01:00:00Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event p1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L1
+      from not recorded  user agent aws-cli/1.11.0 Python/2.7.12 Linux/4.4.0 botocore/1.5.0
+      request {"policyName":"example-policy","policyDocument":"{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}"}
       policyDocument = {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}
       defaultVersionId = v1
       policyVersions + v1
@@ -22,6 +24,8 @@ lifetime 1 of 1: created 2017-02-20T01:00:00Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event p2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L2
+      from not recorded  user agent aws-cli/1.11.0 Python/2.7.12 Linux/4.4.0 botocore/1.5.0
+      request {"policyArn":"arn:aws:iam::111111111111:policy/example-policy","setAsDefault":true,"policyDocument":"{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"*\"}]}"}
       policyVersions + v2
           before: after + v1
           before source: from p1 at 2017-02-20T01:00:00Z (reason known)
@@ -37,6 +41,8 @@ lifetime 1 of 1: created 2017-02-20T01:00:00Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event p3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L3
+      from not recorded  user agent aws-cli/1.11.0 Python/2.7.12 Linux/4.4.0 botocore/1.5.0
+      request {"policyArn":"arn:aws:iam::111111111111:policy/example-policy","versionId":"v1"}
       policyVersions - v1
           before: after + v2
           before source: from p2 at 2017-02-20T01:00:01Z (reason known)

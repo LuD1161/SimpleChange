@@ -12,3 +12,5 @@ lifetime 1 of 1: existed before 2026-10-25T11:51:50Z, no earlier history, delete
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
       event 2107490e-d960-4dc2-9eb0-7996afa7cb1c  account 222222222222  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/sso_delete_trail.json#1
+      from 203.0.113.30  user agent aws-cli/2.17.50 md/awscrt#0.21.2 ua/2.0 os/macos#24.1.0 md/arch#arm64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#cloudtrail.delete-trail
+      request {"name":"arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail"}

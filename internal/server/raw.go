@@ -2,12 +2,15 @@ package server
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"html/template"
 	"net/http"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/rawsource"
+	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/store"
 )
 
@@ -26,9 +29,14 @@ type RawRecordView struct {
 	// s3://bucket/key#3 or lookupevents:<scope>#3.
 	RawRef string `json:"raw_ref,omitempty"`
 	// Bytes is the redacted record's size before any truncation.
-	Bytes     int             `json:"bytes"`
-	Truncated bool            `json:"truncated"`
-	Record    json.RawMessage `json:"record"`
+	Bytes     int  `json:"bytes"`
+	Truncated bool `json:"truncated"`
+	// Summary marks a Record that holds only the source IP, user agent and
+	// main request fields, because the full record could not be read back;
+	// Unavailable says why.
+	Summary     bool            `json:"summary"`
+	Unavailable string          `json:"unavailable,omitempty"`
+	Record      json.RawMessage `json:"record"`
 }
 
 // RawResponse is the body of GET /sec/change/events/{id}/raw.
@@ -53,14 +61,45 @@ func (s *Server) raw(r *http.Request, org string) (*RawResponse, int, error) {
 	}
 	resp := &RawResponse{Org: org, ID: id, Records: make([]RawRecordView, 0, len(recs))}
 	for _, rr := range recs {
-		resp.Records = append(resp.Records, viewOfRaw(&rr))
+		var why string
+		if rr.Summary {
+			rr, why = s.fullRecord(r.Context(), rr)
+		}
+		v := viewOfRaw(&rr)
+		v.Unavailable = why
+		resp.Records = append(resp.Records, v)
 	}
 	return resp, http.StatusOK, nil
 }
 
 func viewOfRaw(r *store.RawRecord) RawRecordView {
 	return RawRecordView{Source: r.Key.Source, Tenant: r.Key.Tenant, OccurredAt: r.OccurredAt.UTC(), RawRef: r.RawRef,
-		Bytes: r.Bytes, Truncated: r.Truncated, Record: r.Record}
+		Bytes: r.Bytes, Truncated: r.Truncated, Summary: r.Summary, Record: r.Record}
+}
+
+// fullRecord reads a summary's full record back from its log file, or keeps
+// the summary and says why it could not.
+func (s *Server) fullRecord(ctx context.Context, r store.RawRecord) (store.RawRecord, string) {
+	if s.opt.FullRecord == nil {
+		return r, rawsource.Reason(nil)
+	}
+	return s.opt.FullRecord(ctx, r)
+}
+
+// requestsOf is the request of each record kept for an event: one, unless
+// two logs hold the same event id.
+func requestsOf(ctx context.Context, st store.Store, org, eventID string) ([]rules.Request, error) {
+	recs, err := st.RawRecords(ctx, org, eventID)
+	if err != nil {
+		return nil, err
+	}
+	var out []rules.Request
+	for i := range recs {
+		if q, ok := rules.RequestOf(recs[i].Record); ok {
+			out = append(out, q)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) apiEventRaw(w http.ResponseWriter, r *http.Request) {
@@ -115,5 +154,5 @@ func (s *Server) pageEventRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Records = append(d.Records, rawShown{RawRecordView: v, Pretty: b.String()})
 	}
-	s.render(w, rawTmpl, s.opt.Now(), &d)
+	s.render(w, r, org, rawTmpl, s.opt.Now(), &d)
 }

@@ -582,7 +582,7 @@ func EventOf(n *normalize.Normalizer, rec *cloudtrail.Record, res normalize.Resu
 	return b, true
 }
 
-// rawOf is the redacted copy of a record that became rows, or nil when the
+// rawOf is the redacted copy, or summary, of a record that became rows, or nil when the
 // record kept no JSON of its own or cannot be redacted. Only records with
 // rows get one, so the store's copies grow with changes, not with traffic.
 func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *store.RawRecord {
@@ -590,7 +590,11 @@ func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *stor
 		return nil
 	}
 	tel := n.Tel
-	c, err := n.Rules.RawRecord(rec.Raw, rec.EventSource, rec.EventName, n.Hinter)
+	keep := n.Rules.RawRecord
+	if n.RawSummary {
+		keep = n.Rules.RawSummary
+	}
+	c, err := keep(rec.Raw, rec.EventSource, rec.EventName, n.Hinter)
 	if err != nil {
 		if tel != nil {
 			tel.RawRecordsFailed.Add(1)
@@ -607,7 +611,16 @@ func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *stor
 			tel.RawRecordsTruncated.Add(1)
 		}
 	}
-	return &store.RawRecord{OccurredAt: rec.EventTime.UTC(), RawRef: rawRef, Record: c.Record, Bytes: c.Bytes, Truncated: c.Truncated}
+	if n.RawPointer != nil {
+		rawRef = n.RawPointer(rawRef)
+	}
+	if n.RawSummary && tel != nil {
+		tel.RawSummaries.Add(1)
+		if _, ok := store.RawPlace(rawRef); !ok {
+			tel.RawNoPointer.Add(1)
+		}
+	}
+	return &store.RawRecord{OccurredAt: rec.EventTime.UTC(), RawRef: rawRef, Record: c.Record, Bytes: c.Bytes, Truncated: c.Truncated, Summary: n.RawSummary}
 }
 
 // flush sends the pending events to the store as one batch, waits until

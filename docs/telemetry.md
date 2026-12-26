@@ -26,6 +26,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.raw_record_bytes` | The kept copies' sizes in bytes, after redaction and any truncation. |
 | `ingest.raw_records_failed` | Records whose copy could not be redacted (not one JSON value): no copy was kept; the event's rows still were. |
 | `ingest.raw_values_scrubbed` | String values in the kept copies replaced or cut because of what they hold, not their field's name: a value shaped like a secret (NAME=value with a secret-like NAME, a password in a URL, a private key block, a known API token or a JSON Web Token), or a secret inside a string that holds JSON. Counted per value, as each record is read. |
+| `ingest.raw_summaries` | Of raw_records_kept, records kept as a summary and a pointer (`--raw pointer`), not a full copy. |
+| `ingest.raw_no_pointer` | Of raw_summaries, records with no log file to open later: piped input and LookupEvents pages. |
 | `ingest.events_dropped` | Writes that produced no row (failed calls, records without a readOnly flag, AWS service events, calls no row could be built from), each stored once per event as a dropped write, with its reason, so the Unexplained page can show them beside its headline. Data events and ignored calls are not among them. Counted as each record is read, before the store write: a re-read counts again, and a failed store write is still counted. |
 | `ingest.events_unclassified_readonly_unknown` | Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |
@@ -123,6 +125,12 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `sources.<name>.batches` | Record batches the source handed over: LookupEvents pages, or trail log files, including the empty batches that only save a read position. |
 | `sources.<name>.records` | Records in those batches. |
 | `sources.<name>.bytes` | Bytes read from the source's inputs as stored (a gzipped file counts its compressed size), plus the bytes of its batches' records. |
+| `raw_reads.ok` | Full CloudTrail records read back from their log file for the raw view. |
+| `raw_reads.no_pointer` | Raw views of a record that did not come from a file (piped input, LookupEvents). |
+| `raw_reads.gone` | Raw views whose log file no longer exists. |
+| `raw_reads.denied` | Raw views whose log file could not be opened for lack of permission. |
+| `raw_reads.not_in_file` | Raw views whose log file no longer holds the event. |
+| `raw_reads.unavailable` | Raw views whose log file could not be read for another reason. |
 | `attribution.totals.events` | Events attributed (each event once per run). |
 | `attribution.totals.writes` | Of those, successful changes. |
 | `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate; or an Identity Center session calling from a browser on a record without the console flag). |

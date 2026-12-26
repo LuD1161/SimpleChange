@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/ingest"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
+	"github.com/LuD1161/SimpleChange/internal/rawsource"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/server"
@@ -83,6 +85,7 @@ func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
 
 type ingestOpts struct {
 	common
+	rawFlags
 	in             multi
 	stdinFormat    string
 	checkpoint     time.Duration
@@ -214,6 +217,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.stdinFormat, "stdin-format", "jsonl", "shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file)")
 				fs.DurationVar(&o.checkpoint, "checkpoint", 0, "with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130")
 				fs.IntVar(&o.checkpointRecs, "checkpoint-records", 0, "with --in -: also save after this many records; 0 turns it off")
+				o.registerRaw(fs)
 				sessionGraceFlag(fs, &o.sessionGrace)
 				fs.DurationVar(&o.lateGrace, "late-grace", 15*time.Minute, "at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends")
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
@@ -339,6 +343,10 @@ type env struct {
 	// attribTel holds the attribution counters of a command that
 	// attributes; nil otherwise.
 	attribTel *attrib.Telemetry
+	// rawReads counts the full records read back; rawS3 replaces the S3
+	// client they are read with in tests (nil: the AWS SDK default).
+	rawReads *telemetry.RawReads
+	rawS3    func(context.Context) (rawsource.S3Getter, error)
 	// tfTel holds the Terraform state index counters of a command that
 	// attributes, and tfStates the states it read.
 	tfTel    *tfstate.Telemetry
@@ -613,6 +621,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 		s.TerraformStates = e.tfStates
 	}
 	s.Serve = e.serve
+	s.RawReads = e.rawReads.Snapshot()
 	s.Prune = e.prune
 	s.Sources = e.sourceTel.Snapshot()
 	s.Store = map[string]any{"backend": "jsonl"}
@@ -740,6 +749,10 @@ func runIngest(e *env, o any) (err error) {
 	}
 	tel.TrackIgnored(e.rules.IgnoredNames())
 	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
+	if err := opts.apply(n, opts.config); err != nil {
+		return err
+	}
+	defer e.noteNoPointer(&opts.rawFlags, n)
 	r := ingest.New(ingest.Options{Normalizer: n, Store: store.Instrumented(st, e.storeTel), Now: e.now, Log: e.log,
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel})
 	var cp *ingest.Checkpoints
@@ -980,7 +993,18 @@ func runShow(e *env, o any) (err error) {
 	if opts.json {
 		err = writeJSON(e.stdout, ent, only, who)
 	} else {
-		err = render(e.stdout, ent, only, renderOpts{verbose: opts.verbose, secret: e.rules.NamesSecret, who: who})
+		var reqErr error
+		request := func(id string) (out []rules.Request) {
+			recs, err := st.RawRecords(e.ctx, opts.org, id)
+			reqErr = cmp.Or(reqErr, err)
+			for i := range recs {
+				if q, ok := rules.RequestOf(recs[i].Record); ok {
+					out = append(out, q)
+				}
+			}
+			return out
+		}
+		err = cmp.Or(render(e.stdout, ent, only, renderOpts{verbose: opts.verbose, secret: e.rules.NamesSecret, who: who, request: request}), reqErr)
 	}
 	return err
 }

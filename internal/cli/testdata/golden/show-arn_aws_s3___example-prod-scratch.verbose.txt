@@ -12,6 +12,8 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name
       event 1d84fba4-3c0e-4584-8523-449e835909e9  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/platform_remediation.json#1
+      from 198.51.100.159  user agent [aws-sdk-go-v2/1.32.2 os/linux lang/go#1.23.2 md/GOOS#linux md/GOARCH#amd64 api/s3#1.66.0]
+      request {"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true},"bucketName":"example-prod-scratch"}
       PublicAccessBlockConfiguration: unknown (before our first record of it) -> {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
   2026-10-25T21:22:12Z  update   DeleteBucketPublicAccessBlock
@@ -23,6 +25,8 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
       event 4fa6d340-b515-4149-be5a-1302da61ab9c  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/s3_delete_public_access_block.json#1
+      from 203.0.113.110  user agent [aws-cli/2.17.50 md/awscrt#0.21.2 ua/2.0 os/macos#24.1.0 md/arch#arm64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.delete-bucket-public-access-block]
+      request {"Host":"example-prod-scratch.s3.amazonaws.com","bucketName":"example-prod-scratch","publicAccessBlock":""}
       PublicAccessBlockConfiguration: unknown (coverage gap) -> (none)
           before source: unknown (coverage gap) (reason coverage_gap)
   2026-10-25T21:24:04Z  update   PutBucketPolicy
@@ -34,6 +38,8 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
       event 953b754c-257f-4118-af55-73dbe3619171  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/s3_put_bucket_policy_public.json#1
+      from 203.0.113.110  user agent [aws-cli/2.17.50 md/awscrt#0.21.2 ua/2.0 os/macos#24.1.0 md/arch#arm64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.put-bucket-policy]
+      request {"Host":"example-prod-scratch.s3.amazonaws.com","bucketName":"example-prod-scratch","bucketPolicy":{"Statement":[{"Action":"s3:GetObject","Effect":"Allow","Principal":"*","Resource":"arn:aws:s3:::example-prod-scratch/*"}],"Version":"2012-10-17"},"policy":""}
       bucketPolicy: unknown (before our first record of it) -> {"Statement":[{"Action":"s3:GetObject","Effect":"Allow","Principal":"*","Resource":"arn:aws:s3:::example-prod-scratch/*"}],"Version":"2012-10-17"}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)
   2026-10-27T09:16:37Z  update   PutBucketTagging
@@ -45,5 +51,7 @@ lifetime 1 of 1: existed before 2026-10-25T06:27:20Z, no earlier history
       resolution: kind person_suggestion, confidence low: self-asserted: the caller chose this session name; an AWSReservedSSO_ role without onBehalfOf.userId and identityStoreArn is not proof
       event 143bb16d-6f35-41d1-98ef-e4a6cd5225e6  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw ../../fixtures/cloudtrail/sso_cli_write_not_managed.json#1
+      from 203.0.113.43  user agent [aws-cli/2.17.50 md/awscrt#0.21.2 ua/2.0 os/macos#24.1.0 md/arch#arm64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.put-bucket-tagging]
+      request {"Host":"example-prod-scratch.s3.amazonaws.com","Tagging":{"TagSet":{"Tag":[{"Key":"managed-by","Value":"terraform"},{"Key":"git-commit","Value":"7d0741d"}]}},"bucketName":"example-prod-scratch"}
       Tagging: unknown (before our first record of it) -> {"TagSet":{"Tag":[{"Key":"managed-by","Value":"terraform"},{"Key":"git-commit","Value":"7d0741d"}]}}
           before source: unknown (lifetime began before our first row) (reason lifetime_start)

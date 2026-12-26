@@ -18,9 +18,9 @@ const (
 	NameStdin = "stdin"
 )
 
-// fileInput is the input for one file: gunzipped when its name ends in .gz,
+// FileInput is the input for one file: gunzipped when its name ends in .gz,
 // one JSON document when the rest ends in .json, JSON lines otherwise.
-func fileInput(path string) Input {
+func FileInput(path string) Input {
 	in := Input{Ref: path, Format: JSONL, Open: func() (io.ReadCloser, error) { return os.Open(path) }}
 	name := path
 	if strings.HasSuffix(name, ".gz") {
@@ -35,14 +35,14 @@ func fileInput(path string) Input {
 
 type fileSource struct{ path string }
 
-// File reads one file (see fileInput). A file that cannot be opened fails
+// File reads one file (see FileInput). A file that cannot be opened fails
 // when it is read, not here.
 func File(path string) Source { return fileSource{path} }
 
 func (fileSource) Name() string { return NameFile }
 
 func (s fileSource) Read(ctx context.Context, c Consumer) error {
-	return c.Input(ctx, fileInput(s.path))
+	return c.Input(ctx, FileInput(s.path))
 }
 
 type dirSource struct {
@@ -69,7 +69,7 @@ func (dirSource) Name() string { return NameDir }
 
 func (s dirSource) Read(ctx context.Context, c Consumer) error {
 	for _, f := range s.files {
-		if err := c.Input(ctx, fileInput(f)); err != nil {
+		if err := c.Input(ctx, FileInput(f)); err != nil {
 			return err
 		}
 	}

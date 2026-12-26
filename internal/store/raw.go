@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
-// RawRecord is the redacted copy of the source record an event's rows came
-// from (rules.Set.RawRecord), kept so a reader can see what the source
+// RawRecord is the redacted copy, or the short form (Summary), of the source
+// record an event's rows came from (rules.Set.RawRecord, RawSummary), kept so a reader can see what the source
 // logged. One is kept per event that has stored rows, never for a dropped
 // write, a session-only record or an ignored call, and it goes when the
 // event's last row goes (re-normalize, retention).
@@ -24,6 +25,10 @@ type RawRecord struct {
 	// stdin#L3, an S3 object and position (s3://bucket/key#3), or a
 	// LookupEvents page (lookupevents:<scope>#3).
 	RawRef string `json:"raw_ref,omitempty"`
+	// Summary marks a Record that holds only the short form
+	// (rules.Set.RawSummary): the source IP, the user agent and the request's
+	// main fields. The full record is read back from RawRef (ADR-0017).
+	Summary bool `json:"summary,omitempty"`
 	// Record is the redacted JSON. Secrets were replaced before it reached
 	// the store; the store never sees them.
 	Record json.RawMessage `json:"record"`
@@ -33,11 +38,37 @@ type RawRecord struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
+// RawPlace is the file or S3 object a raw_ref names, without the record's
+// position in it. ok is false for a place that cannot be read again: a pipe,
+// a device or a LookupEvents page.
+func RawPlace(ref string) (place string, ok bool) {
+	place = ref
+	if i := strings.LastIndexByte(ref, '#'); i >= 0 {
+		if _, err := strconv.Atoi(strings.TrimPrefix(ref[i+1:], "L")); err == nil {
+			place = ref[:i]
+		}
+	}
+	for _, p := range []string{"lookupevents:", "/dev/", "/proc/"} {
+		if strings.HasPrefix(place, p) {
+			return "", false
+		}
+	}
+	return place, place != "" && place != "stdin"
+}
+
+// Repoints reports whether r's pointer should replace the stored one even
+// when the summary is the same: the log file may have moved. A full copy
+// needs no file, so the place it was first read stays.
+func (r *RawRecord) Repoints() bool {
+	_, ok := RawPlace(r.RawRef)
+	return r.Summary && ok
+}
+
 // sameRaw reports whether two copies hold the same record. Where it was
 // read (RawRef) and when are not part of it: a re-delivery of the same
 // record keeps the copy first stored.
 func sameRaw(a, b *RawRecord) bool {
-	return a.Key == b.Key && a.Truncated == b.Truncated && a.Bytes == b.Bytes && bytes.Equal(a.Record, b.Record)
+	return a.Key == b.Key && a.Truncated == b.Truncated && a.Summary == b.Summary && a.Bytes == b.Bytes && bytes.Equal(a.Record, b.Record)
 }
 
 func validateRaw(b *EventBatch) error {
@@ -94,8 +125,14 @@ func (m *Memory) setRawLocked(k timeline.EventKey, r *RawRecord) {
 	x := *r
 	x.Key = k
 	x.OccurredAt = x.OccurredAt.UTC()
-	if old, ok := m.raw[k.Org][k]; ok && sameRaw(&old, &x) {
-		return
+	if old, ok := m.raw[k.Org][k]; ok {
+		if sameRaw(&old, &x) && (!x.Repoints() || old.RawRef == x.RawRef) {
+			return
+		}
+		// Reading an event again from a pipe must not lose its log file.
+		if x.Summary && !x.Repoints() && old.RawRef != "" {
+			x.RawRef = old.RawRef
+		}
 	}
 	if m.raw[k.Org] == nil {
 		m.raw[k.Org] = map[timeline.EventKey]RawRecord{}

@@ -97,6 +97,10 @@ type Options struct {
 	Tel           *telemetry.Serve      // nil turns telemetry off
 	Onboarding    *telemetry.Onboarding // nil turns the onboarding log off
 	Log           *slog.Logger          // nil discards
+	// FullRecord reads a summary's full record back from its log file, or
+	// returns it unchanged with a sentence saying why it could not. Nil
+	// means none can be read.
+	FullRecord func(ctx context.Context, r store.RawRecord) (store.RawRecord, string)
 	// Command and Args describe the run, for the onboarding log.
 	Command string
 	Args    []string
@@ -555,6 +559,9 @@ type EventResponse struct {
 	Org     string               `json:"org_id"`
 	ID      string               `json:"id"`
 	Changes []unexplained.Change `json:"changes"`
+	// Requests are the source IP, user agent and main request fields of the
+	// event's record, as stored.
+	Requests []rules.Request `json:"requests,omitempty"`
 }
 
 func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
@@ -573,7 +580,13 @@ func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, EventResponse{Org: org, ID: id, Changes: changes})
+	st, _ := s.opt.Source.Current()
+	reqs, err := requestsOf(r.Context(), st, org, id)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, EventResponse{Org: org, ID: id, Changes: changes, Requests: reqs})
 }
 
 // ChangeFilters is the query a changes request was answered with, echoed

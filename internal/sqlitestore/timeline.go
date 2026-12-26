@@ -52,15 +52,17 @@ ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
 
 const deleteDropped = `DELETE FROM sc_dropped_writes WHERE org_id = ? AND source = ? AND source_tenant = ? AND source_event_id = ?`
 
-// upsertRaw keeps the copy first stored when the same record comes again
-// from another file (raw_ref differs, record does not).
-const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, bytes, truncated)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+// upsertRaw keeps the record first stored when the same one comes again from
+// another file (raw_ref differs, record does not). record holds the plain
+// text only in rows written before record_z existed.
+const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, record_z, bytes, truncated, summary)
+VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
 ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
-  occurred_at = excluded.occurred_at, raw_ref = excluded.raw_ref, record = excluded.record, bytes = excluded.bytes,
-  truncated = excluded.truncated
-WHERE (sc_raw_records.record, sc_raw_records.bytes, sc_raw_records.truncated)
-  IS NOT (excluded.record, excluded.bytes, excluded.truncated)`
+  occurred_at = excluded.occurred_at, raw_ref = CASE WHEN excluded.summary AND NOT ?11 AND sc_raw_records.raw_ref <> '' THEN sc_raw_records.raw_ref ELSE excluded.raw_ref END, record = '', record_z = excluded.record_z,
+  bytes = excluded.bytes, truncated = excluded.truncated, summary = excluded.summary
+WHERE (sc_raw_records.record_z, sc_raw_records.bytes, sc_raw_records.truncated, sc_raw_records.summary)
+  IS NOT (excluded.record_z, excluded.bytes, excluded.truncated, excluded.summary)
+  OR (?11 AND sc_raw_records.raw_ref <> excluded.raw_ref)`
 
 const deleteRaw = `DELETE FROM sc_raw_records WHERE org_id = ? AND source = ? AND source_tenant = ? AND source_event_id = ?`
 
@@ -509,12 +511,8 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 		if err != nil {
 			return res, err
 		}
-		truncated := 0
-		if b.Raw.Truncated {
-			truncated = 1
-		}
-		if err := exec(upsertRaw, k.Org, k.Source, k.Tenant, k.EventID, at, b.Raw.RawRef, string(b.Raw.Record),
-			b.Raw.Bytes, truncated); err != nil {
+		if err := exec(upsertRaw, k.Org, k.Source, k.Tenant, k.EventID, at, b.Raw.RawRef, store.CompressRaw(b.Raw.Record),
+			b.Raw.Bytes, bit(b.Raw.Truncated), bit(b.Raw.Summary), bit(b.Raw.Repoints())); err != nil {
 			return res, err
 		}
 	}
@@ -537,9 +535,17 @@ func sortedKeys(m map[string]stored) []string {
 	return out
 }
 
+// bit is a boolean as the STRICT tables hold it.
+func bit(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // RawRecords implements store.Store.
 func (d *DB) RawRecords(ctx context.Context, org, eventID string) ([]store.RawRecord, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, bytes, truncated
+	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary
 FROM sc_raw_records WHERE org_id = ? AND source_event_id = ? ORDER BY source, source_tenant`, org, eventID)
 	if err != nil {
 		return nil, d.wrap("raw records", err)
@@ -549,12 +555,15 @@ FROM sc_raw_records WHERE org_id = ? AND source_event_id = ? ORDER BY source, so
 	for rows.Next() {
 		r := store.RawRecord{Key: timeline.EventKey{Org: org, EventID: eventID}}
 		var rec string
+		var z []byte
 		var at int64
-		var truncated int
-		if err := rows.Scan(&r.Key.Source, &r.Key.Tenant, &at, &r.RawRef, &rec, &r.Bytes, &truncated); err != nil {
+		if err := rows.Scan(&r.Key.Source, &r.Key.Tenant, &at, &r.RawRef, &rec, &z, &r.Bytes, &r.Truncated, &r.Summary); err != nil {
 			return nil, d.wrap("raw records", err)
 		}
-		r.OccurredAt, r.Record, r.Truncated = fromTS(at), json.RawMessage(rec), truncated != 0
+		r.OccurredAt = fromTS(at)
+		if r.Record, err = store.StoredRaw(rec, z); err != nil {
+			return nil, d.wrap("raw records", err)
+		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/identity"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/unexplained"
 )
 
@@ -70,11 +72,14 @@ var funcs = template.FuncMap{
 		}
 		return fmt.Sprintf("%.0f%%", math.Round(*f*100))
 	},
-	"width":  func(f float64) string { return fmt.Sprintf("%.1f", math.Max(0, math.Min(1, f))*100) },
-	"utc":    func(t any) string { return timeOf(t).UTC().Format(unexplained.TimeLayout) },
-	"date":   func(t any) string { return timeOf(t).UTC().Format(time.DateOnly) },
-	"ago":    func(any) string { return "" }, // replaced per request with the request's clock
-	"reason": func(r unexplained.Reason) string { return reasonLabels[r] },
+	"width": func(f float64) string { return fmt.Sprintf("%.1f", math.Max(0, math.Min(1, f))*100) },
+	"utc":   func(t any) string { return timeOf(t).UTC().Format(unexplained.TimeLayout) },
+	"date":  func(t any) string { return timeOf(t).UTC().Format(time.DateOnly) },
+	"ago":   func(any) string { return "" }, // replaced per request with the request's clock
+	// replaced per request with a lookup in the org's store
+	"requests": func(string) ([]rules.Request, error) { return nil, nil },
+	"jsonText": func(m json.RawMessage) string { return string(m) },
+	"reason":   func(r unexplained.Reason) string { return reasonLabels[r] },
 	"dropReason": func(r string) string {
 		if l, ok := dropReasonLabels[r]; ok {
 			return l
@@ -156,19 +161,23 @@ func (s *Server) pageUnexplained(w http.ResponseWriter, r *http.Request) {
 		q.Set("cursor", resp.NextCursor)
 		d.NextURL = (&url.URL{Path: "/unexplained", RawQuery: q.Encode()}).String()
 	}
-	if s.render(w, pageTmpl, now, &d) {
+	if s.render(w, r, org, pageTmpl, now, &d) {
 		s.noteShown(org, "page", c, len(resp.Groups))
 	}
 }
 
 // render executes a page template with the request's clock and writes it.
-func (s *Server) render(w http.ResponseWriter, t *template.Template, now time.Time, data any) bool {
+func (s *Server) render(w http.ResponseWriter, r *http.Request, org string, t *template.Template, now time.Time, data any) bool {
 	tmpl, err := t.Clone()
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
 		return false
 	}
-	tmpl.Funcs(template.FuncMap{"ago": func(t any) string { return unexplained.Ago(now, timeOf(t)) }})
+	st, _ := s.opt.Source.Current()
+	tmpl.Funcs(template.FuncMap{
+		"ago":      func(t any) string { return unexplained.Ago(now, timeOf(t)) },
+		"requests": func(id string) ([]rules.Request, error) { return requestsOf(r.Context(), st, org, id) },
+	})
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
 		s.fail(w, http.StatusInternalServerError, err)
@@ -219,7 +228,7 @@ func (s *Server) pageChanges(w http.ResponseWriter, r *http.Request) {
 		q.Set("cursor", resp.NextCursor)
 		d.NextURL = (&url.URL{Path: "/changes", RawQuery: q.Encode()}).String()
 	}
-	s.render(w, changesTmpl, s.opt.Now(), &d)
+	s.render(w, r, org, changesTmpl, s.opt.Now(), &d)
 }
 
 // badPage answers a page request that failed.

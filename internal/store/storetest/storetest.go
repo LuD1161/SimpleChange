@@ -848,6 +848,34 @@ func testRawRecords(t *testing.T, m store.Store) {
 	if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 || string(got[0].Record) != rec2 || got[0].RawRef != "in2.jsonl#L9" {
 		t.Errorf("changed copy: %+v", got)
 	}
+	// A summary (ADR-0017) replaces a copy, and says that it is one; a copy
+	// replaces the summary again.
+	const short = `{"sourceIPAddress":"192.0.2.1","requestParameters":{"a":1}}`
+	sum := rawOf(short, "/logs/in.jsonl#L1")
+	sum.Summary = true
+	moved, piped, reworded := *sum, *sum, *sum
+	moved.RawRef = "/moved/in.jsonl#L1"
+	piped.RawRef = "stdin#L1"
+	reworded.RawRef, reworded.Record = "stdin#L1", json.RawMessage(`{"sourceIPAddress":"192.0.2.2"}`)
+	for i, step := range []struct {
+		raw *store.RawRecord
+		ref string
+	}{{sum, sum.RawRef}, {&moved, moved.RawRef}, {&piped, moved.RawRef}, {&reworded, moved.RawRef}} {
+		if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}, Raw: step.raw}}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 || got[0].RawRef != step.ref || string(got[0].Record) != string(step.raw.Record) {
+			t.Errorf("pointer step %d: %+v, want %s", i, got, step.ref)
+		}
+	}
+	for _, step := range []*store.RawRecord{sum, rawOf(rec2, "in2.jsonl#L9")} {
+		if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}, Raw: step}}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ = m.RawRecords(ctx, "o", "e1"); len(got) != 1 || string(got[0].Record) != string(step.Record) || got[0].Summary != step.Summary || got[0].RawRef != step.RawRef {
+			t.Errorf("summary %v: %+v", step.Summary, got)
+		}
+	}
 	// Rows without a record leave the stored one.
 	if _, err = m.ReplaceEvents(ctx, []store.EventBatch{{Key: ka, Version: v1, Rows: []timeline.Row{ra}}}); err != nil {
 		t.Fatal(err)

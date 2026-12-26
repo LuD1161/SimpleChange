@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
@@ -200,6 +201,8 @@ func TestStatementDiff(t *testing.T) {
 // created, a denied call whose record has no request parameters, and a
 // failed call in the second its user was deleted.
 func TestShowOlderRecordShapesGolden(t *testing.T) {
+	// The request line shows a secret's fingerprint, which depends on the key.
+	t.Setenv(secret.EnvKey, "0123456789abcdef0123456789abcdef")
 	dir := t.TempDir()
 	state := filepath.Join(dir, "s.jsonl")
 	in := filepath.Join(dir, "in.jsonl")

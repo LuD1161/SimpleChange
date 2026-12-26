@@ -2,7 +2,9 @@
 
 ## Status
 
-proposed (2026-12-24).
+proposed (2026-12-24). [ADR-0017](0017-record-summary-and-pointer.md) replaces what is
+kept (a summary and a pointer by default, a full copy as an option) and how it
+is stored; the redaction rules, keys and lifetimes here still apply.
 
 ## Context
 

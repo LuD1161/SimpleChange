@@ -63,15 +63,18 @@ ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
 
 const deleteDropped = `DELETE FROM sc_dropped_writes WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4`
 
-// upsertRaw keeps the copy first stored when the same record comes again
-// from another file (raw_ref differs, record does not).
-const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, bytes, truncated)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+// upsertRaw keeps the record first stored when the same one comes again from
+// another file (raw_ref differs, record does not), except that a summary
+// follows its log file: $11 is RawRecord.Repoints. record holds the plain
+// text only in rows written before record_z existed.
+const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, record_z, bytes, truncated, summary)
+VALUES ($1, $2, $3, $4, $5, $6, '', $7, $8, $9, $10)
 ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
-  occurred_at = EXCLUDED.occurred_at, raw_ref = EXCLUDED.raw_ref, record = EXCLUDED.record, bytes = EXCLUDED.bytes,
-  truncated = EXCLUDED.truncated
-WHERE (sc_raw_records.record, sc_raw_records.bytes, sc_raw_records.truncated)
-  IS DISTINCT FROM (EXCLUDED.record, EXCLUDED.bytes, EXCLUDED.truncated)`
+  occurred_at = EXCLUDED.occurred_at, raw_ref = CASE WHEN EXCLUDED.summary AND NOT $11::boolean AND sc_raw_records.raw_ref <> '' THEN sc_raw_records.raw_ref ELSE EXCLUDED.raw_ref END, record = '', record_z = EXCLUDED.record_z,
+  bytes = EXCLUDED.bytes, truncated = EXCLUDED.truncated, summary = EXCLUDED.summary
+WHERE (sc_raw_records.record_z, sc_raw_records.bytes, sc_raw_records.truncated, sc_raw_records.summary)
+  IS DISTINCT FROM (EXCLUDED.record_z, EXCLUDED.bytes, EXCLUDED.truncated, EXCLUDED.summary)
+  OR ($11::boolean AND sc_raw_records.raw_ref <> EXCLUDED.raw_ref)`
 
 const deleteRaw = `DELETE FROM sc_raw_records WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4`
 
@@ -453,15 +456,15 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 	case len(old) == 0 && hadRows:
 		queue(deleteRaw, k.Org, k.Source, k.Tenant, k.EventID)
 	case len(old) > 0 && b.Raw != nil:
-		queue(upsertRaw, k.Org, k.Source, k.Tenant, k.EventID, b.Raw.OccurredAt.UTC(), b.Raw.RawRef, string(b.Raw.Record),
-			b.Raw.Bytes, b.Raw.Truncated)
+		queue(upsertRaw, k.Org, k.Source, k.Tenant, k.EventID, b.Raw.OccurredAt.UTC(), b.Raw.RawRef, store.CompressRaw(b.Raw.Record),
+			b.Raw.Bytes, b.Raw.Truncated, b.Raw.Summary, b.Raw.Repoints())
 	}
 	return res
 }
 
 // RawRecords implements store.Store.
 func (d *DB) RawRecords(ctx context.Context, org, eventID string) ([]store.RawRecord, error) {
-	rows, err := d.pool.Query(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, bytes, truncated
+	rows, err := d.pool.Query(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary
 FROM sc_raw_records WHERE org_id = $1 AND source_event_id = $2 ORDER BY source, source_tenant`, org, eventID)
 	if err != nil {
 		return nil, d.wrap("raw records", err)
@@ -469,9 +472,13 @@ FROM sc_raw_records WHERE org_id = $1 AND source_event_id = $2 ORDER BY source, 
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.RawRecord, error) {
 		r := store.RawRecord{Key: timeline.EventKey{Org: org, EventID: eventID}}
 		var rec string
-		err := row.Scan(&r.Key.Source, &r.Key.Tenant, &r.OccurredAt, &r.RawRef, &rec, &r.Bytes, &r.Truncated)
+		var z []byte
+		if err := row.Scan(&r.Key.Source, &r.Key.Tenant, &r.OccurredAt, &r.RawRef, &rec, &z, &r.Bytes, &r.Truncated, &r.Summary); err != nil {
+			return r, err
+		}
 		r.OccurredAt = r.OccurredAt.UTC()
-		r.Record = json.RawMessage(rec)
+		var err error
+		r.Record, err = store.StoredRaw(rec, z)
 		return r, err
 	})
 	if err != nil {

@@ -64,13 +64,14 @@ func TestInvalid(t *testing.T) {
 		`{"ignored_calls":{"keep":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage","why":"x"}]}}`: "only read for added",
 		`{"ignored_calls":{"add":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage"}],"keep":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage"}]}}`: "already listed in ignored_calls.add",
 		`{"ignored_calls":{"add":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage"},{"event_source":"ecr.amazonaws.com","event_name":"PutImage"}]}}`:          "already listed",
-		`{"ignored_calls":{"drop":[]}}`: "unknown field",
+		`{"ignored_calls":{"drop":[]}}`:   "unknown field",
+		`{"raw_records":{"mode":"none"}}`: "raw_records.mode",
 	} {
 		if _, err := Load(write(t, body), true); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 13 {
+	if len(Fields()) != 14 {
 		t.Error("fields")
 	}
 }

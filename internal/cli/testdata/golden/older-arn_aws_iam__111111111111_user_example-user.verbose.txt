@@ -12,6 +12,8 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u1  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L4
+      from not recorded  user agent console.amazonaws.com
+      request {"userName":"example-user"}
       tags = value not in the log
   2017-02-20T01:01:01Z  update   CreateLoginProfile
       by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
@@ -22,6 +24,8 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u2  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L5
+      from not recorded  user agent console.amazonaws.com
+      request {"userName":"example-user","passwordResetRequired":{"secret":true,"len":5,"fp":"fp:4014fdf3752c6ee1"}}
       loginProfile: none (not set at create) -> true
           before source: from u1 at 2017-02-20T01:01:00Z (reason known)
       passwordResetRequired: none (not set at create) -> false
@@ -35,6 +39,8 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u3  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L6
+      from not recorded  user agent console.amazonaws.com
+      request {"userName":"example-user"}
       loginProfile/credential: value not in the log -> value not in the log
           before source: set by u2 at 2017-02-20T01:01:01Z, value not in the log (reason not_in_log)
   2017-02-20T01:01:03Z  update   UpdateLoginProfile  FAILED AccessDenied (no change)
@@ -46,6 +52,7 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u4  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L7
+      from not recorded  user agent aws-cli/1.11.0 Python/2.7.12 Linux/4.4.0 botocore/1.5.0
       attempted loginProfile/credential = value not in the log
   2017-02-20T01:01:04Z  update   DeleteLoginProfile
       by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner, ClickOps]
@@ -56,6 +63,8 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u5  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L8
+      from not recorded  user agent console.amazonaws.com
+      request {"userName":"example-user"}
       loginProfile: true -> false
           before source: from u2 at 2017-02-20T01:01:01Z (reason known)
   2017-02-20T01:01:05Z  delete   DeleteUser
@@ -67,6 +76,8 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u7  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L10
+      from not recorded  user agent console.amazonaws.com
+      request {"userName":"example-user"}
   2017-02-20T01:01:05Z  update   DeleteLoginProfile  FAILED NoSuchEntityException (no change)
       by arn:aws:iam::111111111111:user/example-admin  [unattributed: iam_user_no_owner]
       attribution: rule unattributed, path console, managed in code unknown, planned in code no
@@ -77,6 +88,8 @@ lifetime 1 of 1: created 2017-02-20T01:01:00Z, deleted 2017-02-20T01:01:05Z
       resolution: kind iam_user, confidence none: an IAM user; no alias links it to a person
       event u6  account 111111111111  region us-east-1  class management  observed 2026-11-02T00:00:00Z  ingest backfill  rules <rules version>
       raw <tmp>/in.jsonl#L9
+      from not recorded  user agent console.amazonaws.com
+      request {"userName":"example-user"}
       attempted loginProfile = false
       flags: order_ambiguous
       order unknown: a create or delete of this entity shares its second, so whether this call ran inside this lifetime is not known

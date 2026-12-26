@@ -29,6 +29,7 @@ import (
 // backfillOpts are the flags of `backfill`.
 type backfillOpts struct {
 	common
+	rawFlags
 	roleArn    string
 	externalID string
 	account    string
@@ -98,6 +99,7 @@ func backfillCommand() *Command {
 			fs.StringVar(&o.trailBucket, "trail-bucket", "", "S3 bucket a trail delivers its log files to; skips trail discovery (DescribeTrails)")
 			fs.StringVar(&o.trailPrefix, "trail-prefix", "", "the trail's S3 key prefix, if it has one; used with --trail-bucket")
 			fs.StringVar(&o.trailRegion, "trail-region", "", "region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect")
+			o.registerRaw(fs)
 			sessionGraceFlag(fs, &o.sessionGrace)
 			fs.DurationVar(&o.trailRescan, "trail-rescan", awsingest.DefaultRescan, "store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run")
 			fs.Var(&o.trailAccounts, "trail-accounts", "trail reads: read only these 12-digit accounts' log files from the bucket (comma-separated or repeated). An organization trail's bucket holds every member account; without this flag all of them are read. Other accounts' directories are never listed")
@@ -201,6 +203,10 @@ func runBackfill(e *env, o any) (err error) {
 		}
 		normTel.TrackIgnored(e.rules.IgnoredNames())
 		n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: timeline.ModeBackfill, Tel: normTel, Hinter: secret.NewHinter(key)}
+		if err := opts.apply(n, opts.config); err != nil {
+			return err
+		}
+		defer e.noteNoPointer(&opts.rawFlags, n)
 		bs := newBackfillStore(db, n, opts.org, e.now, e.storeTel)
 		var runErr error
 		if trail != nil {

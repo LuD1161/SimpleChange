@@ -83,6 +83,10 @@ type Ingest struct {
 	// hold (a secret-shaped value, or a secret inside a string holding
 	// JSON) rather than by their field's name.
 	RawValuesScrubbed atomic.Uint64
+	// RawSummaries of the kept records are summaries, not full copies;
+	// RawNoPointer of those came from a place that cannot be read again.
+	RawSummaries atomic.Uint64
+	RawNoPointer atomic.Uint64
 	// of those, records with no readOnly flag: probably writes by name, but
 	// the record does not say
 	EventsUnclassifiedReadOnlyUnknown atomic.Uint64
@@ -362,6 +366,9 @@ type Summary struct {
 	// Postgres, the store counters (documented with the pgstore package's
 	// fields, and the batch and read counters with StoreFields).
 	Store map[string]any `json:"store,omitempty"`
+	// RawReads counts the full CloudTrail records read back from their log
+	// files, by outcome (RawReadFields); set by serve and timeline raw.
+	RawReads map[string]uint64 `json:"raw_reads,omitempty"`
 	// Prune is set on `simple-change db prune` lines (PruneFields).
 	Prune map[string]uint64 `json:"prune,omitempty"`
 	// Sources counts what each input source delivered, by source name
@@ -393,6 +400,8 @@ func Fields() [][2]string {
 		{"ingest.raw_record_bytes", "The kept copies' sizes in bytes, after redaction and any truncation."},
 		{"ingest.raw_records_failed", "Records whose copy could not be redacted (not one JSON value): no copy was kept; the event's rows still were."},
 		{"ingest.raw_values_scrubbed", "String values in the kept copies replaced or cut because of what they hold, not their field's name: a value shaped like a secret (NAME=value with a secret-like NAME, a password in a URL, a private key block, a known API token or a JSON Web Token), or a secret inside a string that holds JSON. Counted per value, as each record is read."},
+		{"ingest.raw_summaries", "Of raw_records_kept, records kept as a summary and a pointer (`--raw pointer`), not a full copy."},
+		{"ingest.raw_no_pointer", "Of raw_summaries, records with no log file to open later: piped input and LookupEvents pages."},
 		{"ingest.events_dropped", "Writes that produced no row (failed calls, records without a readOnly flag, AWS service events, calls no row could be built from), each stored once per event as a dropped write, with its reason, so the Unexplained page can show them beside its headline. Data events and ignored calls are not among them. Counted as each record is read, before the store write: a re-read counts again, and a failed store write is still counted."},
 		{"ingest.events_unclassified_readonly_unknown", "Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say."},
 		{"ingest.events_classified", "Calls the rule set lists as changes."},
@@ -468,7 +477,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "checkpoints": ing.Checkpoints.Load(), "trail_evidence": ing.TrailEvidence.Load(),
 			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_read_only_by_name": ing.EventsReadOnlyByName.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_no_rule": ing.EventsNoRule.Load(), "events_ignored": ing.EventsIgnored.Load(), "events_dropped": ing.EventsDropped.Load(),
-			"raw_records_kept": ing.RawRecordsKept.Load(), "raw_records_truncated": ing.RawRecordsTruncated.Load(), "raw_record_bytes": ing.RawRecordBytes.Load(), "raw_records_failed": ing.RawRecordsFailed.Load(), "raw_values_scrubbed": ing.RawValuesScrubbed.Load(), "events_classified": ing.EventsClassified.Load(),
+			"raw_records_kept": ing.RawRecordsKept.Load(), "raw_records_truncated": ing.RawRecordsTruncated.Load(), "raw_record_bytes": ing.RawRecordBytes.Load(), "raw_records_failed": ing.RawRecordsFailed.Load(), "raw_values_scrubbed": ing.RawValuesScrubbed.Load(), "raw_summaries": ing.RawSummaries.Load(), "raw_no_pointer": ing.RawNoPointer.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "events_failed_subject_from_error": ing.EventsFailedSubjectFromError.Load(), "rows_written": ing.RowsWritten.Load(),
 			"rows_deduplicated": ing.RowsDeduplicated.Load(), "rows_replaced": ing.RowsReplaced.Load(),
 			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),

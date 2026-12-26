@@ -83,6 +83,7 @@ func runServe(e *env, o any) (err error) {
 		tel = telemetry.NewServe(server.RouteNames())
 		e.attribTel = &attrib.Telemetry{}
 		e.tfTel = &tfstate.Telemetry{}
+		e.rawReads = &telemetry.RawReads{}
 		if ob, err = telemetry.OpenOnboarding(onboardingPath(opts.state)); err != nil {
 			return err
 		}
@@ -130,7 +131,10 @@ func runServe(e *env, o any) (err error) {
 		// read here, once; it is not refreshed while serve runs.
 		return err
 	}
-	srv, err = server.New(server.Options{Source: src, Rules: e.rules, Auth: auth, MinConfidence: opts.minConfidence, AttributorFor: attributor,
+	full := e.rawReader(&opts.common)
+	srv, err = server.New(server.Options{FullRecord: func(ctx context.Context, r store.RawRecord) (store.RawRecord, string) {
+		return e.fullRecord(ctx, full, r)
+	}, Source: src, Rules: e.rules, Auth: auth, MinConfidence: opts.minConfidence, AttributorFor: attributor,
 		BackfillDays: opts.backfillDays, Now: e.now, Tel: tel, Onboarding: ob, Log: e.log,
 		Command: e.command, Args: e.args, Started: e.started})
 	if err != nil {

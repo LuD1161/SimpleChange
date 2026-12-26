@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
+	"github.com/LuD1161/SimpleChange/internal/store"
 )
 
 // plantedSecret is the n-th synthetic secret of secretShapeRecords. Each is
@@ -78,13 +79,19 @@ func leaked(text string) []string {
 // telemetry, an export, the attribution output, or any way of reading a
 // stored record back; the records are still kept, with what is not secret.
 func TestSecretShapesNotPersistedSQLite(t *testing.T) {
+	for _, raw := range []string{"pointer", "copy"} {
+		t.Run(raw, func(t *testing.T) { secretShapesNotPersisted(t, raw) })
+	}
+}
+
+func secretShapesNotPersisted(t *testing.T, raw string) {
 	dir := t.TempDir()
 	t.Setenv(pgstore.URLEnv, "")
 	in, ids := secretShapeRecords(t, dir)
 	state, tel := filepath.Join(dir, "state.jsonl"), filepath.Join(dir, "tel.jsonl")
 	export, attr := filepath.Join(dir, "export.jsonl"), filepath.Join(dir, "attr.jsonl")
 	var outs []string
-	r := sc(t, append([]string{"timeline", "ingest", "--state", state, "--telemetry", tel}, in...)...)
+	r := sc(t, append([]string{"timeline", "ingest", "--raw", raw, "--state", state, "--telemetry", tel}, in...)...)
 	if r.code != 0 {
 		t.Fatalf("ingest: %s", r.stderr)
 	}
@@ -191,7 +198,15 @@ func dumpTable(t *testing.T, db *sql.DB, tb string, out *strings.Builder) {
 		if err := rows.Scan(ptrs...); err != nil {
 			t.Fatal(err)
 		}
-		for _, v := range vals {
+		for i, v := range vals {
+			// Compressed records would hide a secret from this search.
+			if cols[i] == "record_z" && len(v) > 0 {
+				plain, err := store.DecompressRaw(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v = plain
+			}
 			out.Write(v)
 			out.WriteByte('\n')
 		}

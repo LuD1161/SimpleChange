@@ -41,6 +41,13 @@ type Normalizer struct {
 	Tel   *telemetry.Ingest // nil switches telemetry off
 	// Hinter fingerprints secret values; nil records them as not in the log.
 	Hinter *secret.Hinter
+	// RawSummary keeps the short form of each change's record
+	// (rules.Set.RawSummary) instead of a full copy.
+	RawSummary bool
+	// RawPointer turns a row's raw_ref into the place its record can be read
+	// again from (an absolute path, the S3 object a local file is a copy
+	// of); nil keeps raw_ref.
+	RawPointer func(rawRef string) string
 }
 
 // ignored reports whether the call is on the ignore list, counting it by

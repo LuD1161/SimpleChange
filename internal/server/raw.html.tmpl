@@ -20,7 +20,7 @@
 <main>
 <p><a href="/unexplained">Unexplained changes</a> · <a href="/changes">All changes</a></p>
 <h1>CloudTrail record <code>{{.Resp.ID}}</code></h1>
-<p class="lede">The record exactly as CloudTrail logged it, with one difference: the value of every field that can hold a secret (a password, a secret value, a private key, session credentials, Lambda environment variables, EC2 user data) was replaced before the record was stored. A replaced value shows its length and a fingerprint (<code>fp:</code>), or <code>simplechange_redacted</code>; SimpleChange never stores the secret itself. <a href="/sec/change/events/{{.Resp.ID}}/raw">JSON</a> · <a href="/sec/change/events/{{.Resp.ID}}">the event's changes (JSON)</a></p>
+<p class="lede">The record exactly as CloudTrail logged it, with one difference: the value of every field that can hold a secret (a password, a secret value, a private key, session credentials, Lambda environment variables, EC2 user data) was replaced before SimpleChange stored or showed it. A replaced value shows its length and a fingerprint (<code>fp:</code>), or <code>simplechange_redacted</code>; SimpleChange never stores the secret itself. <a href="/sec/change/events/{{.Resp.ID}}/raw">JSON</a> · <a href="/sec/change/events/{{.Resp.ID}}">the event's changes (JSON)</a></p>
 {{- range .Records}}
 <section class="raw">
   <dl class="ids">
@@ -29,6 +29,9 @@
     <dt>Read from</dt><dd>{{if .RawRef}}<code>{{.RawRef}}</code>{{else}}not recorded{{end}}</dd>
     <dt>Size</dt><dd>{{.Bytes}} bytes{{if .Truncated}}; <strong>longer than the stored limit</strong>, so only its small top-level fields are shown, and <code>simplechange_truncated</code> names the fields left out. The full record is at the place it was read from.{{end}}</dd>
   </dl>
+  {{- if .Summary}}
+  <p class="notice"><strong>This is the stored summary, not the full record:</strong> {{.Unavailable}}.</p>
+  {{- end}}
   <pre class="record"><code>{{.Pretty}}</code></pre>
 </section>
 {{- end}}

@@ -47,10 +47,14 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	input file, directory (read recursively: .json, .jsonl, optionally .gz; CloudTrail-Digest skipped), or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
   -late-grace duration
     	at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends (default 15m0s)
+  -logs-at string
+    	DIR=s3://bucket/prefix: the files under DIR are copies of the objects under that S3 prefix, so point each record at S3 instead of the local copy (docs/adr/0017-record-summary-and-pointer.md)
   -mode string
     	ingest mode recorded on rows: backfill or live (default "backfill")
   -org string
     	org id the rows belong to (default "local")
+  -raw string
+    	what to keep of each change's CloudTrail record. pointer: the source IP, user agent and main request fields, plus where the full record is, which is read back from the log file when someone opens it. copy: the full record as well, for piped input, offline use or logs that are deleted early. Secrets are replaced in both. Empty takes raw_records.mode from the config file (default pointer)
   -session-grace duration
     	how long an STS session that no stored change uses is kept after it expired, counted back from the newest event in the store; at the end of the run every other unused session is deleted (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired stays unattributed, its caller ARN still shown. 0 takes retention.session_grace from the config file (default 24h)
   -state string
@@ -334,10 +338,14 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
     	database URL of the timeline store (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With either set, backfill writes straight to the database (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run simple-change db migrate first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -external-id string
     	the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history
+  -logs-at string
+    	DIR=s3://bucket/prefix: the files under DIR are copies of the objects under that S3 prefix, so point each record at S3 instead of the local copy (docs/adr/0017-record-summary-and-pointer.md)
   -org string
     	org id the rows belong to (telemetry) (default "local")
   -out string
     	output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode (default "-")
+  -raw string
+    	what to keep of each change's CloudTrail record. pointer: the source IP, user agent and main request fields, plus where the full record is, which is read back from the log file when someone opens it. copy: the full record as well, for piped input, offline use or logs that are deleted early. Secrets are replaced in both. Empty takes raw_records.mode from the config file (default pointer)
   -region value
     	an AWS region to cover with LookupEvents; repeat for several. us-east-1 is always covered (global services, including STS, log there). A trail read covers every region the trail holds
   -role-arn string

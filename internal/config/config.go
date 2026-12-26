@@ -31,6 +31,8 @@ type Config struct {
 	Retention Retention `json:"retention"`
 	// IgnoredCalls changes the rule set's ignore list for this deployment.
 	IgnoredCalls IgnoredCalls `json:"ignored_calls"`
+	// RawRecords says what ingest keeps of each change's CloudTrail record.
+	RawRecords RawRecords `json:"raw_records"`
 	// UpdateCheck turns the release builds' update check off when false
 	// (ADR-0007); absent means on.
 	UpdateCheck *bool `json:"update_check"`
@@ -93,6 +95,36 @@ func (ic IgnoredCalls) validate() error {
 			}
 			seen[k] = l.key
 		}
+	}
+	return nil
+}
+
+// RawRecords sets what is kept of each change's CloudTrail record (ADR-0017).
+type RawRecords struct {
+	// Mode is RawPointer or RawCopy; absent means RawPointer. `--raw`
+	// overrides it for one run.
+	Mode string `json:"mode"`
+}
+
+// The raw_records.mode values.
+const (
+	// RawPointer keeps a summary and where the full record is.
+	RawPointer = "pointer"
+	// RawCopy also keeps the full redacted record.
+	RawCopy = "copy"
+)
+
+// Kept is raw_records.mode, the default filled in.
+func (r RawRecords) Kept() string {
+	if r.Mode == "" {
+		return RawPointer
+	}
+	return r.Mode
+}
+
+func (r RawRecords) validate() error {
+	if m := r.Kept(); m != RawPointer && m != RawCopy {
+		return fmt.Errorf("raw_records.mode %q: want %s or %s", r.Mode, RawPointer, RawCopy)
 	}
 	return nil
 }
@@ -235,6 +267,7 @@ func Fields() [][3]string {
 		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
 		{"retention.months", "integer", "How many whole months of history `simple-change db prune` keeps, counted back from the current month (UTC): 13 on 2026-12-19 keeps everything from 2025-11-01. Older months of timeline rows are dropped whole, sessions one month later, and coverage is trimmed to the window start. Default 13; 0 turns retention off. The window applies to every org in the database, since a monthly partition holds every org's rows of that month."},
 		{"retention.session_grace", "duration", "How long `timeline ingest` and store-mode `backfill` keep an STS session that no stored change uses after the session expired, counted back from the newest event in the store, as a Go duration (`24h`, `72h`). At the end of each run every other unused session is deleted, so the store does not grow with AssumeRole traffic that never signed a change (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired loses the link and stays unattributed, its caller ARN still shown. Default `24h`; `--session-grace` overrides it for one run."},
+		{"raw_records.mode", "string", "What `timeline ingest` and store-mode `backfill` keep of each change's CloudTrail record, secrets replaced. `pointer`: the source IP, user agent and main request fields, plus where the full record is; opening the raw record reads it back from the log file, so it needs the file (or read access to the S3 bucket) then. `copy`: the full record as well, for piped input, offline use or logs that are deleted early. Default `pointer`; `--raw` overrides it for one run (docs/adr/0017-record-summary-and-pointer.md)."},
 		{"update_check", "boolean", "Whether a release build checks once per run for a newer simple-change (one `GET` that sends only the version and OS/arch; docs/adr/0007-update-check.md). Default `true`; `false` turns it off for runs that use this file. `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or `CI` turn it off for every run. Builds without a linked-in endpoint (`go install`, `go build`) never check."},
 		{"ignored_calls.add", "list", "Calls to leave out on top of the rule set's ignore list, each `{\"event_source\": \"states.amazonaws.com\", \"event_name\": \"StartExecution\", \"why\": \"...\"}` (`why` optional). An ignored call is counted by name in the summary `timeline ingest` prints and in telemetry (`ignored_event_names`) and never written, not even as a no-rule row. A call with a detailed rule cannot be added: that would hide the changes it records. Applies to records read from then on; rows already stored stay. Example: Step Functions `StartExecution` is kept by default, because starting a workflow can matter in an investigation, and is a common call to add when its volume drowns the rest."},
 		{"ignored_calls.keep", "list", "Calls on the rule set's ignore list to keep anyway, each `{\"event_source\": \"...\", \"event_name\": \"...\"}`: they are written as no-rule rows like any other write without a detailed rule. A call listed in both `add` and `keep` is an error; one that the rule set does not ignore is reported as a warning and changes nothing. The rule set's list is in [rules](rules.md)."},
@@ -288,6 +321,9 @@ func Parse(r io.Reader, c *Config) error {
 	if err := c.IgnoredCalls.validate(); err != nil {
 		return err
 	}
+	if err := c.RawRecords.validate(); err != nil {
+		return err
+	}
 	return c.Database.validate()
 }
 
@@ -316,6 +352,9 @@ const Example = `{
     "keep": [
       {"event_source": "ecr.amazonaws.com", "event_name": "CompleteLayerUpload"}
     ]
+  },
+  "raw_records": {
+    "mode": "pointer"
   }
 }
 `

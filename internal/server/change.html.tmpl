@@ -15,6 +15,20 @@
         <dt>Through</dt><dd><code>{{.InvokedBy}}</code>, the AWS service that made the call</dd>
         {{- end}}
         {{- end}}
+        {{- range requests .ID}}
+        {{- if .SourceIP}}
+        <dt>From</dt><dd><code>{{.SourceIP}}</code></dd>
+        {{- end}}
+        {{- if .UserAgent}}
+        <dt>User agent</dt><dd><code class="request">{{.UserAgent}}</code></dd>
+        {{- end}}
+        {{- if .Parameters}}
+        <dt>Request</dt><dd><code class="request">{{jsonText .Parameters}}</code></dd>
+        {{- end}}
+        {{- if .LeftOut}}
+        <dt>Not shown</dt><dd>request fields too long for this page: {{range $i, $f := .LeftOut}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}}. <a href="/events/{{$.ID}}/raw">Open the full record</a></dd>
+        {{- end}}
+        {{- end}}
       </dl>
 {{- end}}
 

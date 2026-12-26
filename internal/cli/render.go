@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/identity"
+	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 	"github.com/LuD1161/SimpleChange/internal/view"
@@ -54,6 +56,9 @@ type renderOpts struct {
 	// who is the attribution of each row's event, by source_event_id; a
 	// row without one prints its actor resolution instead.
 	who map[string]attrib.Result
+	// request is the source IP, user agent and main request fields of an
+	// event, for verbose rows; nil shows none.
+	request func(eventID string) []rules.Request
 }
 
 // renderer prints one entity's timeline.
@@ -233,6 +238,11 @@ func (r *renderer) row(rv *view.RowView, head, ind string, alone bool) {
 			}
 		}
 		r.identity(rv, ind)
+		if r.o.request != nil {
+			for _, q := range r.o.request(rv.Row.SourceEventID) {
+				requestDetail(b, ind, &q)
+			}
+		}
 	}
 	shown := map[string]bool{}
 	for i := range rv.Changes {
@@ -306,6 +316,19 @@ func (r *renderer) identity(rv *view.RowView, ind string) {
 	}
 	if row.CausationID != "" {
 		fmt.Fprintf(b, "%scaused by %s\n", ind, safe(row.CausationID))
+	}
+}
+
+// requestDetail prints who sent a call, from where, and what it asked for.
+func requestDetail(b *strings.Builder, ind string, q *rules.Request) {
+	if q.SourceIP != "" || q.UserAgent != "" {
+		fmt.Fprintf(b, "%sfrom %s  user agent %s\n", ind, safe(cmp.Or(q.SourceIP, "not recorded")), safe(cmp.Or(q.UserAgent, "not recorded")))
+	}
+	if q.Parameters != nil {
+		fmt.Fprintf(b, "%srequest %s\n", ind, safe(string(q.Parameters)))
+	}
+	if len(q.LeftOut) > 0 {
+		fmt.Fprintf(b, "%srequest fields only in the full record (timeline raw): %s\n", ind, safe(strings.Join(q.LeftOut, ", ")))
 	}
 }
 

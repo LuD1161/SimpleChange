@@ -16,6 +16,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/server"
+	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
 	"github.com/LuD1161/SimpleChange/internal/store"
 )
 
@@ -77,6 +78,13 @@ func rawOutputs(t *testing.T, st store.Store, ids []string, stateArgs ...string)
 		t.Fatal(err)
 	}
 	for _, id := range ids {
+		// The database stores compress records, so a search of their bytes
+		// finds nothing: look at what they decompress to.
+		recs, err := st.RawRecords(t.Context(), "local", id)
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("%s: %d records %v", id, len(recs), err)
+		}
+		outs = append(outs, string(recs[0].Record))
 		for _, extra := range [][]string{nil, {"--json"}} {
 			args := append(append([]string{"timeline", "raw", "--telemetry", "off", "--event", id}, stateArgs...), extra...)
 			r := sc(t, args...)
@@ -138,11 +146,17 @@ func noSecretIn(t *testing.T, files ...string) {
 // reaches neither the JSONL state, nor telemetry, nor an export, nor any
 // way of reading the copy back (CLI, API, page).
 func TestSecretsNotPersistedJSONL(t *testing.T) {
+	for _, raw := range []string{"pointer", "copy"} {
+		t.Run(raw, func(t *testing.T) { secretsNotPersistedJSONL(t, raw) })
+	}
+}
+
+func secretsNotPersistedJSONL(t *testing.T, raw string) {
 	dir := t.TempDir()
 	in, ids := secretRecordFiles(t, dir)
 	state, tel, out := filepath.Join(dir, "state.jsonl"), filepath.Join(dir, "tel.jsonl"), filepath.Join(dir, "pred.jsonl")
 	t.Setenv(pgstore.URLEnv, "")
-	if r := sc(t, append([]string{"timeline", "ingest", "--db", "jsonl", "--state", state, "--telemetry", tel}, in...)...); r.code != 0 || strings.Contains(r.stderr+r.stdout, secretMark) {
+	if r := sc(t, append([]string{"timeline", "ingest", "--raw", raw, "--db", "jsonl", "--state", state, "--telemetry", tel}, in...)...); r.code != 0 || strings.Contains(r.stderr+r.stdout, secretMark) {
 		t.Fatalf("ingest: %d %s", r.code, r.stderr)
 	}
 	if r := sc(t, "timeline", "export", "--db", "jsonl", "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
@@ -162,10 +176,16 @@ func TestSecretsNotPersistedJSONL(t *testing.T) {
 // The same on Postgres: no column of any table holds the secret, and no
 // way of reading a stored record back shows one.
 func TestSecretsNotPersistedPostgres(t *testing.T) {
+	for _, raw := range []string{"pointer", "copy"} {
+		t.Run(raw, func(t *testing.T) { secretsNotPersistedPostgres(t, raw) })
+	}
+}
+
+func secretsNotPersistedPostgres(t *testing.T, raw string) {
 	u := migratedDB(t)
 	dir := t.TempDir()
 	in, ids := secretRecordFiles(t, dir)
-	if r := sc(t, append([]string{"timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off"}, in...)...); r.code != 0 {
+	if r := sc(t, append([]string{"timeline", "ingest", "--raw", raw, "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off"}, in...)...); r.code != 0 {
 		t.Fatalf("ingest: %s", r.stderr)
 	}
 	ctx := context.Background()
@@ -215,4 +235,27 @@ func TestSecretsNotPersistedPostgres(t *testing.T) {
 	}
 	defer d.Close()
 	noSecretInOutputs(t, rawOutputs(t, d, ids))
+}
+
+// The same on the default SQLite store.
+func TestSecretsNotPersistedSQLite(t *testing.T) {
+	t.Setenv(pgstore.URLEnv, "")
+	for _, raw := range []string{"pointer", "copy"} {
+		t.Run(raw, func(t *testing.T) {
+			dir := t.TempDir()
+			in, ids := secretRecordFiles(t, dir)
+			state := filepath.Join(dir, "state", "timeline.jsonl")
+			if r := sc(t, append([]string{"timeline", "ingest", "--raw", raw, "--state", state, "--telemetry", "off"}, in...)...); r.code != 0 {
+				t.Fatalf("ingest: %s", r.stderr)
+			}
+			file := filepath.Join(filepath.Dir(state), DefaultDBFile)
+			noSecretIn(t, file)
+			d, err := sqlitestore.Open(t.Context(), file, sqlitestore.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			noSecretInOutputs(t, rawOutputs(t, d, ids, "--state", state))
+		})
+	}
 }
