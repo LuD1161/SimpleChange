@@ -153,6 +153,9 @@ func whyText(r Reason, c *Change) string {
 	switch r {
 	case ReasonClickOps:
 		s := "Made by hand in the AWS console, not through code"
+		if c.Attribution.ClickOpsConfidence == "medium" {
+			s = "Probably made by hand in the AWS console, not through code (medium confidence: an IAM Identity Center session calling from a browser, on a record without the console flag)"
+		}
 		if c.Attribution.ManagedInCode == Yes {
 			s += ", on a resource that is managed in code: the code no longer matches"
 		}

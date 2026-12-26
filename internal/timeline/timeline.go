@@ -124,7 +124,9 @@ type Actor struct {
 	// additionalEventData.referrer is the console, since S3 records carry no
 	// sessionCredentialFromConsole) or ConsoleUserAgent (a console or
 	// sign-in user agent on an older record, or on an S3 record a bracketed
-	// browser agent or the S3 console's own [S3Console/...]). Empty when
+	// browser agent or the S3 console's own [S3Console/...]) or
+	// ConsoleBrowserSSO (an Identity Center session calling from a browser
+	// on a record without the flag, a medium-confidence signal). Empty when
 	// none.
 	ConsoleSignal string `json:"console_signal,omitempty"`
 	// SessionCreatedAt is sessionContext.attributes.creationDate, kept only
@@ -155,6 +157,11 @@ const (
 	ConsoleSessionCredential = "sessionCredentialFromConsole"
 	ConsoleUserAgent         = "userAgent"
 	ConsoleReferrer          = "console_referrer"
+	// ConsoleBrowserSSO is a weaker signal: an IAM Identity Center session
+	// calling from a browser (a Mozilla/ user agent) on a record that carries
+	// no sessionCredentialFromConsole although its eventVersion has the
+	// field. The console usually sets the field; some console calls do not.
+	ConsoleBrowserSSO = "browser_sso"
 )
 
 // Session kinds: the STS call that issued a set of temporary credentials.

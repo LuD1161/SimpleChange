@@ -61,6 +61,14 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			tel.EventsReadOnlyInferred.Add(1)
 		}
 		return nil, ReadOnly
+	case rule == nil && n.Rules.ReadByName(rec.EventName):
+		// A List or Describe call changes nothing, even when AWS logs it
+		// with readOnly false.
+		if tel != nil {
+			tel.EventsReadOnly.Add(1)
+			tel.EventsReadOnlyByName.Add(1)
+		}
+		return nil, ReadOnly
 	case rule == nil && n.Rules.IsIgnored(rec.EventSource, rec.EventName):
 		if tel != nil {
 			tel.EventsIgnored.Add(1)
@@ -292,18 +300,65 @@ func ActorOf(rec *cloudtrail.Record) (timeline.Actor, int) {
 // browser's in brackets (older S3 records: the S3 console's own agent,
 // [S3Console/...]). Older records lack the field, so a console or sign-in
 // user agent is read instead: a secondary signal, used only there.
+//
+// From 1.08 on, a record without the field can still come from the console:
+// some console calls (IAM among them) are logged without it. So an IAM
+// Identity Center session that calls from a browser (a Mozilla/ user agent,
+// no invokedBy) is read as a console call too, as the weaker
+// ConsoleBrowserSSO signal. Only Identity Center sessions count: their
+// credentials are handed out for the console or the CLI, and a CLI or SDK
+// never sends a browser's agent. Cognito calls never count on a user agent
+// alone: an application's own web front end calls Cognito from a browser
+// with no console in sight.
 func ConsoleSignal(rec *cloudtrail.Record) string {
 	switch {
 	case rec.SessionCredentialFromConsole == "true":
 		return timeline.ConsoleSessionCredential
+	case cognitoSource(rec.EventSource):
+		return ""
 	case rec.EventSource == "s3.amazonaws.com" && consoleReferrer(rec.AdditionalEventData):
 		return timeline.ConsoleReferrer
 	case rec.EventSource == "s3.amazonaws.com" && (strings.HasPrefix(rec.UserAgent, "[Mozilla/") || serviceConsoleAgent(rec.UserAgent)):
 		return timeline.ConsoleUserAgent
 	case !hasConsoleField(rec.EventVersion) && ConsoleUserAgent(rec.UserAgent):
 		return timeline.ConsoleUserAgent
+	case hasConsoleField(rec.EventVersion) && rec.SessionCredentialFromConsole == "" &&
+		strings.HasPrefix(rec.UserAgent, "Mozilla/") && rec.UserIdentity.InvokedBy == "" && identityCenterSession(&rec.UserIdentity):
+		return timeline.ConsoleBrowserSSO
 	}
 	return ""
+}
+
+// cognitoSource reports whether a call went to Amazon Cognito (user pools
+// or identity pools), whose browser traffic is an application's own.
+func cognitoSource(src string) bool {
+	return src == "cognito-idp.amazonaws.com" || src == "cognito-identity.amazonaws.com"
+}
+
+// ssoReservedPath is the IAM path IAM Identity Center creates its roles
+// under; IAM reserves /aws-reserved/ for AWS.
+const ssoReservedPath = ":role/aws-reserved/sso.amazonaws.com/"
+
+// identityCenterSession reports whether the caller is an IAM Identity Center
+// session: its issuer is an AWSReservedSSO_ role under the reserved path
+// (directly, or under a region segment), or
+// the record carries the identity-store user (onBehalfOf).
+func identityCenterSession(ui *cloudtrail.UserIdentity) bool {
+	if ui.OnBehalfOf != nil && ui.OnBehalfOf.UserID != "" && ui.OnBehalfOf.IdentityStoreArn != "" {
+		return true
+	}
+	if ui.SessionContext == nil || ui.SessionContext.SessionIssuer == nil {
+		return false
+	}
+	arn := ui.SessionContext.SessionIssuer.ARN
+	_, rest, ok := strings.Cut(arn, ssoReservedPath)
+	if !ok {
+		return false
+	}
+	// The role sits directly under the path, or under a region segment
+	// (.../sso.amazonaws.com/us-east-1/AWSReservedSSO_...).
+	name := rest[strings.LastIndex(rest, "/")+1:]
+	return strings.HasPrefix(name, "AWSReservedSSO_")
 }
 
 // consoleReferrer reports whether additionalEventData.referrer is an AWS

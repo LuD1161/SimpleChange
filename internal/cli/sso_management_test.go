@@ -159,11 +159,14 @@ func TestSSOManagementTrail(t *testing.T) {
 		}
 	}
 
-	if a := with[silentID].Attribution; !a.ClickOps || a.Path != attrib.PathConsole {
-		t.Errorf("a console write with no console signal, joined to Federate: clickops %v, path %s", a.ClickOps, a.Path)
+	if a := with[silentID].Attribution; !a.ClickOps || a.Path != attrib.PathConsole || a.ClickOpsConfidence != attrib.High {
+		t.Errorf("a console write with no console flag, joined to Federate: clickops %v (%s), path %s", a.ClickOps, a.ClickOpsConfidence, a.Path)
 	}
-	if a := without[silentID].Attribution; a.ClickOps || a.Path != attrib.PathAPI {
-		t.Errorf("the same write without the management trail: clickops %v, path %s", a.ClickOps, a.Path)
+	// Without the management trail, the browser user agent of the
+	// Identity Center session is the only sign left: still ClickOps, at
+	// medium confidence.
+	if a := without[silentID].Attribution; !a.ClickOps || a.Path != attrib.PathConsole || a.ClickOpsConfidence != attrib.Medium {
+		t.Errorf("the same write without the management trail: clickops %v (%s), path %s", a.ClickOps, a.ClickOpsConfidence, a.Path)
 	}
 }
 

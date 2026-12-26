@@ -623,6 +623,14 @@
             "type": "boolean",
             "description": "A console session made this write."
           },
+          "clickops_confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium"
+            ],
+            "description": "How sure the ClickOps finding is, present only when clickops is true: high when the record or a joined Identity Center Federate says console, medium when the only sign is an Identity Center session calling from a browser on a record without the console flag."
+          },
           "actor_is_platform": {
             "type": "boolean",
             "description": "The actor is your own remediation automation's role: the session was issued by a role ARN registered with --platform-role."

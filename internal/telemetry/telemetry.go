@@ -57,8 +57,11 @@ type Ingest struct {
 	// of those, records with no readOnly flag that the rule set's read name
 	// prefixes call reads (older CloudTrail records lack the flag)
 	EventsReadOnlyInferred atomic.Uint64
-	EventsNotChange        atomic.Uint64 // calls the rule set lists as not a change (sign-ins, STS)
-	EventsUnclassified     atomic.Uint64 // writes the rule set does not list (no detailed rule)
+	// EventsReadOnlyByName counts unlisted List and Describe calls logged
+	// with readOnly false, counted as reads by name (rules ReadNamePrefixes).
+	EventsReadOnlyByName atomic.Uint64
+	EventsNotChange      atomic.Uint64 // calls the rule set lists as not a change (sign-ins, STS)
+	EventsUnclassified   atomic.Uint64 // writes the rule set does not list (no detailed rule)
 	// of those, successful management writes kept as a no-rule row
 	EventsNoRule atomic.Uint64
 	// writes on the rule set's reviewed ignore list: counted, never written
@@ -322,6 +325,7 @@ func Fields() [][2]string {
 		{"ingest.trail_evidence", "Intervals recorded at the end of a run as evidence that an account was still recorded while one of its trails was stopped: events strictly inside a stop window, or the latest event before the stopped trail was created."},
 		{"ingest.coverage_inputs_joined", "Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside."},
 		{"ingest.events_read_only_inferred", "Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix."},
+		{"ingest.events_read_only_by_name", "Of events_read_only, unlisted List and Describe calls logged with readOnly false, counted as reads by name (rules read_name_prefixes): such a call changes nothing."},
 		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
 		{"ingest.events_unclassified", "Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written."},
 		{"ingest.events_no_rule", "Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed."},
@@ -403,7 +407,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"records_not_cloudtrail": ing.RecordsNotCloudTrail.Load(), "events_read": ing.EventsRead.Load(),
 			"events_read_only": ing.EventsReadOnly.Load(), "events_not_change": ing.EventsNotChange.Load(),
 			"coverage_inputs_joined": ing.CoverageInputsJoined.Load(), "checkpoints": ing.Checkpoints.Load(), "trail_evidence": ing.TrailEvidence.Load(),
-			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
+			"events_read_only_inferred": ing.EventsReadOnlyInferred.Load(), "events_read_only_by_name": ing.EventsReadOnlyByName.Load(), "events_unclassified_readonly_unknown": ing.EventsUnclassifiedReadOnlyUnknown.Load(),
 			"events_unclassified": ing.EventsUnclassified.Load(), "events_no_rule": ing.EventsNoRule.Load(), "events_ignored": ing.EventsIgnored.Load(), "events_dropped": ing.EventsDropped.Load(),
 			"raw_records_kept": ing.RawRecordsKept.Load(), "raw_records_truncated": ing.RawRecordsTruncated.Load(), "raw_record_bytes": ing.RawRecordBytes.Load(), "raw_records_failed": ing.RawRecordsFailed.Load(), "raw_values_scrubbed": ing.RawValuesScrubbed.Load(), "events_classified": ing.EventsClassified.Load(),
 			"events_subject_error": ing.EventsSubjectError.Load(), "events_failed_no_subject": ing.EventsFailedNoSubject.Load(), "events_failed_subject_from_error": ing.EventsFailedSubjectFromError.Load(), "rows_written": ing.RowsWritten.Load(),

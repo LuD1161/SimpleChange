@@ -243,8 +243,16 @@ func (e *Engine) flags(r *Result, in *Input, si *signIn) {
 		r.Evidence = append(r.Evidence, "an S3 call whose additionalEventData.referrer is the AWS console (S3 records carry no sessionCredentialFromConsole)")
 	case timeline.ConsoleUserAgent:
 		r.Evidence = append(r.Evidence, "console user agent on a record without sessionCredentialFromConsole (older than eventVersion 1.08, or an S3 call)")
+	case timeline.ConsoleBrowserSSO:
+		r.Evidence = append(r.Evidence, "an IAM Identity Center session calling from a browser (Mozilla/ user agent, no invokedBy) on a record without sessionCredentialFromConsole: some console calls are logged without the flag, so this is read as a console call at medium confidence")
 	}
 	r.ClickOps = in.Write && console
+	if r.ClickOps {
+		r.ClickOpsConfidence = High
+		if in.Actor.ConsoleSignal == timeline.ConsoleBrowserSSO && si.kind != timeline.SessionSSOFederate {
+			r.ClickOpsConfidence = Medium
+		}
+	}
 	if !in.Write && console {
 		// ClickOps is a console change; a failed call changed nothing.
 		r.Evidence = append(r.Evidence, "the call failed, so it changed nothing: path console, but not ClickOps")

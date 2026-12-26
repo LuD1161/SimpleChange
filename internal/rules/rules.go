@@ -49,6 +49,12 @@ type Set struct {
 	// (older CloudTrail records): an unlisted call whose name starts with
 	// one of them is counted as a read, not as an unclassified write.
 	ReadOnlyPrefixes []string `json:"read_only_name_prefixes,omitempty"`
+	// ReadNamePrefixes name reads whatever the readOnly flag says: an
+	// unlisted call whose name starts with one of them is counted as a
+	// read even when its record says readOnly false. AWS marks a few such
+	// calls (List..., Describe...) as writes although they change nothing;
+	// by AWS's own naming rules a List or Describe call never does.
+	ReadNamePrefixes []string `json:"read_name_prefixes,omitempty"`
 	// Ignored are writes with no rule that are known noise: agent heartbeats
 	// and inventory reports that change no configuration and arrive in
 	// volume. They are counted and never written, not even as a no-rule
@@ -548,6 +554,17 @@ func (s *Set) IsIgnored(eventSource, eventName string) bool {
 // its name (ReadOnlyPrefixes).
 func (s *Set) InferredRead(eventName string) bool {
 	for _, p := range s.ReadOnlyPrefixes {
+		if strings.HasPrefix(eventName, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadByName reports whether an unlisted call is a read by its name alone,
+// whatever its readOnly flag says (ReadNamePrefixes).
+func (s *Set) ReadByName(eventName string) bool {
+	for _, p := range s.ReadNamePrefixes {
 		if strings.HasPrefix(eventName, p) {
 			return true
 		}

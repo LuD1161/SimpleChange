@@ -2,11 +2,11 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 16. Rows carry `normalizer_version` = `aws.cloudtrail/v16+26779a2e5fa7`.
+Source `aws.cloudtrail`, version 17. Rows carry `normalizer_version` = `aws.cloudtrail/v17+a3346f28e42a`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. `create` starts a lifetime of the subject and `delete` ends one.
 
-A call this table does not list is a read when `readOnly` is true. Any other is unclassified: it has no detailed rule. A successful management write among them (with `readOnly` false) is kept as a row of entity type `no_rule`, action update, path `*`: it records when, who and which call, on each resource ARN in the record's `resources` list, or on `arn:<partition>:simplechange:<region>:<account>:no-rule/<eventSource>/<eventName>` when the list names none. It does not say what changed. If a listed call's rule cannot name its subject from a successful write, the write is kept the same way. Failed calls, data events and records without a `readOnly` flag are counted, never written (docs/adr/0011).
+A call this table does not list is a read when `readOnly` is true. It is also a read, whatever `readOnly` says, when its name starts with `Describe` or `List`: AWS logs a few such calls with `readOnly` false, but they change nothing. Any other is unclassified: it has no detailed rule. A successful management write among them (with `readOnly` false) is kept as a row of entity type `no_rule`, action update, path `*`: it records when, who and which call, on each resource ARN in the record's `resources` list, or on `arn:<partition>:simplechange:<region>:<account>:no-rule/<eventSource>/<eventName>` when the list names none. It does not say what changed. If a listed call's rule cannot name its subject from a successful write, the write is kept the same way. Failed calls, data events and records without a `readOnly` flag are counted, never written (docs/adr/0011).
 
 These writes are known noise: counted as ignored, never written, not even as a no-rule row.
 
@@ -215,11 +215,19 @@ Fields named `password`, `newPassword`, `oldPassword`, `keyMaterial`, `privateKe
 | `secretsmanager.amazonaws.com` | `DeleteResourcePolicy` | yes | update | secretsmanager_secret `arn:{partition}:secretsmanager:{awsRegion}:{recipientAccountId}:secret:{requestParameters.secretId}` (or the ARN in `requestParameters.secretId`) | `resourcePolicy` (set, cleared) |  |
 | `secretsmanager.amazonaws.com` | `PutResourcePolicy` | yes | update | secretsmanager_secret `arn:{partition}:secretsmanager:{awsRegion}:{recipientAccountId}:secret:{requestParameters.secretId}` (or the ARN in `requestParameters.secretId`) | `resourcePolicy` (set, `requestParameters.resourcePolicy`) | The resource policy decides which other principals, in this or other accounts, may read the secret. |
 | `secretsmanager.amazonaws.com` | `PutSecretValue` | yes | update | secretsmanager_secret `arn:{partition}:secretsmanager:{awsRegion}:{recipientAccountId}:secret:{requestParameters.secretId}` (or the ARN in `requestParameters.secretId`) | `secretValue` (set, not in the log) | CloudTrail does not log the secret's value, and a value is never stored: the row records that the value changed, not what to. secretId is the secret's name or ARN; a secret's ARN ends in a random suffix, so a call by name and a call by ARN name different subjects. |
+| `signin.amazonaws.com` | `CheckMfa` | no | | | | The console checking whether a user needs MFA at sign-in: a sign-in step, not a change to any resource. |
 | `signin.amazonaws.com` | `ConsoleLogin` | no | | | | A sign-in, not a change to any resource. |
+| `signin.amazonaws.com` | `ExitRole` | no | | | | A console user leaving a switched role: a sign-in step, not a change to any resource. |
+| `signin.amazonaws.com` | `GetSigninToken` | no | | | | The federation endpoint turning session credentials into a console sign-in URL: a sign-in step, not a change to any resource. |
+| `signin.amazonaws.com` | `RenewRole` | no | | | | The console renewing a switched role's session: a sign-in step, not a change to any resource. |
+| `signin.amazonaws.com` | `SwitchRole` | no | | | | A console user switching to a role: a sign-in step, not a change to any resource. |
 | `ssm.amazonaws.com` | `DeleteParameter` | yes | delete | ssm_parameter `arn:{partition}:ssm:{awsRegion}:{recipientAccountId}:parameter/{requestParameters.name\|trimslash}` |  |  |
 | `ssm.amazonaws.com` | `PutParameter` | yes | update | ssm_parameter `arn:{partition}:ssm:{awsRegion}:{recipientAccountId}:parameter/{requestParameters.name\|trimslash}` | `value` (set, not in the log) | CloudTrail never logs the parameter value, so the new value is unknown. |
+| `sso-oauth.amazonaws.com` | `CreateToken` | no | | | | IAM Identity Center issuing an access token to the CLI or an SDK: a sign-in step, not a change to any resource. |
 | `sso.amazonaws.com` | `CreateAccountAssignment` | yes | update | sso_permission_set `{requestParameters.permissionSetArn}` | `accountAssignments/{requestParameters.targetId}` (add, `requestParameters.principalId`) | Gives a user or group (principalId) the permission set in an account (targetId): it can then sign in to that account with the permission set's role. Assignments are kept per account. |
 | `sso.amazonaws.com` | `DeleteAccountAssignment` | yes | update | sso_permission_set `{requestParameters.permissionSetArn}` | `accountAssignments/{requestParameters.targetId}` (remove, `requestParameters.principalId`) |  |
+| `sso.amazonaws.com` | `Federate` | no | | | | IAM Identity Center opening the console for an account and permission set: a sign-in, kept as a session so the session's later calls are known to be console calls. |
+| `sso.amazonaws.com` | `GetRoleCredentials` | no | | | | IAM Identity Center handing role credentials to the CLI or an SDK: a sign-in, kept as a session. |
 | `sts.amazonaws.com` | `AssumeRole` | no | | | | Issues session credentials; the session's later calls are the changes. |
 | `sts.amazonaws.com` | `AssumeRoleWithSAML` | no | | | | Issues session credentials; the session's later calls are the changes. |
 | `sts.amazonaws.com` | `AssumeRoleWithWebIdentity` | no | | | | Issues session credentials; the session's later calls are the changes. |

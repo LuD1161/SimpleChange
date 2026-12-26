@@ -87,7 +87,11 @@ func Rules(rs *rules.Set) string {
 	b.WriteString(header)
 	fmt.Fprintf(&b, "# AWS CloudTrail rule set\n\nSource `%s`, version %d. Rows carry `normalizer_version` = `%s`.\n\n", rs.Source, rs.Version, rs.NormalizerVersion)
 	b.WriteString("The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. `create` starts a lifetime of the subject and `delete` ends one.\n\n")
-	b.WriteString("A call this table does not list is a read when `readOnly` is true. Any other is unclassified: it has no detailed rule. ")
+	b.WriteString("A call this table does not list is a read when `readOnly` is true. ")
+	if len(rs.ReadNamePrefixes) > 0 {
+		fmt.Fprintf(&b, "It is also a read, whatever `readOnly` says, when its name starts with %s: AWS logs a few such calls with `readOnly` false, but they change nothing. ", quoteList(rs.ReadNamePrefixes))
+	}
+	b.WriteString("Any other is unclassified: it has no detailed rule. ")
 	if rs.KeepsNoRule() {
 		fmt.Fprintf(&b, "A successful management write among them (with `readOnly` false) is kept as a row of entity type `%s`, action update, path `*`: it records when, who and which call, on each resource ARN in the record's `resources` list, or on `arn:<partition>:%s:<region>:<account>:no-rule/<eventSource>/<eventName>` when the list names none. It does not say what changed. If a listed call's rule cannot name its subject from a successful write, the write is kept the same way. Failed calls, data events and records without a `readOnly` flag are counted, never written (docs/adr/0011).\n\n", rules.NoRuleEntityType, rules.NoRuleNamespace)
 	} else {
@@ -276,4 +280,16 @@ func hintPolicyText(rs *rules.Set) string {
 		s += "; a value of `" + strings.Join(p.NotInLog, "`, `") + "` is the source withholding it and is recorded as not in the log"
 	}
 	return s
+}
+
+// quoteList is a list of names in backticks, joined with commas and "or".
+func quoteList(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = "`" + n + "`"
+	}
+	if len(q) == 1 {
+		return q[0]
+	}
+	return strings.Join(q[:len(q)-1], ", ") + " or " + q[len(q)-1]
 }

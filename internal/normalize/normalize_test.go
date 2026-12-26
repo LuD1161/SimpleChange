@@ -645,3 +645,26 @@ func TestDeniedSubjectOverridesCallerFallback(t *testing.T) {
 		t.Errorf("fallback rows %+v", rows)
 	}
 }
+
+// An unlisted List or Describe call is a read even when AWS logs it with
+// readOnly false; a listed call and other names still follow the flag.
+func TestReadByName(t *testing.T) {
+	tel := telemetry.NewIngest(observed)
+	n := &Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel}
+	f := false
+	rec := func(src, name string) *cloudtrail.Record {
+		return &cloudtrail.Record{EventVersion: "1.11", EventID: name, EventSource: src, EventName: name, AWSRegion: "us-east-1",
+			RecipientAccountID: "111111111111", ReadOnly: &f, EventTime: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)}
+	}
+	for _, name := range []string{"ListPermissionAssociations", "DescribeResourceShares"} {
+		if _, res := n.Normalize(rec("ram.amazonaws.com", name), "r", time.Now()); res != ReadOnly {
+			t.Errorf("%s: result %v, want ReadOnly", name, res)
+		}
+	}
+	if got := tel.EventsReadOnlyByName.Load(); got != 2 {
+		t.Errorf("events_read_only_by_name %d, want 2", got)
+	}
+	if _, res := n.Normalize(rec("ram.amazonaws.com", "CreateResourceShare"), "r", time.Now()); res == ReadOnly {
+		t.Error("CreateResourceShare counted as a read")
+	}
+}

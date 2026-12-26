@@ -106,8 +106,15 @@ type Result struct {
 	// (sessionCredentialFromConsole; on S3, which never sets it, a console
 	// additionalEventData.referrer or a bracketed browser user agent; or a
 	// console user agent on records older than eventVersion 1.08; or an
-	// Identity Center session joined to the management account's Federate).
+	// Identity Center session joined to the management account's Federate;
+	// or, at medium confidence, an Identity Center session calling from a
+	// browser on a record without the console flag).
 	ClickOps bool `json:"clickops"`
+	// ClickOpsConfidence is how sure the ClickOps finding is, set only
+	// when ClickOps is: high when the record or a joined Federate says
+	// console, medium when the only sign is an Identity Center session
+	// calling from a browser on a record without the console flag.
+	ClickOpsConfidence Confidence `json:"clickops_confidence,omitempty"`
 	// ManagedInCode says whether a resource the event changed is in
 	// Terraform state; unknown without a state index.
 	ManagedInCode Tri    `json:"managed_in_code"`

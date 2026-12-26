@@ -177,3 +177,43 @@ func TestSessionCreatedAt(t *testing.T) {
 		}
 	}
 }
+
+// From eventVersion 1.08, a record without sessionCredentialFromConsole is
+// read as a console call only when an IAM Identity Center session calls
+// from a browser with no invokedBy (ConsoleBrowserSSO). Cognito calls never
+// count on a user agent. Records are synthetic.
+func TestConsoleSignalBrowserSSO(t *testing.T) {
+	const browser = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"
+	reserved := &cloudtrail.SessionContext{SessionIssuer: &cloudtrail.SessionIssuer{
+		ARN: "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_0123456789abcdef"}}
+	regional := &cloudtrail.SessionContext{SessionIssuer: &cloudtrail.SessionIssuer{
+		ARN: "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/us-east-1/AWSReservedSSO_Admin_0123456789abcdef"}}
+	lookalike := &cloudtrail.SessionContext{SessionIssuer: &cloudtrail.SessionIssuer{
+		ARN: "arn:aws:iam::111111111111:role/AWSReservedSSO_Admin_0123456789abcdef"}}
+	onBehalf := &cloudtrail.OnBehalfOf{UserID: "u-1", IdentityStoreArn: "arn:aws:identitystore::111111111111:identitystore/d-1111111111"}
+	cases := []struct {
+		name, source, version, flag, ua, invokedBy string
+		ctx                                        *cloudtrail.SessionContext
+		obo                                        *cloudtrail.OnBehalfOf
+		want                                       string
+	}{
+		{"reserved SSO role, browser", "iam.amazonaws.com", "1.11", "", browser, "", reserved, nil, timeline.ConsoleBrowserSSO},
+		{"regional reserved SSO role, browser", "iam.amazonaws.com", "1.11", "", browser, "", regional, nil, timeline.ConsoleBrowserSSO},
+		{"onBehalfOf, browser", "ec2.amazonaws.com", "1.08", "", browser, "", nil, onBehalf, timeline.ConsoleBrowserSSO},
+		{"flag wins", "iam.amazonaws.com", "1.11", "true", browser, "", reserved, nil, timeline.ConsoleSessionCredential},
+		{"cli agent", "iam.amazonaws.com", "1.11", "", "aws-cli/2.22.0", "", reserved, nil, ""},
+		{"invoked by a service", "iam.amazonaws.com", "1.11", "", browser, "cloudformation.amazonaws.com", reserved, nil, ""},
+		{"role outside the reserved path", "iam.amazonaws.com", "1.11", "", browser, "", lookalike, nil, ""},
+		{"no session", "iam.amazonaws.com", "1.11", "", browser, "", nil, nil, ""},
+		{"cognito user pool", "cognito-idp.amazonaws.com", "1.11", "", browser, "", reserved, nil, ""},
+		{"cognito identity pool, old record", "cognito-identity.amazonaws.com", "1.05", "", browser, "", nil, nil, ""},
+		{"cognito with the flag", "cognito-idp.amazonaws.com", "1.11", "true", browser, "", reserved, nil, timeline.ConsoleSessionCredential},
+	}
+	for _, c := range cases {
+		rec := cloudtrail.Record{EventSource: c.source, EventVersion: c.version, SessionCredentialFromConsole: c.flag, UserAgent: c.ua,
+			UserIdentity: cloudtrail.UserIdentity{Type: "AssumedRole", InvokedBy: c.invokedBy, SessionContext: c.ctx, OnBehalfOf: c.obo}}
+		if got := ConsoleSignal(&rec); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

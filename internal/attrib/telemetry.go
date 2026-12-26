@@ -28,9 +28,13 @@ func indexOf(names []string) map[string]int {
 // few atomic adds and no I/O; the counters are written once, in the run's
 // telemetry summary. A nil *Telemetry counts nothing.
 type Telemetry struct {
-	Events         atomic.Uint64 // events attributed
-	Writes         atomic.Uint64 // of those, successful changes
-	ClickOps       atomic.Uint64 // writes from a console session
+	Events   atomic.Uint64 // events attributed
+	Writes   atomic.Uint64 // of those, successful changes
+	ClickOps atomic.Uint64 // writes from a console session
+	// ClickOpsMedium counts the ClickOps writes whose only sign is an
+	// Identity Center session calling from a browser (ClickOpsConfidence
+	// medium).
+	ClickOpsMedium atomic.Uint64
 	ClickOpsOnCode atomic.Uint64 // of those, to a resource managed in code
 	ManagedUnknown atomic.Uint64 // writes whose resources no Terraform state index covers
 	PlannedInCode  atomic.Uint64 // writes by CI to resources managed in code
@@ -131,6 +135,9 @@ func (t *Telemetry) CountWrite(r *Result) {
 	t.Writes.Add(1)
 	if r.ClickOps {
 		t.ClickOps.Add(1)
+		if r.ClickOpsConfidence == Medium {
+			t.ClickOpsMedium.Add(1)
+		}
 		if r.ManagedInCode == Yes {
 			t.ClickOpsOnCode.Add(1)
 		}
@@ -153,6 +160,7 @@ func (t *Telemetry) Snapshot() map[string]map[string]uint64 {
 	out := map[string]map[string]uint64{
 		"totals": {
 			"events": t.Events.Load(), "writes": t.Writes.Load(), "clickops": t.ClickOps.Load(),
+			"clickops_medium":  t.ClickOpsMedium.Load(),
 			"clickops_on_code": t.ClickOpsOnCode.Load(), "managed_unknown": t.ManagedUnknown.Load(),
 			"planned_in_code": t.PlannedInCode.Load(), "session_joins": t.SessionJoins.Load(),
 			"session_misses": t.SessionMisses.Load(), "chain_hops": t.ChainHops.Load(),
@@ -188,7 +196,8 @@ func TelemetryFields() [][2]string {
 	return [][2]string{
 		{"attribution.totals.events", "Events attributed (each event once per run)."},
 		{"attribution.totals.writes", "Of those, successful changes."},
-		{"attribution.totals.clickops", "Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate)."},
+		{"attribution.totals.clickops", "Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate; or an Identity Center session calling from a browser on a record without the console flag)."},
+		{"attribution.totals.clickops_medium", "Of those, writes whose only sign is an Identity Center session calling from a browser (Mozilla/ user agent, no invokedBy) on a record without sessionCredentialFromConsole: clickops_confidence medium."},
 		{"attribution.totals.clickops_on_code", "Of those, writes to a resource in Terraform state: the headline finding."},
 		{"attribution.totals.managed_unknown", "Writes whose resources no loaded Terraform state covers (all of them when no state is configured)."},
 		{"attribution.totals.planned_in_code", "Writes by CI to resources in Terraform state."},

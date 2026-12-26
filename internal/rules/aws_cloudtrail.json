@@ -1,8 +1,9 @@
 {
   "source": "aws.cloudtrail",
-  "version": 16,
+  "version": 17,
   "event_name_version_suffix": {"sources": ["lambda.amazonaws.com"], "pattern": "[0-9]{6,8}(v[0-9]+)?"},
   "read_only_name_prefixes": ["Describe", "Get", "List", "Head", "Lookup", "BatchGet"],
+  "read_name_prefixes": ["Describe", "List"],
   "ignored_calls": [
     {"event_source": "ssm.amazonaws.com", "event_name": "UpdateInstanceInformation", "why": "The SSM Agent's heartbeat: every managed instance reports its agent version, platform and ping status every few minutes. It changes no configuration."},
     {"event_source": "ssm.amazonaws.com", "event_name": "UpdateInstanceAssociationStatus", "why": "The SSM Agent reporting the result of running an association on its instance. The association itself is changed by CreateAssociation and UpdateAssociation, which are not ignored."},
@@ -66,6 +67,14 @@
     {"event_source": "sts.amazonaws.com", "event_name": "AssumeRoleWithWebIdentity", "change": false, "why": "Issues session credentials; the session's later calls are the changes."},
     {"event_source": "sts.amazonaws.com", "event_name": "AssumeRoleWithSAML", "change": false, "why": "Issues session credentials; the session's later calls are the changes."},
     {"event_source": "sts.amazonaws.com", "event_name": "GetSessionToken", "change": false, "why": "Issues session credentials."},
+    {"event_source": "signin.amazonaws.com", "event_name": "GetSigninToken", "change": false, "why": "The federation endpoint turning session credentials into a console sign-in URL: a sign-in step, not a change to any resource."},
+    {"event_source": "signin.amazonaws.com", "event_name": "SwitchRole", "change": false, "why": "A console user switching to a role: a sign-in step, not a change to any resource."},
+    {"event_source": "signin.amazonaws.com", "event_name": "ExitRole", "change": false, "why": "A console user leaving a switched role: a sign-in step, not a change to any resource."},
+    {"event_source": "signin.amazonaws.com", "event_name": "RenewRole", "change": false, "why": "The console renewing a switched role's session: a sign-in step, not a change to any resource."},
+    {"event_source": "signin.amazonaws.com", "event_name": "CheckMfa", "change": false, "why": "The console checking whether a user needs MFA at sign-in: a sign-in step, not a change to any resource."},
+    {"event_source": "sso.amazonaws.com", "event_name": "Federate", "change": false, "why": "IAM Identity Center opening the console for an account and permission set: a sign-in, kept as a session so the session's later calls are known to be console calls."},
+    {"event_source": "sso.amazonaws.com", "event_name": "GetRoleCredentials", "change": false, "why": "IAM Identity Center handing role credentials to the CLI or an SDK: a sign-in, kept as a session."},
+    {"event_source": "sso-oauth.amazonaws.com", "event_name": "CreateToken", "change": false, "why": "IAM Identity Center issuing an access token to the CLI or an SDK: a sign-in step, not a change to any resource."},
 
     {"event_source": "s3.amazonaws.com", "event_name": "CreateBucket", "change": true, "action": "create",
      "why": "A canned ACL given with the create (x-amz-acl) is its ACL. Without one, the bucket gets the S3 default owner ACL, which the record does not show: the before of the next ACL change is that documented default (create_defaults), not an empty ACL.",

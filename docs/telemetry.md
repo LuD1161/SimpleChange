@@ -16,6 +16,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.trail_evidence` | Intervals recorded at the end of a run as evidence that an account was still recorded while one of its trails was stopped: events strictly inside a stop window, or the latest event before the stopped trail was created. |
 | `ingest.coverage_inputs_joined` | Boundaries between inputs of one account joined into one coverage claim, because the next input starts no later than the widest gap either input already spans inside. |
 | `ingest.events_read_only_inferred` | Of events_read_only, records with no readOnly flag (older CloudTrail records) counted as reads by name prefix. |
+| `ingest.events_read_only_by_name` | Of events_read_only, unlisted List and Describe calls logged with readOnly false, counted as reads by name (rules read_name_prefixes): such a call changes nothing. |
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
 | `ingest.events_unclassified` | Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written. |
 | `ingest.events_no_rule` | Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed. |
@@ -123,7 +124,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `sources.<name>.bytes` | Bytes read from the source's inputs as stored (a gzipped file counts its compressed size), plus the bytes of its batches' records. |
 | `attribution.totals.events` | Events attributed (each event once per run). |
 | `attribution.totals.writes` | Of those, successful changes. |
-| `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate). |
+| `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate; or an Identity Center session calling from a browser on a record without the console flag). |
+| `attribution.totals.clickops_medium` | Of those, writes whose only sign is an Identity Center session calling from a browser (Mozilla/ user agent, no invokedBy) on a record without sessionCredentialFromConsole: clickops_confidence medium. |
 | `attribution.totals.clickops_on_code` | Of those, writes to a resource in Terraform state: the headline finding. |
 | `attribution.totals.managed_unknown` | Writes whose resources no loaded Terraform state covers (all of them when no state is configured). |
 | `attribution.totals.planned_in_code` | Writes by CI to resources in Terraform state. |
