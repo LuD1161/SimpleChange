@@ -1,17 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useMemo } from "react";
 import { metaQuery, resourcesQuery, summaryQuery } from "@/api/queries";
-import { FilterChips } from "@/components/resources/filter-chips";
+import { FilterBar } from "@/components/resources/filter-bar";
 import { ResourceTable } from "@/components/resources/resource-table";
 import { StatTiles } from "@/components/resources/stat-tiles";
-import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty";
 import { Pager } from "@/components/ui/pager";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/pages/error";
 import { formatNumber } from "@/lib/format";
-import { useResourceListParams } from "@/lib/url";
+import { useResourceListParams, writeResourceListParams } from "@/lib/url";
 import type { SortKey } from "@/api/schemas";
 
 const ChangesChart = lazy(() => import("@/components/resources/changes-chart"));
@@ -42,12 +41,11 @@ export function ResourcesPage() {
     if (k === sort) update({ dir: activeDir === "asc" ? "desc" : "asc", sort: k === "last" ? null : k });
     else update({ sort: k === "last" ? null : k, dir: null });
   };
-  const hasFilters = filters.type.length > 0 || filters.account || filters.who || filters.console || filters.unlisted || filters.q;
 
   const hrefWith = (patch: Record<string, string>) => {
     const q = new URLSearchParams();
-    for (const t of filters.type) q.append("type", t);
-    if (filters.account) q.set("account", filters.account);
+    if (filters.type.length > 0) q.set("type", filters.type.join(","));
+    if (filters.account.length > 0) q.set("account", filters.account.join(","));
     for (const [k, v] of Object.entries(patch)) q.set(k, v);
     return `${patch.console ? "/" : "/unexplained"}?${q.toString()}`;
   };
@@ -95,16 +93,9 @@ export function ResourcesPage() {
               ? `Newest change first. ${formatNumber(list.data.not_listed.calls)} calls that name no resource are not listed.`
               : "Newest change first."
         }
-        action={
-          hasFilters ? (
-            <Button size="sm" variant="ghost" onClick={() => update({ type: null, account: null, who: null, console: null, unlisted: null, q: null })}>
-              Clear filters
-            </Button>
-          ) : null
-        }
       >
         <div className="mb-3">
-          <FilterChips data={list.data} filters={filters} update={update} />
+          <FilterBar data={list.data} filters={filters} update={update} exportQuery={writeResourceListParams({ ...params, page: 1 }).toString()} />
         </div>
         {list.isError && !list.data ? (
           <ErrorState error={list.error} retry={() => void list.refetch()} />

@@ -1,0 +1,20 @@
+{
+  "facet": "account",
+  "query": "1",
+  "values": [
+    {
+      "value": "111111111111",
+      "label": "111111111111",
+      "count": 12
+    }
+  ],
+  "matched": 1,
+  "all": 2,
+  "selected": [
+    {
+      "value": "111111111111",
+      "label": "111111111111",
+      "count": 12
+    }
+  ]
+}

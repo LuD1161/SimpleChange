@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
+import { AccountDot } from "@/components/common/account";
 import { memo, useCallback } from "react";
 import { Link, useNavigate } from "react-router";
 import { resourceQuery, timelineQuery } from "@/api/queries";
@@ -131,7 +132,12 @@ const ResourceRow = memo(function ResourceRow({ r, prefetch }: { r: Resource; pr
                       <MiddleTruncate value={r.name} max={56} />
                     </Link>
                   </td>
-                  <td className="hidden px-2 font-mono text-xs whitespace-nowrap text-muted-foreground lg:table-cell">{r.account}</td>
+                  <td className="hidden px-2 font-mono text-xs whitespace-nowrap text-muted-foreground lg:table-cell">
+                    <span className="flex items-center gap-1.5">
+                      <AccountDot id={r.account} />
+                      {r.account}
+                    </span>
+                  </td>
                   <td className="hidden px-2 text-xs whitespace-nowrap text-muted-foreground xl:table-cell">
                     {r.region ?? <span title="The record names no region">—</span>}
                   </td>
@@ -150,7 +156,10 @@ const ResourceRow = memo(function ResourceRow({ r, prefetch }: { r: Resource; pr
                   </td>
                   <td className="px-2 text-right tabular-nums">{formatNumber(r.changes)}</td>
                   <td className={cn("px-2 text-right tabular-nums", r.unexplained > 0 ? "text-amber" : "text-muted-foreground")}>
-                    {formatNumber(r.unexplained)}
+                    <span className="inline-flex items-center justify-end gap-1">
+                      {r.unexplained > 0 ? <AlertTriangle className="size-3" aria-label="unexplained" /> : null}
+                      {formatNumber(r.unexplained)}
+                    </span>
                   </td>
                 </tr>
   );

@@ -4,6 +4,7 @@
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./client";
 import {
+  FacetValues,
   Graph,
   Meta,
   ResourceDetail,
@@ -12,6 +13,7 @@ import {
   Summary,
   Timeline,
   Unexplained,
+  type FacetName,
   type Reason,
   type SortKey,
   type WhoKind,
@@ -19,8 +21,8 @@ import {
 
 export interface ResourceFilters {
   type: readonly string[];
-  account: string;
-  who: WhoKind | "";
+  account: readonly string[];
+  who: readonly WhoKind[];
   console: boolean;
   unlisted: boolean;
   q: string;
@@ -52,6 +54,7 @@ export const queryKeys = {
   graph: (id: string) => ["graph", id] as const,
   search: (q: string) => ["search", q] as const,
   unexplained: (p: UnexplainedParams) => ["unexplained", p] as const,
+  facet: (name: FacetName, f: ResourceFilters, fq: string) => ["facet", name, f, fq] as const,
 };
 
 function filterParams(f: ResourceFilters) {
@@ -107,5 +110,15 @@ export const unexplainedQuery = (p: UnexplainedParams) =>
     queryKey: queryKeys.unexplained(p),
     queryFn: ({ signal }) =>
       apiGet(Unexplained, "unexplained", { ...filterParams(p), reason: p.reason, page: p.page > 1 ? p.page : null }, signal),
+    placeholderData: keepPreviousData,
+  });
+
+// facetQuery is one filter's values for its dropdown: at most 50, matching
+// fq, counted under every other filter. The dropdown asks again as the user
+// types, so a facet with thousands of values never loads whole.
+export const facetQuery = (name: FacetName, f: ResourceFilters, fq: string) =>
+  queryOptions({
+    queryKey: queryKeys.facet(name, f, fq),
+    queryFn: ({ signal }) => apiGet(FacetValues, `facets/${name}`, { ...filterParams(f), fq }, signal),
     placeholderData: keepPreviousData,
   });

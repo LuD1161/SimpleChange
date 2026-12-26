@@ -39,3 +39,9 @@ The third option. The app lives in `web/` (conventions in [web/README.md](../../
 - The repository grows by each checked-in build; a UI change shows a build diff in review.
 - Speed is measured, not assumed: frame time, filter feedback and search latency on a 1M-event synthetic store are recorded with each UI change (see the CHANGELOG entry).
 - **Revisit when** the app needs a server of its own (it must not), or when the checked-in build becomes a review burden.
+
+## Addendum: filter bar, icons, shareable links (2026-12-26)
+
+- Filters are one bar of dropdowns (type, account, who) with search, multi-select, selected values pinned on top, "Select all shown" and "Clear", plus toggles; at phone width one "Filters" button opens a sheet. A dropdown never loads a whole facet: `GET /api/v2/facets/{type|account|who}?fq=&limit=` (default 50, at most 200) answers the values that hold the typed text, with their counts under every other filter, and the selected values with their labels. Tested with 340 accounts.
+- Resource type icons are generic shapes from lucide-react (ISC license), not AWS service icons. Each account has a stable colour dot, drawn with one of twelve CSS classes (the CSP allows no style attributes in markup).
+- Every bit of view state is in the URL (multi-value `type`, `account`, `who`, `console`, `unlisted`, `q`, `sort`, `dir`, `page`; on a resource page `who`, `identity`, `call`, `node`), each filter change is a history entry, and "Copy link" copies the address. `web/src/lib/url.test.ts` (`bun test`) round-trips views through the URL.

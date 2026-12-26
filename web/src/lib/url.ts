@@ -35,18 +35,25 @@ export function useUrlState() {
   const [params, setParams] = useSearchParams();
   const update = useCallback(
     (patch: ParamPatch, opts?: { replace?: boolean }) =>
-      setParams((prev) => applyPatch(prev, patch), { replace: opts?.replace ?? false, preventScrollReset: true }),
+      // flushSync: the click's own feedback (a chip turning selected, the
+      // table dimming) is drawn at once, not as a low-priority transition.
+      setParams((prev) => applyPatch(prev, patch), { replace: opts?.replace ?? false, preventScrollReset: true, flushSync: true }),
     [setParams],
   );
   return [params, update] as const;
 }
 
+// list reads a multi-value key ("a,b"), sorted so equal views share one
+// cache entry and one URL.
+export function list(p: URLSearchParams, key: string): string[] {
+  return [...new Set((p.get(key) ?? "").split(",").filter(Boolean))].sort();
+}
+
 export function readFilters(p: URLSearchParams): ResourceFilters {
-  const who = WhoKind.safeParse(p.get("who"));
   return {
-    type: (p.get("type") ?? "").split(",").filter(Boolean).sort(),
-    account: p.get("account") ?? "",
-    who: who.success ? who.data : "",
+    type: list(p, "type"),
+    account: list(p, "account"),
+    who: list(p, "who").filter((w): w is WhoKind => WhoKind.safeParse(w).success),
     console: p.get("console") === "1",
     unlisted: p.get("unlisted") === "1",
     q: p.get("q") ?? "",
@@ -90,6 +97,39 @@ export function useUnexplainedParams() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const value = useMemo(() => readUnexplainedParams(params), [qs]);
   return [value, update] as const;
+}
+
+// writeResourceListParams is the inverse of readResourceListParams: the
+// query string of a view, with defaults left out, so a copied link names
+// exactly the view on screen.
+export function writeResourceListParams(v: ResourceListParams): URLSearchParams {
+  return applyPatch(new URLSearchParams(), {
+    type: v.type,
+    account: v.account,
+    who: v.who,
+    console: v.console,
+    unlisted: v.unlisted,
+    q: v.q,
+    sort: v.sort === "last" ? null : v.sort,
+    dir: v.dir,
+    page: v.page > 1 ? v.page : null,
+  });
+}
+
+// URL keys of the resource page (/resources/:id), for step B: the timeline
+// narrowed by a graph node is ?who=, ?identity= or ?call= (the node's
+// filter.param and value), and the selected node is ?node=<graph node id>.
+export const RESOURCE_PAGE_KEYS = ["who", "identity", "call", "node"] as const;
+
+export interface ResourcePageState {
+  who: string;
+  identity: string;
+  call: string;
+  node: string;
+}
+
+export function readResourcePageState(p: URLSearchParams): ResourcePageState {
+  return { who: p.get("who") ?? "", identity: p.get("identity") ?? "", call: p.get("call") ?? "", node: p.get("node") ?? "" };
 }
 
 // resourcesHref links to the resource list with these filters.

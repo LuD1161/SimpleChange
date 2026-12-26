@@ -233,6 +233,19 @@ export const Unexplained = z.object({
 });
 export type Unexplained = z.infer<typeof Unexplained>;
 
+export const FacetName = z.enum(["type", "account", "who"]);
+export type FacetName = z.infer<typeof FacetName>;
+
+export const FacetValues = z.object({
+  facet: FacetName,
+  query: z.string(),
+  values: z.array(Facet),
+  matched: z.number().int(),
+  all: z.number().int(),
+  selected: z.array(Facet),
+});
+export type FacetValues = z.infer<typeof FacetValues>;
+
 export const ApiError = z.object({ error: z.string() });
 
 // Schemas by endpoint, for the contract test (scripts/check-schemas.ts).
@@ -245,4 +258,5 @@ export const endpointSchemas = {
   graph: Graph,
   search: Search,
   unexplained: Unexplained,
+  facet: FacetValues,
 } as const;

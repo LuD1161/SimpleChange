@@ -121,3 +121,28 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Account colour dots (components/common/account.tsx): twelve hues. */
+.acct-0 { background: oklch(0.7 0.15 0); }
+.acct-1 { background: oklch(0.7 0.15 30); }
+.acct-2 { background: oklch(0.75 0.15 60); }
+.acct-3 { background: oklch(0.78 0.15 90); }
+.acct-4 { background: oklch(0.72 0.15 120); }
+.acct-5 { background: oklch(0.72 0.15 150); }
+.acct-6 { background: oklch(0.72 0.12 180); }
+.acct-7 { background: oklch(0.72 0.12 210); }
+.acct-8 { background: oklch(0.68 0.15 240); }
+.acct-9 { background: oklch(0.68 0.15 270); }
+.acct-10 { background: oklch(0.7 0.15 300); }
+.acct-11 { background: oklch(0.7 0.15 330); }
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(-2px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.pop-in { animation: pop-in 140ms ease-out; }
+@keyframes sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+.sheet-in { animation: sheet-in 200ms ease-out; }

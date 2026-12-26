@@ -67,6 +67,9 @@ type webIndex struct {
 	who       []string // who kind of each change
 	resources []*webResource
 	byID      map[string]*webResource
+	// typeLabels names every resource type seen, for labels of selected
+	// values that the other filters leave with no resources.
+	typeLabels map[string]string
 }
 
 // resourceID is the URL id of an entity key.
@@ -168,8 +171,10 @@ func buildWebIndex(ix *unexplained.Index, rs *rules.Set) *webIndex {
 		}
 		r.whoKinds[w.who[i]] = true
 	}
+	w.typeLabels = map[string]string{}
 	for _, r := range w.resources {
 		w.byID[r.ID] = r
+		w.typeLabels[r.Type] = r.TypeLabel
 	}
 	return w
 }
@@ -178,15 +183,15 @@ func buildWebIndex(ix *unexplained.Index, rs *rules.Set) *webIndex {
 // resources; Who and Console also pick which of their changes count.
 type webFilter struct {
 	Types    []string
-	Account  string
-	Who      string
+	Accounts []string // any of these; empty means any
+	Who      []string // any of these who kinds; empty means any
 	Console  bool
 	Unlisted bool // only the calls that name no resource, instead of only resources
 	Query    string
 }
 
 func (f *webFilter) keepsChange(w *webIndex, i int) bool {
-	if f.Who != "" && w.who[i] != f.Who {
+	if len(f.Who) > 0 && !slices.Contains(f.Who, w.who[i]) {
 		return false
 	}
 	if f.Console && !w.changes[i].Attribution.ClickOps {
@@ -205,7 +210,7 @@ func (f *webFilter) keepsResource(r *webResource, skip string) bool {
 	if skip != "type" && len(f.Types) > 0 && !slices.Contains(f.Types, r.Type) {
 		return false
 	}
-	if skip != "account" && f.Account != "" && r.Account != f.Account {
+	if skip != "account" && len(f.Accounts) > 0 && !slices.Contains(f.Accounts, r.Account) {
 		return false
 	}
 	if q := strings.ToLower(f.Query); q != "" && !strings.Contains(strings.ToLower(r.Name), q) &&
@@ -213,7 +218,7 @@ func (f *webFilter) keepsResource(r *webResource, skip string) bool {
 		!strings.Contains(strings.ToLower(r.TypeLabel), q) {
 		return false
 	}
-	if skip != "who" && f.Who != "" && !r.whoKinds[f.Who] {
+	if skip != "who" && len(f.Who) > 0 && !slices.ContainsFunc(f.Who, func(k string) bool { return r.whoKinds[k] }) {
 		return false
 	}
 	if skip != "console" && f.Console && r.ClickOps == 0 {

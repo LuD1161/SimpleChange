@@ -1,0 +1,1 @@
+import{d as e,n,r}from"./index-9dl3-U8m.js";var t=e();function i(){return t.jsxs(t.Fragment,{children:[t.jsx(`h1`,{className:`text-lg font-semibold`,children:`Unexplained`}),t.jsx(n,{title:`Unexplained changes`,description:`Changes nobody can explain, and why.`,children:t.jsx(r,{children:`This page is coming next.`})})]})}export{i as UnexplainedPage};

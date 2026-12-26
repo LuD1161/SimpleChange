@@ -11,6 +11,7 @@ bun run dev                 # Vite on :5173; /api and /sec go to a serve on 127.
 bun run build               # tsc strict, then the build into ../internal/server/webui/dist
 bun run lint                # eslint (no `any`, React hooks rules)
 bun run check-schemas       # the server's recorded answers parse with src/api/schemas.ts
+bun test                    # URL state round trip (src/lib/url.test.ts)
 ```
 
 Run `simple-change serve` in another terminal for `bun run dev`, or rebuild the binary (`go build ./cmd/simple-change`) after `bun run build` to see the embedded build. Commit the build with the source: CI rebuilds it from `bun.lock` and fails if it differs. `make web` and `make web-check` (repository root) do the same.
@@ -39,6 +40,8 @@ When the API changes (`internal/server/v2.go`): update `src/api/schemas.ts`, the
 - **Where state lives.** Server data lives only in TanStack Query; never copy it into Zustand or `useState`. Filters, search, sort, page and the selected graph node live in the URL (`src/lib/url.ts`), so refresh, Back and shared links keep them. Zustand holds the rest of the shared UI state.
 - **Query keys** are `[endpoint, params]`: `["resources", {type, account, who, console, unlisted, q, sort, dir, page}]`, `["resource", id]`, `["timeline", id, {who, identity, call}]`, `["graph", id]`, `["search", q]`, `["summary", filters]`, `["unexplained", {...filters, reason, page}]`, `["meta"]`. Use the helpers in `queryKeys`; build params from the URL helpers so equal views share a cache entry.
 - **Caching.** `staleTime` is 5 minutes and nothing refetches on window focus (`src/main.tsx`). Lists use `placeholderData: keepPreviousData`, so the old rows stay on screen (dimmed) while the next page or filter loads. Prefetch on hover (`queryClient.prefetchQuery`) before a click.
+- **Resource page URL keys** (`RESOURCE_PAGE_KEYS`, `readResourcePageState` in `src/lib/url.ts`): `who`, `identity`, `call` narrow the timeline (a graph node's `filter.param`/`value`), `node` is the selected graph node id.
+- **Facet dropdowns** ask `facets/{type|account|who}?fq=` as the user types (`facetQuery`); never load a facet's values from the list answer. Render at most 50 rows; the rest is "type to narrow".
 - **URL state helpers.** `useResourceListParams()` and `useUnexplainedParams()` return `[params, update]`. `update({type: ["iam_role"]})` pushes a history entry and drops the page number; `update({page: 2})` keeps the filters. Empty values (`null`, `""`, `false`, `[]`) remove the key. `resourcesHref(patch)` builds a link to the filtered list.
 - **Honesty.** Show `null` as unknown (a dash with a tooltip, or words), never as 0. Show the confidence next to every name (`WhoCell`, `ConfidenceBadge`). "Nobody linked" keeps its words and amber. Amber means unexplained and nothing else; red is deleted, green is created; never colour alone, always a word or icon too.
 - **Looks.** Colours are CSS variables in `src/index.css` (dark is the default). Body 14px, labels 12px, card titles 16px medium, big numbers 24px bold, tabular figures everywhere. Radius 10px, cards 14px with a hairline ring. Skeletons, not spinners; an empty or failed state is the dashed `EmptyState` with one sentence.

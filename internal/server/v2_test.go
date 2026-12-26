@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -26,7 +27,10 @@ var updateV2 = flag.Bool("update-v2", false, "rewrite web/src/api/testdata from 
 func addRow(t testing.TB, st *store.Memory, r timeline.Row) {
 	t.Helper()
 	r.OrgID = "org-a"
-	r.Source, r.SourceTenant, r.EventClass = timeline.SourceCloudTrail, "111111111111", "management"
+	r.Source, r.EventClass = timeline.SourceCloudTrail, "management"
+	if r.SourceTenant == "" {
+		r.SourceTenant = "111111111111"
+	}
 	r.Outcome, r.NormalizerVersion = timeline.OutcomeSuccess, "aws.cloudtrail/v1"
 	if r.SourceRegion == "" {
 		r.SourceRegion = "us-east-1"
@@ -196,6 +200,12 @@ func TestV2Resources(t *testing.T) {
 	nobody := v2Get[V2ResourceList](t, s, "/api/v2/resources?who=nobody")
 	if nobody.Total == 0 || nobody.Total >= l.Total {
 		t.Errorf("who filter: %d of %d", nobody.Total, l.Total)
+	}
+	// Multi-value filters keep a resource matching any of their values.
+	persons := v2Get[V2ResourceList](t, s, "/api/v2/resources?who=person")
+	both := v2Get[V2ResourceList](t, s, "/api/v2/resources?who=person,nobody&account=111111111111&account=999999999999")
+	if both.Total < max(persons.Total, nobody.Total) || both.Total > persons.Total+nobody.Total {
+		t.Errorf("who=person,nobody gives %d (person %d, nobody %d)", both.Total, persons.Total, nobody.Total)
 	}
 	q := v2Get[V2ResourceList](t, s, "/api/v2/resources?q=many-hands")
 	if q.Total != 1 || q.Items[0].Changes != 12 {
@@ -391,6 +401,55 @@ func TestV2Unexplained(t *testing.T) {
 	}
 }
 
+func TestV2Facet(t *testing.T) {
+	st := v2Store(t)
+	at := time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
+	// 320 accounts: more than a dropdown should ever load at once.
+	for i := range 320 {
+		acct := fmt.Sprintf("3%011d", i)
+		r := timeline.Row{Subject: "arn:aws:s3:::many-" + acct, EntityType: "s3_bucket", SourceEventID: "acct-" + acct,
+			OccurredAt: at, Action: "create", SourceAction: "CreateBucket", SourceTenant: acct,
+			Actor: timeline.Actor{SourceIdentity: "arn:aws:iam::" + acct + ":user/alice", Type: "IAMUser"}}
+		addRow(t, st, r)
+	}
+	s := newServer(t, st, nil)
+	a := v2Get[V2FacetValues](t, s, "/api/v2/facets/account")
+	if len(a.Values) != FacetLimit || a.All < 320 || a.Matched != a.All || a.Values[0].Value != "111111111111" {
+		t.Errorf("accounts: %d values of %d (matched %d), first %+v", len(a.Values), a.All, a.Matched, a.Values[0])
+	}
+	q := v2Get[V2FacetValues](t, s, "/api/v2/facets/account?fq=0000000031&limit=200")
+	for _, v := range q.Values {
+		if !strings.Contains(v.Value, "0000000031") {
+			t.Errorf("fq let %s through", v.Value)
+		}
+	}
+	if q.Matched != len(q.Values) || q.Matched < 2 {
+		t.Errorf("fq matched %d, values %d", q.Matched, len(q.Values))
+	}
+	sel := v2Get[V2FacetValues](t, s, "/api/v2/facets/account?account=300000000319,999999999999&fq=nothing")
+	if len(sel.Values) != 0 || len(sel.Selected) != 2 || sel.Selected[0].Count != 1 || sel.Selected[1].Count != 0 {
+		t.Errorf("selected %+v", sel.Selected)
+	}
+	ty := v2Get[V2FacetValues](t, s, "/api/v2/facets/type?fq=BUCK&type=s3_bucket")
+	if len(ty.Values) != 1 || ty.Values[0].Value != "s3_bucket" || ty.Values[0].Count < 320 {
+		t.Errorf("type facet %+v", ty.Values)
+	}
+	// A selected type the other filters leave empty keeps its label.
+	empty := v2Get[V2FacetValues](t, s, "/api/v2/facets/type?type=iam_user&account=999999999999")
+	if len(empty.Selected) != 1 || empty.Selected[0].Label != "IAM user" || empty.Selected[0].Count != 0 {
+		t.Errorf("selected label %+v", empty.Selected)
+	}
+	who := v2Get[V2FacetValues](t, s, "/api/v2/facets/who")
+	if who.All != len(WhoKinds) {
+		t.Errorf("who facet %+v", who)
+	}
+	for _, bad := range []string{"/api/v2/facets/region", "/api/v2/facets/type?limit=0", "/api/v2/facets/type?limit=999"} {
+		if r := get(t, s, tokenA, bad); r.code == http.StatusOK {
+			t.Errorf("%s: %d", bad, r.code)
+		}
+	}
+}
+
 func TestV2InternalError(t *testing.T) {
 	s := newServer(t, v2Store(t), func(o *Options) { o.Attributor = failing{} })
 	for _, p := range V2Routes {
@@ -474,6 +533,7 @@ func TestV2MatchesSchemas(t *testing.T) {
 		"graph":       "/api/v2/resources/" + id + "/graph",
 		"search":      "/api/v2/search?q=bucket",
 		"unexplained": "/api/v2/unexplained",
+		"facet":       "/api/v2/facets/account?account=111111111111&fq=1",
 	}
 	dir := filepath.Join("..", "..", "web", "src", "api", "testdata")
 	for name, target := range targets {
@@ -496,5 +556,113 @@ func TestV2MatchesSchemas(t *testing.T) {
 		if err != nil || !bytes.Equal(want, buf.Bytes()) {
 			t.Errorf("%s differs from the server's answer (go test ./internal/server -run TestV2MatchesSchemas -update-v2, then bun run check-schemas in web/)", path)
 		}
+	}
+}
+
+// One event that changes two resources: each resource's old value comes from
+// its own earlier row, not from the other resource's row of the same event.
+func TestV2TimelineBeforeIsPerSubject(t *testing.T) {
+	st := store.NewMemory()
+	at := time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
+	iv := timeline.Interval{Stream: timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: "111111111111", Region: "us-east-1", EventClass: "management"},
+		From: at.AddDate(0, 0, -7), To: at.AddDate(0, 0, 7), Status: timeline.CoverageBackfilled}
+	if err := st.AddCoverage(context.Background(), "org-a", iv); err != nil {
+		t.Fatal(err)
+	}
+	a, b := "arn:aws:ssm:us-east-1:111111111111:parameter/a", "arn:aws:ssm:us-east-1:111111111111:parameter/b"
+	for i, ev := range []string{"multi-1", "multi-2"} {
+		var rows []timeline.Row
+		for _, subj := range []string{a, b} {
+			r := timeline.Row{OrgID: "org-a", Subject: subj, EntityKey: "aws:" + subj, EntityType: "ssm_parameter", Source: timeline.SourceCloudTrail,
+				SourceTenant: "111111111111", SourceRegion: "us-east-1", SourceEventID: ev, EventClass: "management",
+				OccurredAt: at.Add(time.Duration(i) * time.Hour), Outcome: timeline.OutcomeSuccess, Action: "update", SourceAction: "PutParameter",
+				Changed:           []timeline.Changed{{Path: "value", After: json.RawMessage(fmt.Sprintf("%q", subj[len(subj)-1:]+fmt.Sprint(i))), AfterKnown: true}},
+				Actor:             timeline.Actor{SourceIdentity: "arn:aws:iam::111111111111:user/alice", Type: "IAMUser"},
+				NormalizerVersion: "aws.cloudtrail/v1"}
+			rows = append(rows, r)
+		}
+		if _, err := st.ReplaceEvent(context.Background(), rows[0].EventKey(), "aws.cloudtrail/v1", rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newServer(t, st, nil)
+	for _, subj := range []string{a, b} {
+		tl := v2Get[V2Timeline](t, s, "/api/v2/resources/"+resourceID("aws:"+subj)+"/timeline")
+		want := fmt.Sprintf("%q", subj[len(subj)-1:]+"0")
+		if len(tl.Entries) != 2 || tl.Entries[0].Values[0].Before == nil || string(tl.Entries[0].Values[0].Before.Value) != want {
+			t.Errorf("%s: before %+v, want %s", subj, tl.Entries[0].Values[0].Before, want)
+		}
+	}
+}
+
+func readCSV(t *testing.T, r response) [][]string {
+	t.Helper()
+	if r.code != http.StatusOK || r.hdr.Get("Content-Type") != "text/csv; charset=utf-8" || !strings.HasPrefix(r.hdr.Get("Content-Disposition"), "attachment; filename=") {
+		t.Fatalf("csv: %d %v", r.code, r.hdr)
+	}
+	rows, err := csv.NewReader(bytes.NewReader(r.body)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func TestV2CSV(t *testing.T) {
+	st := v2Store(t)
+	// Names a spreadsheet would run as formulas.
+	for i, name := range []string{"=HYPERLINK(\"x\")", "+cmd", "-2+3", "@SUM(A1)"} {
+		addRow(t, st, timeline.Row{Subject: "arn:aws:s3:::" + name, EntityType: "s3_bucket", SourceEventID: fmt.Sprint("inj-", i),
+			OccurredAt: time.Date(2026, 10, 3, 0, 0, i, 0, time.UTC), Action: "create", SourceAction: "CreateBucket",
+			Actor: timeline.Actor{SourceIdentity: "arn:aws:iam::111111111111:user/alice", Type: "IAMUser"}})
+	}
+	s := newServer(t, st, nil)
+	for _, q := range []string{"", "type=s3_bucket&sort=name", "who=nobody,person&sort=changes&dir=asc", "unlisted=1"} {
+		list := v2Get[V2ResourceList](t, s, "/api/v2/resources?"+q)
+		rows := readCSV(t, get(t, s, tokenA, "/api/v2/resources.csv?"+q+"&page=3"))
+		if !slices.Equal(rows[0], ResourcesCSVHeader) || len(rows)-1 != list.Total {
+			t.Errorf("%q: header %v, %d rows, view total %d", q, rows[0], len(rows)-1, list.Total)
+			continue
+		}
+		// Same order as the list's first page.
+		for i, it := range list.Items {
+			if rows[i+1][4] != csvSafe(it.Subject) {
+				t.Errorf("%q row %d: %s, list has %s", q, i, rows[i+1][4], it.Subject)
+				break
+			}
+		}
+	}
+	rows := readCSV(t, get(t, s, tokenA, "/api/v2/resources.csv?type=s3_bucket"))
+	inj := 0
+	for _, row := range rows[1:] {
+		for _, cell := range row {
+			if cell != "" && strings.ContainsRune("=+-@", rune(cell[0])) {
+				t.Errorf("formula cell %q", cell)
+			}
+		}
+		if strings.HasPrefix(row[2], "'") {
+			inj++
+		}
+	}
+	if inj != 4 {
+		t.Errorf("%d escaped names, want 4", inj)
+	}
+	m := v2Get[V2Meta](t, s, "/api/v2/meta")
+	all := readCSV(t, get(t, s, tokenA, "/api/v2/changes.csv?type=nothing"))
+	if !slices.Equal(all[0], ChangesCSVHeader) || len(all)-1 != m.Changes {
+		t.Errorf("changes.csv: %d rows, %d changes", len(all)-1, m.Changes)
+	}
+	if r := get(t, s, tokenA, "/api/v2/resources.csv?sort=size"); r.code != http.StatusBadRequest {
+		t.Errorf("bad sort: %d", r.code)
+	}
+	if r := get(t, s, tokenB, "/api/v2/changes.csv"); r.code != http.StatusOK || bytes.Contains(r.body, []byte("many-hands")) {
+		t.Errorf("org-b export: %d", r.code)
+	}
+	for in, want := range map[string]string{"=1": "'=1", "+1": "'+1", "-1": "'-1", "@a": "'@a", "\tx": "'\tx", "\rx": "'\rx", "a=b": "a=b", "": ""} {
+		if got := csvSafe(in); got != want {
+			t.Errorf("csvSafe(%q) = %q", in, got)
+		}
+	}
+	if csvTime(time.Time{}) != "" {
+		t.Error("unknown time must be empty")
 	}
 }

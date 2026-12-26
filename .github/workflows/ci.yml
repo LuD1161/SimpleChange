@@ -109,6 +109,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Lint
         run: bun run lint
+      - name: URL state round trip
+        run: bun test
       - name: API answers match the Zod schemas
         run: bun run check-schemas
       - name: Build (includes tsc strict) and compare with the checked-in build

@@ -41,6 +41,9 @@ var V2Routes = []string{
 	"GET /api/v2/resources/{id}/graph",
 	"GET /api/v2/search",
 	"GET /api/v2/unexplained",
+	"GET /api/v2/facets/{name}",
+	"GET /api/v2/resources.csv",
+	"GET /api/v2/changes.csv",
 }
 
 func (s *Server) web(ctx context.Context, org string) (*cached, *webIndex, error) {
@@ -148,16 +151,21 @@ type V2Facet struct {
 
 func parseWebFilter(r *http.Request) webFilter {
 	v := r.URL.Query()
-	f := webFilter{Account: strings.TrimSpace(v.Get("account")), Who: strings.TrimSpace(v.Get("who")),
+	return webFilter{Types: listParam(v["type"]), Accounts: listParam(v["account"]), Who: listParam(v["who"]),
 		Console: v.Get("console") == "1", Unlisted: v.Get("unlisted") == "1", Query: strings.TrimSpace(v.Get("q"))}
-	for _, raw := range v["type"] {
-		for _, t := range strings.Split(raw, ",") {
+}
+
+// listParam reads a multi-value parameter, given repeated or comma-separated.
+func listParam(raw []string) []string {
+	var out []string
+	for _, r := range raw {
+		for _, t := range strings.Split(r, ",") {
 			if t = strings.TrimSpace(t); t != "" {
-				f.Types = append(f.Types, t)
+				out = append(out, t)
 			}
 		}
 	}
-	return f
+	return out
 }
 
 func parsePage(r *http.Request) (int, error) {
@@ -400,6 +408,22 @@ func (s *Server) apiV2Resources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	kept, sortKey, dir, ok := wi.sortedResources(w, r)
+	if !ok {
+		return
+	}
+	out := V2ResourceList{Total: len(kept), Page: page, PageSize: PageSize, Sort: sortKey, Dir: dir,
+		Facets: wi.facets(&f), NotListed: wi.notListed(), Items: []V2Resource{}}
+	for _, rr := range pageOf(kept, page) {
+		out.Items = append(out.Items, wi.resource(rr))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// sortedResources is every resource the request's filters keep, in the
+// order its sort and dir ask for; it writes the error for a bad parameter.
+func (wi *webIndex) sortedResources(w http.ResponseWriter, r *http.Request) ([]*webResource, string, string, bool) {
+	f := parseWebFilter(r)
 	sortKey, dir := r.URL.Query().Get("sort"), r.URL.Query().Get("dir")
 	if sortKey == "" {
 		sortKey = "last"
@@ -407,7 +431,7 @@ func (s *Server) apiV2Resources(w http.ResponseWriter, r *http.Request) {
 	less, ok := resourceSorts[sortKey]
 	if !ok {
 		writeError(w, http.StatusBadRequest, "sort: must be one of last, name, type, account, region, changes, unexplained")
-		return
+		return nil, "", "", false
 	}
 	if dir == "" {
 		dir = "desc"
@@ -417,7 +441,7 @@ func (s *Server) apiV2Resources(w http.ResponseWriter, r *http.Request) {
 	}
 	if dir != "asc" && dir != "desc" {
 		writeError(w, http.StatusBadRequest, "dir: must be asc or desc")
-		return
+		return nil, "", "", false
 	}
 	var kept []*webResource
 	for _, rr := range wi.resources {
@@ -432,12 +456,7 @@ func (s *Server) apiV2Resources(w http.ResponseWriter, r *http.Request) {
 		}
 		return cmp.Or(c, -a.LastChanged.Compare(b.LastChanged), cmp.Compare(a.Key, b.Key))
 	})
-	out := V2ResourceList{Total: len(kept), Page: page, PageSize: PageSize, Sort: sortKey, Dir: dir,
-		Facets: wi.facets(&f), NotListed: wi.notListed(), Items: []V2Resource{}}
-	for _, rr := range pageOf(kept, page) {
-		out.Items = append(out.Items, wi.resource(rr))
-	}
-	writeJSON(w, http.StatusOK, out)
+	return kept, sortKey, dir, true
 }
 
 func (wi *webIndex) facets(f *webFilter) V2Facets {
@@ -640,13 +659,13 @@ func (s *Server) apiV2Timeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The derived view of each stored row, by event and subject.
+	// One event can change several subjects, so rows are found by event
+	// and subject, never by event alone.
 	rows := map[[2]string]*view.RowView{}
-	byEvent := map[string]*view.RowView{}
 	for _, e := range ents {
 		for i := range e.Rows {
 			rv := &e.Rows[i]
 			rows[[2]string{rv.Row.SourceEventID, rv.Row.Subject}] = rv
-			byEvent[rv.Row.SourceEventID] = rv
 		}
 	}
 	out := V2Timeline{Total: len(rr.Changes), Entries: []V2Entry{}}
@@ -680,7 +699,7 @@ func (s *Server) apiV2Timeline(w http.ResponseWriter, r *http.Request) {
 				e.Flags = rv.Flags
 			}
 			for _, cv := range rv.Changes {
-				e.Values = append(e.Values, valueOf(cv, byEvent))
+				e.Values = append(e.Values, valueOf(cv, c.Subject, rows))
 			}
 		}
 		out.Entries = append(out.Entries, e)
@@ -690,7 +709,7 @@ func (s *Server) apiV2Timeline(w http.ResponseWriter, r *http.Request) {
 
 var jsonNull = json.RawMessage("null")
 
-func valueOf(cv view.ChangedView, byEvent map[string]*view.RowView) V2Value {
+func valueOf(cv view.ChangedView, subject string, rows map[[2]string]*view.RowView) V2Value {
 	v := V2Value{Path: cv.Path, Op: cmp.Or(cv.Op, "set"), After: jsonNull, AfterKnown: cv.AfterKnown, Secret: cv.Secret}
 	if cv.AfterKnown && len(cv.After) > 0 {
 		v.After = cv.After
@@ -698,7 +717,7 @@ func valueOf(cv view.ChangedView, byEvent map[string]*view.RowView) V2Value {
 	if b := cv.Before; b != nil {
 		v.Before = &V2Before{State: b.Reason, Value: jsonNull, Default: strp(b.Default)}
 		if b.Known && b.From != "" {
-			if from := byEvent[b.From]; from != nil {
+			if from := rows[[2]string{b.From, subject}]; from != nil {
 				for _, fc := range from.Row.Changed {
 					if fc.Path == cv.Path && fc.AfterKnown && len(fc.After) > 0 {
 						v.Before.Value = fc.After
@@ -1028,6 +1047,130 @@ func (s *Server) apiV2Unexplained(w http.ResponseWriter, r *http.Request) {
 			it.Why = []string{}
 		}
 		out.Items = append(out.Items, it)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- facet values ----
+
+// FacetLimit is how many values a facet answer lists by default; MaxFacetLimit
+// caps the limit parameter. A filter dropdown never loads every value of a
+// facet with thousands of them: it asks again as the user types.
+const (
+	FacetLimit    = 50
+	MaxFacetLimit = 200
+)
+
+// V2FacetValues is one filter's values, with the counts each would give
+// under every other active filter.
+type V2FacetValues struct {
+	Facet string `json:"facet"`
+	Query string `json:"query"`
+	// Values are the values whose label or value holds the query, case
+	// ignored, most resources first, at most limit of them.
+	Values []V2Facet `json:"values"`
+	// Matched counts every value that holds the query; All every value.
+	Matched int `json:"matched"`
+	All     int `json:"all"`
+	// Selected are the values the request's own filter selects, with their
+	// counts, whether or not they are in Values, so a dropdown can pin them.
+	Selected []V2Facet `json:"selected"`
+}
+
+// facetCounts counts resources per value of one facet (type, account, who),
+// applying every other filter.
+func (wi *webIndex) facetCounts(f *webFilter, name string) map[string]*V2Facet {
+	out := map[string]*V2Facet{}
+	add := func(v, label string) {
+		if out[v] == nil {
+			out[v] = &V2Facet{Value: v, Label: label}
+		}
+		out[v].Count++
+	}
+	if name == "who" {
+		for _, k := range WhoKinds {
+			out[k] = &V2Facet{Value: k, Label: whoLabels[k]}
+		}
+	}
+	for _, rr := range wi.resources {
+		if !f.keepsResource(rr, name) {
+			continue
+		}
+		switch name {
+		case "type":
+			add(rr.Type, rr.TypeLabel)
+		case "account":
+			add(rr.Account, rr.Account)
+		case "who":
+			for k := range rr.whoKinds {
+				add(k, whoLabels[k])
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) apiV2Facet(w http.ResponseWriter, r *http.Request) {
+	_, _, wi, ok := s.webScope(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	if name != "type" && name != "account" && name != "who" {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	limit := FacetLimit
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > MaxFacetLimit {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("limit: must be a whole number from 1 to %d", MaxFacetLimit))
+			return
+		}
+		limit = n
+	}
+	f := parseWebFilter(r)
+	q := strings.TrimSpace(r.URL.Query().Get("fq"))
+	lq := strings.ToLower(q)
+	counts := wi.facetCounts(&f, name)
+	out := V2FacetValues{Facet: name, Query: q, Values: []V2Facet{}, Selected: []V2Facet{}, All: len(counts)}
+	var matched []V2Facet
+	for _, v := range counts {
+		if lq == "" || strings.Contains(strings.ToLower(v.Label), lq) || strings.Contains(strings.ToLower(v.Value), lq) {
+			matched = append(matched, *v)
+		}
+	}
+	slices.SortFunc(matched, func(a, b V2Facet) int { return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Label, b.Label)) })
+	out.Matched = len(matched)
+	out.Values = append(out.Values, matched[:min(len(matched), limit)]...)
+	var sel []string
+	switch name {
+	case "type":
+		sel = f.Types
+	case "account":
+		sel = f.Accounts
+	case "who":
+		sel = f.Who
+	}
+	for _, v := range sel {
+		if c := counts[v]; c != nil {
+			out.Selected = append(out.Selected, *c)
+		} else {
+			// Selected but matching nothing under the other filters: shown
+			// with a count of 0, which is known, not unknown.
+			label := v
+			switch name {
+			case "type":
+				if l, ok := wi.typeLabels[v]; ok {
+					label = l
+				}
+			case "who":
+				if l, ok := whoLabels[v]; ok {
+					label = l
+				}
+			}
+			out.Selected = append(out.Selected, V2Facet{Value: v, Label: label})
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useUI, type Theme } from "@/store/ui";
 import { cn, formatNumber, relativeTime, utcTime } from "@/lib/format";
+import { Toaster } from "@/components/ui/toast";
 import { SearchBox } from "./search";
 
 function Logo() {
@@ -176,6 +177,7 @@ export function AppShell() {
           </div>
         </main>
       </div>
+      <Toaster />
     </div>
   );
 }

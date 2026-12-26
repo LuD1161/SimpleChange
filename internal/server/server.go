@@ -43,7 +43,8 @@ var routeNames = []string{
 	"api_event_raw", "page_event_raw",
 	"web_app", "web_asset",
 	"api_v2_meta", "api_v2_summary", "api_v2_resources", "api_v2_resource",
-	"api_v2_timeline", "api_v2_graph", "api_v2_search", "api_v2_unexplained",
+	"api_v2_timeline", "api_v2_graph", "api_v2_search", "api_v2_unexplained", "api_v2_facet",
+	"api_v2_resources_csv", "api_v2_changes_csv",
 }
 
 const (
@@ -69,6 +70,9 @@ const (
 	routeAPIV2Graph
 	routeAPIV2Search
 	routeAPIV2Unexplained
+	routeAPIV2Facet
+	routeAPIV2ResourcesCSV
+	routeAPIV2ChangesCSV
 )
 
 // RouteNames returns the route names telemetry counts.
@@ -179,7 +183,8 @@ func New(opt Options) (*Server, error) {
 	s.handle("GET /sec/change/openapi.json", routeAPIOpenAPI, s.apiOpenAPI)
 	// The web UI's API (v2.go) and the app itself (webui.go).
 	v2 := []http.HandlerFunc{s.apiV2Meta, s.apiV2Summary, s.apiV2Resources, s.apiV2Resource,
-		s.apiV2Timeline, s.apiV2Graph, s.apiV2Search, s.apiV2Unexplained}
+		s.apiV2Timeline, s.apiV2Graph, s.apiV2Search, s.apiV2Unexplained, s.apiV2Facet,
+		s.apiV2ResourcesCSV, s.apiV2ChangesCSV}
 	for i, pattern := range V2Routes {
 		s.handle(pattern, routeAPIV2Meta+i, v2[i])
 	}

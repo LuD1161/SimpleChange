@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search as SearchIcon, Tag } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { resourceQuery, searchQuery } from "@/api/queries";
 import { TypeIcon } from "@/components/common/type-icon";
 import { useUI } from "@/store/ui";
 import { cn, formatNumber, middleTruncate } from "@/lib/format";
-import { resourcesHref } from "@/lib/url";
+import { applyPatch, resourcesHref } from "@/lib/url";
 
 // DEBOUNCE_MS is how long search waits after typing stops. An older request
 // still running is cancelled when the query key moves on.
@@ -34,6 +34,7 @@ export function SearchBox() {
   const setOpen = useUI((s) => s.setSearchOpen);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  const location = useLocation();
   const qc = useQueryClient();
   const listId = useId();
   const q = useDebounced(text.trim(), DEBOUNCE_MS);
@@ -88,7 +89,13 @@ export function SearchBox() {
       if (options.length > 0) choose(options[active]);
       else if (text.trim()) {
         setOpen(false);
-        void navigate(resourcesHref({ q: text.trim() }));
+        // On the resource list, the text narrows the current view; elsewhere
+        // it opens the list with only that text.
+        if (location.pathname === "/" || location.pathname === "/resources") {
+          void navigate(`/?${applyPatch(new URLSearchParams(location.search), { q: text.trim() }).toString()}`);
+        } else {
+          void navigate(resourcesHref({ q: text.trim() }));
+        }
       }
     } else if (e.key === "Escape") {
       setOpen(false);

@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "lint": "eslint .",
-    "check-schemas": "bun run scripts/check-schemas.ts"
+    "check-schemas": "bun run scripts/check-schemas.ts",
+    "test": "bun test",
+    "e2e": "node --experimental-strip-types --no-warnings e2e/ui.e2e.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
@@ -37,6 +39,7 @@
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.1",
+    "playwright-core": "1.66.1",
     "tailwindcss": "^4.3.5",
     "typescript": "5.9",
     "typescript-eslint": "^8.77.0",
