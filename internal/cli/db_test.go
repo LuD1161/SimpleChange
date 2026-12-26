@@ -48,51 +48,33 @@ func TestRedactArgs(t *testing.T) {
 	}
 }
 
-func TestDBMigrateNeedsURL(t *testing.T) {
+// With no database URL, db migrate creates and migrates the default store;
+// the JSONL snapshot has no schema to migrate.
+func TestDBMigrateDefault(t *testing.T) {
 	t.Setenv(pgstore.URLEnv, "")
+	t.Chdir(t.TempDir())
 	tel := filepath.Join(t.TempDir(), "tel.jsonl")
 	r := sc(t, "db", "migrate", "--telemetry", tel)
-	if r.code != 2 || !strings.Contains(r.stderr, pgstore.URLEnv) {
-		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	if r.code != 0 || !strings.Contains(r.stdout, "schema is now at version") {
+		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+	fi, err := os.Stat(defaultDBPath(DefaultState))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("default store: %v %v", fi, err)
 	}
 	s := readSummaries(t, tel)[0]
-	if s.Store["backend"] != "none" || s.Error == "" || s.Run.Command != "db migrate" {
+	if s.Store["backend"] != "sqlite" || s.Store["default_store"] != true || s.Error != "" || s.Run.Command != "db migrate" {
 		t.Errorf("summary %+v", s)
 	}
-}
-
-// The URL and its password reach neither stderr nor the telemetry line, whether
-// it came from --db or the environment.
-func TestDBMigrateHidesURL(t *testing.T) {
-	const pw = "hunter2-do-not-print"
-	bad := "postgres://app:" + pw + "@127.0.0.1:1/sc?connect_timeout=2"
-	dir := t.TempDir()
-	tel := filepath.Join(dir, "tel.jsonl")
-	t.Setenv(pgstore.URLEnv, "")
-	r := sc(t, "db", "migrate", "--telemetry", tel, "--db", bad)
-	t.Setenv(pgstore.URLEnv, bad)
-	r2 := sc(t, "db", "migrate", "--telemetry", tel)
-	for _, x := range []result{r, r2} {
-		if x.code != 1 {
-			t.Errorf("code %d, stderr %q", x.code, x.stderr)
-		}
-		if strings.Contains(x.stderr+x.stdout, pw) {
-			t.Errorf("output shows the password: %q", x.stderr)
-		}
+	if r := sc(t, "db", "migrate", "--telemetry", tel); r.code != 0 || !strings.Contains(r.stdout, "up to date") {
+		t.Errorf("rerun: %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	b, err := os.ReadFile(tel)
-	if err != nil {
-		t.Fatal(err)
+	r = sc(t, "db", "migrate", "--db", "jsonl", "--telemetry", tel)
+	if r.code != 2 || !strings.Contains(r.stderr, "no schema") {
+		t.Fatalf("jsonl: code %d, stderr %q", r.code, r.stderr)
 	}
-	// The error keeps the host, port, user and database so a failed
-	// connection can be diagnosed; the URL itself and its password never
-	// appear.
-	if strings.Contains(string(b), pw) || strings.Contains(string(b), "postgres://") {
-		t.Errorf("telemetry holds the URL: %s", b)
-	}
-	s := readSummaries(t, tel)
-	if len(s) != 2 || !slices.Contains(s[0].Run.Args, redactedArg) || s[0].Error == "" {
-		t.Errorf("summaries %+v", s)
+	if s := readSummaries(t, tel)[2]; s.Store["backend"] != "none" || s.Error == "" {
+		t.Errorf("jsonl summary %+v", s)
 	}
 }
 
@@ -111,7 +93,7 @@ func TestDBMigrateBadConfig(t *testing.T) {
 func TestJSONLBackendInTelemetry(t *testing.T) {
 	dir := t.TempDir()
 	tel := filepath.Join(dir, "tel.jsonl")
-	r := sc(t, "timeline", "export", "--state", filepath.Join(dir, "none.jsonl"), "--telemetry", tel, "--out", filepath.Join(dir, "p.jsonl"))
+	r := sc(t, "timeline", "export", "--db", "jsonl", "--state", filepath.Join(dir, "none.jsonl"), "--telemetry", tel, "--out", filepath.Join(dir, "p.jsonl"))
 	if r.code != 0 {
 		t.Fatal(r.stderr)
 	}

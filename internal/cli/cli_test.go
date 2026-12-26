@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/view"
 )
 
@@ -241,9 +242,9 @@ func TestUsageAndErrors(t *testing.T) {
 		{"timeline", "ingest", "--state", state, "--in", "x", "--mode", "sideways"},
 		{"timeline", "ingest", "--state", state, "--in", "x", "--window-from", "soon"},
 		{"timeline", "ingest", "--state", state, "--telemetry", "off", "--in", filepath.Join(dir, "missing.jsonl")},
-		{"timeline", "ingest", "--state", bad, "--telemetry", "off", "--in", "x"},
-		{"timeline", "export", "--state", bad, "--telemetry", "off"},
-		{"timeline", "show", "--state", bad, "--telemetry", "off", "--entity", "x"},
+		{"timeline", "ingest", "--db", "jsonl", "--state", bad, "--telemetry", "off", "--in", "x"},
+		{"timeline", "export", "--db", "jsonl", "--state", bad, "--telemetry", "off"},
+		{"timeline", "show", "--db", "jsonl", "--state", bad, "--telemetry", "off", "--entity", "x"},
 		{"timeline", "export", "--state", state, "--telemetry", "off", "--out", filepath.Join(bad, "x")},
 		{"timeline", "export", "--state", state, "--telemetry", "off", "--cpuprofile", filepath.Join(dir, "no", "such", "dir", "cpu")},
 		// The platform role is registered by ARN; a bare name would match a role of that name in any account.
@@ -353,9 +354,18 @@ func TestTelemetryOnError(t *testing.T) {
 	}
 }
 
-// Concurrent ingests into one state file each read, change and write the
-// whole snapshot. Without a lock, the last writer drops the others' rows.
+// Concurrent ingests into one JSONL state file each read, change and write
+// the whole snapshot. Without a lock, the last writer drops the others'
+// rows. On the default store, the first ingests into a new state directory
+// race to create and migrate the SQLite file; a lock beside it serializes
+// that, or all but one would fail on the first migration.
 func TestConcurrentIngestKeepsEveryRow(t *testing.T) {
+	t.Setenv(pgstore.URLEnv, "")
+	t.Run("jsonl", func(t *testing.T) { concurrentIngests(t, "--db", "jsonl") })
+	t.Run("default", func(t *testing.T) { concurrentIngests(t) })
+}
+
+func concurrentIngests(t *testing.T, storeArgs ...string) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "s.jsonl")
 	const n = 12
@@ -370,7 +380,11 @@ func TestConcurrentIngestKeepsEveryRow(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			codes[i] = sc(t, "timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in).code
+			r := sc(t, append([]string{"timeline", "ingest", "--state", state, "--telemetry", "off", "--in", in}, storeArgs...)...)
+			codes[i] = r.code
+			if r.code != 0 {
+				t.Log(r.stderr)
+			}
 		}()
 	}
 	wg.Wait()
@@ -379,7 +393,7 @@ func TestConcurrentIngestKeepsEveryRow(t *testing.T) {
 			t.Fatalf("ingest %d exited %d", i, c)
 		}
 	}
-	out := sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--out", "-")
+	out := sc(t, append([]string{"timeline", "export", "--state", state, "--telemetry", "off", "--out", "-"}, storeArgs...)...)
 	if got := strings.Count(out.stdout, "\n"); got != n {
 		t.Errorf("state holds %d rows after %d concurrent ingests, want %d", got, n, n)
 	}
@@ -443,7 +457,7 @@ func TestDirSyncFailureWarns(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.jsonl")
 	_ = os.WriteFile(in, nil, 0o644)
-	r := sc(t, "timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off", "--in", in)
+	r := sc(t, "timeline", "ingest", "--db", "jsonl", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off", "--in", in)
 	if r.code != 0 || !strings.Contains(r.stderr, "durability not confirmed") {
 		t.Errorf("dir sync failure: %+v", r)
 	}

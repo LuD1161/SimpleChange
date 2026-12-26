@@ -1,14 +1,49 @@
 # SQLite store
 
-SimpleChange can keep its state in a single SQLite file ([ADR-0006](adr/0006-adapters-sqlite-default.md)): the same tables, keys and results as the [Postgres store](postgres.md), with no server to run. It is **opt-in** in this version: without a database URL the timeline stays in the JSONL snapshot (`.simple-change/timeline.jsonl`). Making SQLite the default, with an import of an existing JSONL snapshot, is the next step of ADR-0006.
+SimpleChange keeps its state in a single SQLite file by default ([ADR-0006](adr/0006-adapters-sqlite-default.md)): the same tables, keys and results as the [Postgres store](postgres.md), with no server to run. With no `--db` and no `SIMPLE_CHANGE_DATABASE_URL`, the store is `simplechange.db` in the state directory (the directory of `--state`, `.simple-change/` unless you pass another), beside the fingerprint key and the onboarding log.
 
 The store implements every part of the store interface (timeline rows, STS sessions, coverage, ingest cursors, connected accounts and the store generation). It passes the same shared store tests as the in-memory store and Postgres, concurrency tests included, and a test checks that `timeline export` and `timeline attribute` give byte-identical output on JSONL, SQLite and Postgres.
 
 The driver is [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) (BSD-3-Clause), a pure-Go build of SQLite, so the `simple-change` binary stays a single static file with no C library to install.
 
+## The default store
+
+The first command that writes, `timeline ingest` or `serve`, creates `.simple-change/simplechange.db` (directory mode 0700 when it creates it, file mode 0600) and applies the migrations built into the binary. Every later writing command brings the schema up to date the same way, so an upgrade needs no `db migrate` on the default store. Creating and migrating take an exclusive lock on `simplechange.db.lock` beside the file, held only for that step, so two first ingests started at once do not both apply the same migration; the lock file stays, empty. A command that only reads (`timeline show`, `export`, `attribute`, `find`, `raw`, `db prune`) on a state directory with no store yet stops and says how to ingest, instead of showing an empty timeline. `backfill` with no database URL stays in pipe mode, writing JSONL to `--out`, so `simple-change backfill ... --out - | simple-change timeline ingest --in -` fills the default store; with a URL it writes that database directly (store mode).
+
+```bash
+simple-change timeline ingest --in AWSLogs/    # creates .simple-change/simplechange.db
+simple-change serve
+```
+
+`--db jsonl` (or `SIMPLE_CHANGE_DATABASE_URL=jsonl`) keeps the timeline in the JSONL snapshot at `--state` instead, the store of earlier versions. It holds the whole timeline in memory and is rewritten on every ingest, so it suits small stores ([ADR-0015](adr/0015-prune-unused-sessions.md#jsonl-size-limit)); the tests also use it as their reference store.
+
+## Moving from the JSONL snapshot
+
+Versions up to v0.2.1 kept the timeline in `.simple-change/timeline.jsonl`. While that file exists and `simplechange.db` next to it does not, every command that uses the store stops with a one-line hint instead of starting an empty store beside your history:
+
+```text
+.simple-change/timeline.jsonl holds a JSONL timeline from an earlier version and .simple-change/simplechange.db does not exist yet: run `simple-change db import --from .simple-change/timeline.jsonl` once to move it into the SQLite store, or pass --db jsonl to keep using the JSONL file
+```
+
+Nothing is imported automatically. `simple-change db import --from .simple-change/timeline.jsonl` reads the snapshot and writes everything it holds into the store: rows with their raw CloudTrail records, dropped writes, STS sessions and coverage, one batch per transaction (`--batch-size`, default 1000 entries), coverage last, so an import that stops part-way claims no coverage for rows it did not write. With `--db` or `SIMPLE_CHANGE_DATABASE_URL` it writes that database instead (migrated first, as for any command). It is safe to run again: rows already stored with the same content count as unchanged, sessions are replaced by their key, and coverage merges, so a second run changes nothing. An event the store already holds from a newer rule set is left as stored. The snapshot is only read; keep it as a backup, or delete it once the import is checked. The import loads the snapshot into memory, as every command on the JSONL store did, so it needs about as much memory as an ingest into that snapshot did.
+
+Measured on the 1M- and 10M-event inputs of [Measurements](#measurements) on the same machine: `timeline ingest --db jsonl`, then `db import`, then `timeline export` and `timeline attribute` on both stores. The snapshot and the SQLite file were on a local NVMe disk. Binary: commit d210bbf plus this change before review (sha256 `4c34c66ad3aa95a1`).
+
+| | 1M events | 10M events |
+|---|---|---|
+| Snapshot | 37.8 MB: 10,544 rows and raw records, 3,067 sessions, 530 coverage intervals | 55.1 MB: 19,331 rows and raw records, 4,045 sessions, 530 coverage intervals |
+| `db import` into a new store | 0.85 s wall, 1.0 s CPU, 137 MiB peak (median of 3) | 1.40 s wall, 1.7 s CPU, 204 MiB peak (1 run) |
+| Re-run onto the filled store | 0.54 s; 0 rows written, 10,544 unchanged | 0.82 s; 0 rows written, 19,331 unchanged |
+| SQLite file after the import | 48.2 MB | 67.1 MB |
+| Export and attribution | byte-identical to the snapshot's | byte-identical to the snapshot's |
+
+The output hashes are the ones every store gave in the table below (1M `b8644aa1…` and `4fe32db8…`, 10M `c85f1305…` and `cdaa1982…`). The imported file is much smaller than the files ingest wrote in the table below (69 MiB at 1M, 292 MiB at 10M). The likely reason, not measured: ingest stores every STS session and prunes the unused ones at the end of the run, and SQLite keeps the freed pages in the file until `db prune` runs its incremental vacuum; `db import` writes only what the snapshot kept. These inputs have no dropped writes; the tests cover those.
+
+`store.import.*` in the run's telemetry line records what was copied and how long it took ([docs/telemetry.md](telemetry.md)), and `store.default_store` says whether a command used the default file.
+
 ## The database URL
 
-SQLite is selected by the URL's scheme, through the same `SIMPLE_CHANGE_DATABASE_URL` variable or `--db` flag as Postgres:
+Another SQLite file is selected by the URL's scheme, through the same `SIMPLE_CHANGE_DATABASE_URL` variable or `--db` flag as Postgres:
 
 | URL | File |
 |---|---|
@@ -27,7 +62,7 @@ simple-change serve
 
 **The file must be on a local disk.** SQLite's locking relies on the file system, and network file systems (NFS, SMB, most container volume drivers backed by them) do not provide it reliably; WAL mode also needs shared memory between the processes that open the file. On a network file system two writers can corrupt the database. Use Postgres when several machines must share one store.
 
-`db migrate` creates the file and any missing parent directory (mode 0700), owner-readable only (mode 0600). SQLite's `-wal` and `-shm` files next to it take the same mode. Every other command refuses a missing file with a hint to run `db migrate`, so a mistyped path leaves nothing behind. Run on a file that already exists, `db migrate` sets it and its `-wal` and `-shm` files to mode 0600. A path containing `?` or `#` is refused.
+`db migrate` creates the file and any missing parent directory (mode 0700), owner-readable only (mode 0600). SQLite's `-wal` and `-shm` files next to it take the same mode. Every other command refuses a missing file named by URL with a hint to run `db migrate`, so a mistyped path leaves nothing behind (only the default store is created on first use). Run on a file that already exists, `db migrate` sets it and its `-wal` and `-shm` files to mode 0600. A path containing `?` or `#` is refused.
 
 ## Tables
 
@@ -110,9 +145,9 @@ On the same machine and input, the 1M runs alternating the step-2 binary ("befor
 
 ## Tests
 
-The SQLite tests need nothing installed and always run: `go test ./internal/sqlitestore ./internal/cli ./e2e-tests` covers the shared store suites, `db migrate`, `db prune`, the byte-identical comparison with JSONL, and the end-to-end flow (fake AWS API, store-mode backfill, attribution, API) on a SQLite file. The ground-truth harness runs on SQLite when `SIMPLE_CHANGE_DATABASE_URL` names a migrated SQLite file:
+The SQLite tests need nothing installed and always run: `go test ./internal/sqlitestore ./internal/cli ./e2e-tests` covers the shared store suites, `db migrate`, `db prune`, `db import` (export and attribution byte-identical to the snapshot it read, and a re-run that writes nothing), the byte-identical comparison with JSONL, and the end-to-end flow (fake AWS API, attribution, API) on the default store, with `backfill` piped into `timeline ingest`, and on a SQLite file named by URL with store-mode `backfill`. The ground-truth harness runs on the default store when no database URL is set, each ingest in its own state directory, and CI runs it that way and with `SIMPLE_CHANGE_DATABASE_URL=jsonl`:
 
 ```bash
-simple-change db migrate --db sqlite:///tmp/harness.db
-SIMPLE_CHANGE_DATABASE_URL=sqlite:///tmp/harness.db make harness SIMPLE_EVENTS_BIN=/path/to/simple-events
+make harness SIMPLE_EVENTS_BIN=/path/to/simple-events                                  # default SQLite store
+SIMPLE_CHANGE_DATABASE_URL=jsonl make harness SIMPLE_EVENTS_BIN=/path/to/simple-events # JSONL snapshot
 ```

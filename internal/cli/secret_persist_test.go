@@ -142,10 +142,10 @@ func TestSecretsNotPersistedJSONL(t *testing.T) {
 	in, ids := secretRecordFiles(t, dir)
 	state, tel, out := filepath.Join(dir, "state.jsonl"), filepath.Join(dir, "tel.jsonl"), filepath.Join(dir, "pred.jsonl")
 	t.Setenv(pgstore.URLEnv, "")
-	if r := sc(t, append([]string{"timeline", "ingest", "--state", state, "--telemetry", tel}, in...)...); r.code != 0 || strings.Contains(r.stderr+r.stdout, secretMark) {
+	if r := sc(t, append([]string{"timeline", "ingest", "--db", "jsonl", "--state", state, "--telemetry", tel}, in...)...); r.code != 0 || strings.Contains(r.stderr+r.stdout, secretMark) {
 		t.Fatalf("ingest: %d %s", r.code, r.stderr)
 	}
-	if r := sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
+	if r := sc(t, "timeline", "export", "--db", "jsonl", "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	if b, _ := os.ReadFile(state); strings.Count(string(b), `"source_action"`) < len(ids) || strings.Count(string(b), `"kind":"raw"`) != len(ids) {
@@ -156,7 +156,7 @@ func TestSecretsNotPersistedJSONL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	noSecretInOutputs(t, rawOutputs(t, m, ids, "--state", state))
+	noSecretInOutputs(t, rawOutputs(t, m, ids, "--db", "jsonl", "--state", state))
 }
 
 // The same on Postgres: no column of any table holds the secret, and no

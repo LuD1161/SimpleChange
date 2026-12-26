@@ -223,7 +223,7 @@ func TestIngestDirectoryMatchesFiles(t *testing.T) {
 
 	ingestTo := func(state string, in []string) string {
 		t.Helper()
-		a := []string{"timeline", "ingest", "--state", state, "--telemetry", "off"}
+		a := []string{"timeline", "ingest", "--db", "jsonl", "--state", state, "--telemetry", "off"}
 		for _, p := range in {
 			a = append(a, "--in", p)
 		}

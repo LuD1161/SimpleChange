@@ -181,7 +181,7 @@ func TestPruneOffAndBadFlags(t *testing.T) {
 		t.Errorf("bad config: %d %s", r.code, r.stderr)
 	}
 	// Default window on an empty snapshot: nothing to drop.
-	r = sc(t, "db", "prune", "--state", filepath.Join(dir, "none.jsonl"), "--telemetry", "off")
+	r = sc(t, "db", "prune", "--db", "jsonl", "--state", filepath.Join(dir, "none.jsonl"), "--telemetry", "off")
 	if r.code != 0 || !strings.Contains(r.stdout, "retention: 13 months; rows kept from 2025-10-01") {
 		t.Errorf("default: %d %s%s", r.code, r.stdout, r.stderr)
 	}

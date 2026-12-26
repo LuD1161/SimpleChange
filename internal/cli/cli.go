@@ -67,12 +67,12 @@ type common struct {
 }
 
 func (c *common) register(fs *flag.FlagSet) {
-	fs.StringVar(&c.state, "state", DefaultState, "timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it")
+	fs.StringVar(&c.state, "state", DefaultState, "state file: its directory holds the default timeline store ("+DefaultDBFile+", SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it")
 	fs.StringVar(&c.org, "org", "local", "org id the rows belong to")
 	fs.StringVar(&c.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 	fs.StringVar(&c.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
 	fs.StringVar(&c.config, "config", config.Default, "config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config")
-	fs.StringVar(&c.db, "db", "", "database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides "+pgstore.URLEnv+". With either set, the timeline lives in that database (run `simple-change db migrate` first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+	fs.StringVar(&c.db, "db", "", "timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides "+pgstore.URLEnv+". With neither set, the timeline lives in "+DefaultDBFile+" in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (`simple-change db migrate`). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 }
 
 type multi []string
@@ -312,6 +312,7 @@ func Commands() []*Command {
 		},
 		dbMigrateCommand(),
 		dbPruneCommand(),
+		dbImportCommand(),
 		backfillCommand(),
 	}
 }
@@ -351,8 +352,13 @@ type env struct {
 	// for a command that uses a database, else the JSONL snapshot. pgTel
 	// and sqlTel hold that database store's counters.
 	backend string
-	pgTel   *pgstore.Telemetry
-	sqlTel  *sqlitestore.Telemetry
+	// defaultStore is set when the command used the default SQLite file
+	// (no --db and no SIMPLE_CHANGE_DATABASE_URL).
+	defaultStore bool
+	// importTel holds the counts of `db import`; nil otherwise.
+	importTel map[string]any
+	pgTel     *pgstore.Telemetry
+	sqlTel    *sqlitestore.Telemetry
 	// storeTel holds the store counters every backend reports (write
 	// batches, entity reads) of a command that uses the timeline store.
 	storeTel *telemetry.Store
@@ -494,6 +500,8 @@ func commonOf(o any) *common {
 		return &v.common
 	case *dbPruneOpts:
 		return &v.common
+	case *dbImportOpts:
+		return &v.common
 	case *backfillOpts:
 		return &v.common
 	}
@@ -582,6 +590,10 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	if e.backend != "" {
 		s.Store["backend"] = e.backend
 	}
+	s.Store["default_store"] = e.defaultStore
+	if e.importTel != nil {
+		s.Store["import"] = e.importTel
+	}
 	maps.Copy(s.Store, e.pgTel.Snapshot())
 	maps.Copy(s.Store, e.sqlTel.Snapshot())
 	maps.Copy(s.Store, e.storeTel.Snapshot())
@@ -655,7 +667,7 @@ func runIngest(e *env, o any) (err error) {
 		return err
 	}
 	e.newStoreTel(&opts.common)
-	db, err := e.openDB(&opts.common)
+	db, err := e.openDB(&opts.common, openWrite)
 	if err != nil {
 		return err
 	}
@@ -708,7 +720,10 @@ func runIngest(e *env, o any) (err error) {
 	if errors.Is(err, ingest.ErrInterrupted) {
 		// The last checkpoint is saved already; nothing after it is claimed.
 		where := opts.state
-		if db != nil {
+		switch {
+		case e.defaultStore:
+			where = defaultDBPath(opts.state)
+		case db != nil:
 			where = "the database"
 		}
 		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, where)

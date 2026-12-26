@@ -3,6 +3,10 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -42,29 +46,161 @@ const (
 	telemetryBackendSQLite   = "sqlite"
 )
 
-// openDB opens the database timeline store when a database URL is set
-// (--db, else SIMPLE_CHANGE_DATABASE_URL), and returns nil when none is:
-// the command then keeps its timeline in the JSONL snapshot, as before.
-// The URL's scheme picks the backend: sqlite: is the SQLite file it names,
-// anything else is Postgres (a postgres:// URL or a key=value string). The
-// schema must be current: commands never migrate, so the role they run as
-// needs no DDL rights. The URL is never logged; errors come redacted.
-func (e *env) openDB(c *common) (dbStore, error) {
-	raw, err := pgstore.ResolveURL(c.db, getenv)
-	if errors.Is(err, pgstore.ErrNoURL) {
+// JSONLStore is the --db value (or SIMPLE_CHANGE_DATABASE_URL) that keeps
+// the timeline in the JSONL snapshot at --state, the store of earlier
+// versions: kept for scripts that rely on the file and as the tests'
+// reference store.
+const JSONLStore = "jsonl"
+
+// DefaultDBFile is the default store's file name: a SQLite file in the
+// state directory (the directory of --state), beside the fingerprint key
+// and the onboarding log (ADR-0006).
+const DefaultDBFile = "simplechange.db"
+
+// defaultDBPath is the default SQLite store for the state file at state.
+func defaultDBPath(state string) string { return filepath.Join(filepath.Dir(state), DefaultDBFile) }
+
+// storeTarget is the timeline store a command's flags name.
+type storeTarget struct {
+	raw   string // the database URL; empty for the default file and JSONL
+	jsonl bool   // the JSONL snapshot at --state
+	// path is the default SQLite file, when neither --db nor the variable
+	// names a store.
+	path string
+}
+
+func (t storeTarget) isDefault() bool { return t.path != "" }
+
+// resolveStore picks the store: --db, else SIMPLE_CHANGE_DATABASE_URL, else
+// the default SQLite file in the state directory. "jsonl" in either picks
+// the JSONL snapshot.
+func resolveStore(c *common, env func(string) string) storeTarget {
+	raw, err := pgstore.ResolveURL(c.db, env)
+	switch {
+	case errors.Is(err, pgstore.ErrNoURL):
+		return storeTarget{path: defaultDBPath(c.state)}
+	case strings.EqualFold(strings.TrimSpace(raw), JSONLStore):
+		return storeTarget{jsonl: true}
+	}
+	return storeTarget{raw: raw}
+}
+
+// openMode says what a command does with the default store.
+type openMode int
+
+const (
+	// openRead needs the default file to exist: a reading command on no
+	// data says how to get some, rather than showing an empty timeline.
+	openRead openMode = iota
+	// openWrite creates the default file when it is missing and brings its
+	// schema up to date (ingest, serve).
+	openWrite
+	// openImport is openWrite without the check for an earlier JSONL
+	// snapshot, which is what db import reads.
+	openImport
+)
+
+// errNoTimeline is a reading command on a default store that does not exist.
+var errNoTimeline = errors.New("no timeline yet")
+
+// legacySnapshotHint is the one-line hint for a state directory that holds
+// an earlier version's JSONL snapshot and no SQLite store.
+func legacySnapshotHint(state, db string) string {
+	return fmt.Sprintf("%s holds a JSONL timeline from an earlier version and %s does not exist yet: run `simple-change db import --from %s` once to move it into the SQLite store, or pass --db jsonl to keep using the JSONL file", state, db, state)
+}
+
+// openDB opens the database timeline store the flags name: the URL in --db
+// or SIMPLE_CHANGE_DATABASE_URL, else the default SQLite file. It returns
+// nil for --db jsonl: the command then keeps its timeline in the JSONL
+// snapshot, as earlier versions did. The URL's scheme picks the backend:
+// sqlite: is the SQLite file it names, anything else is Postgres (a
+// postgres:// URL or a key=value string). A store named by URL must have a
+// current schema: commands never migrate it, so the role they run as needs
+// no DDL rights. The default file is SimpleChange's own: a writing command
+// creates it (mode 0600, directory 0700) and migrates it. The URL is never
+// logged; errors come redacted.
+func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
+	t := resolveStore(c, getenv)
+	if t.jsonl {
 		return nil, nil
 	}
 	cfg, err := loadConfig(c.config)
 	if err != nil {
 		return nil, err
 	}
-	d, err := e.connect(cfg, c.telemetry, raw, 0, false)
+	if t.isDefault() {
+		return e.openDefault(cfg, c, t.path, mode)
+	}
+	d, err := e.connect(cfg, c.telemetry, t.raw, 0, false)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := d.CheckSchema(e.ctx); err != nil {
 		d.Close()
 		return nil, err
+	}
+	return d, nil
+}
+
+// openDefault opens the default SQLite store at path.
+func (e *env) openDefault(cfg config.Config, c *common, path string, mode openMode) (dbStore, error) {
+	e.defaultStore = true
+	_, err := os.Stat(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return nil, err
+	}
+	if missing && mode != openImport {
+		if fi, err := os.Stat(c.state); err == nil && fi.Mode().IsRegular() {
+			return nil, errors.New(legacySnapshotHint(c.state, path))
+		}
+	}
+	if mode == openRead {
+		if missing {
+			return nil, fmt.Errorf("%w: %s does not exist. Ingest CloudTrail first: `simple-change timeline ingest --in <file or directory>`, or `simple-change backfill ... --out - | simple-change timeline ingest --in -`", errNoTimeline, path)
+		}
+		d, err := e.connectSQLite(cfg, c.telemetry, path, false)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := d.CheckSchema(e.ctx); err != nil {
+			d.Close()
+			return nil, err
+		}
+		return d, nil
+	}
+	// Creating and migrating the file is serialized across processes by a
+	// lock beside it: two first ingests at once would otherwise both apply
+	// the first migration, and the second would fail on its CREATE TABLE.
+	// The directory is made first, owner-only, before the lock would make it
+	// with the lock's default mode.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	unlock, err := lockState(e.ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	_, err = os.Stat(path)
+	missing = errors.Is(err, os.ErrNotExist)
+	d, err := e.connectSQLite(cfg, c.telemetry, path, true)
+	if err != nil {
+		return nil, err
+	}
+	// A current schema needs no write; anything older is brought up to date.
+	if _, err := d.CheckSchema(e.ctx); err != nil {
+		if !errors.Is(err, sqlitestore.ErrSchemaBehind) {
+			d.Close()
+			return nil, err
+		}
+		if _, err := d.Migrate(e.ctx); err != nil {
+			d.Close()
+			return nil, err
+		}
+	}
+	if missing {
+		e.log.Info("created the timeline store", "path", path)
 	}
 	return d, nil
 }
@@ -79,11 +215,7 @@ func (e *env) connect(cfg config.Config, telemetryFlag, raw string, migrateLock 
 	path, err := sqlitestore.ParseURL(raw)
 	switch {
 	case err == nil:
-		e.backend = telemetryBackendSQLite
-		if telemetryFlag != "off" && e.sqlTel == nil {
-			e.sqlTel = &sqlitestore.Telemetry{}
-		}
-		d, err := sqlitestore.Open(e.ctx, path, sqlitestore.Options{MaxConns: int(cfg.Database.Conns()), Tel: e.sqlTel, Create: create})
+		d, err := e.connectSQLite(cfg, telemetryFlag, path, create)
 		if err != nil { // never a typed nil in the interface
 			return nil, err
 		}
@@ -102,12 +234,22 @@ func (e *env) connect(cfg config.Config, telemetryFlag, raw string, migrateLock 
 	return d, nil
 }
 
-// openStore opens the timeline store a reading command uses: Postgres when
-// a database URL is set, else the snapshot at --state. Entity reads are
-// timed into the run's store counters either way.
+// connectSQLite opens the SQLite file at path, without checking its schema;
+// create lets a missing file be created.
+func (e *env) connectSQLite(cfg config.Config, telemetryFlag, path string, create bool) (*sqlitestore.DB, error) {
+	e.backend = telemetryBackendSQLite
+	if telemetryFlag != "off" && e.sqlTel == nil {
+		e.sqlTel = &sqlitestore.Telemetry{}
+	}
+	return sqlitestore.Open(e.ctx, path, sqlitestore.Options{MaxConns: int(cfg.Database.Conns()), Tel: e.sqlTel, Create: create})
+}
+
+// openStore opens the timeline store a reading command uses: the database
+// store (openDB), or the snapshot at --state with --db jsonl. Entity reads
+// are timed into the run's store counters either way.
 func (e *env) openStore(c *common) (store.Store, func(), error) {
 	e.newStoreTel(c)
-	d, err := e.openDB(c)
+	d, err := e.openDB(c, openRead)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -167,7 +167,7 @@ type AttribLine struct {
 	Telemetry     map[string]map[string]uint64 `json:"telemetry"`
 	Passed        bool                         `json:"passed"`
 	Failures      []string                     `json:"failures"`
-	// StoreBackend is the store attribution read: jsonl or postgres.
+	// StoreBackend is the store attribution read: sqlite, jsonl or postgres.
 	StoreBackend string `json:"store_backend"`
 }
 

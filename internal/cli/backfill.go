@@ -171,11 +171,16 @@ func runBackfill(e *env, o any) (err error) {
 	}
 
 	// Store mode (ADR-0008): a database URL makes backfill write straight to
-	// the database (Postgres or SQLite), saving each stream's read position in the batch transaction so
-	// a rerun resumes. No URL keeps pipe mode (JSONL to --out), below.
-	db, err := e.openDB(&opts.common)
-	if err != nil {
-		return err
+	// the database (Postgres or SQLite), saving each stream's read position
+	// in the batch transaction so a rerun resumes. With no URL (or --db
+	// jsonl), backfill stays in pipe mode (JSONL to --out), below, so
+	// `backfill --out - | timeline ingest --in -` keeps working; ingest then
+	// writes the default store.
+	var db dbStore
+	if t := resolveStore(&opts.common, getenv); !t.isDefault() && !t.jsonl {
+		if db, err = e.openDB(&opts.common, openRead); err != nil {
+			return err
+		}
 	}
 	if db != nil {
 		defer db.Close()
@@ -217,6 +222,7 @@ func runBackfill(e *env, o any) (err error) {
 		return e.pruneSessions(&opts.common, opts.sessionGrace, db, opts.org)
 	}
 
+	e.backend = "none" // pipe mode: the records go to --out, into no store
 	w, closeOut, err := openOutput(opts.out, e.stdout)
 	if err != nil {
 		return err

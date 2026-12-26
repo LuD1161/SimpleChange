@@ -6,10 +6,12 @@
 // the repository's synthetic CloudTrail fixtures as LookupEvents pages, so the
 // run covers every attribution category without a real AWS account.
 //
-// It runs twice: on a SQLite file, always, and on Postgres, which needs a
-// server (SIMPLE_CHANGE_TEST_DATABASE_URL, as the other integration tests)
-// and skips without one, unless SIMPLE_CHANGE_E2E_REQUIRED is set, as CI sets
-// it, in which case a missing database fails the run. Both must give the
+// It runs three times: on the default store (no database configured:
+// backfill pipes into `timeline ingest`, which creates the SQLite file), on
+// a SQLite file named by URL, and on Postgres, which needs a server
+// (SIMPLE_CHANGE_TEST_DATABASE_URL, as the other integration tests) and
+// skips without one, unless SIMPLE_CHANGE_E2E_REQUIRED is set, as CI sets
+// it, in which case a missing database fails the run. All must give the
 // same counts.
 package e2e
 
@@ -282,10 +284,18 @@ func TestBackfillAttributeServe(t *testing.T) {
 	backfillAttributeServe(t, freshDatabase(t), "postgres")
 }
 
-// TestBackfillAttributeServeSQLite is the same flow on a SQLite file
-// (ADR-0006): the same commands, the same counts.
+// TestBackfillAttributeServeSQLite is the same flow on a SQLite file named
+// by URL (ADR-0006): the same commands, the same counts.
 func TestBackfillAttributeServeSQLite(t *testing.T) {
 	backfillAttributeServe(t, "sqlite://"+filepath.Join(t.TempDir(), "e2e.db"), "sqlite")
+}
+
+// TestBackfillAttributeServeDefault is the flow a new user runs, with no
+// database configured: backfill pipes JSONL into `timeline ingest`, which
+// creates the default SQLite store (no `db migrate`), and every later
+// command finds it there. The same counts again.
+func TestBackfillAttributeServeDefault(t *testing.T) {
+	backfillAttributeServe(t, "", "sqlite")
 }
 
 func backfillAttributeServe(t *testing.T, dbURL, backend string) {
@@ -338,12 +348,23 @@ func backfillAttributeServe(t *testing.T, dbURL, backend string) {
 	}
 	common := []string{"--org", org, "--telemetry", tel, "--state", filepath.Join(work, "state", "timeline.jsonl"), "--config", cfg}
 
-	// 1. Schema.
-	runBin(t, work, env, "db", "migrate", "--telemetry", tel, "--config", cfg)
-
-	// 2. Backfill through the SDK from the stub into the database (store mode).
-	runBin(t, work, env, append([]string{"backfill", "--role-arn", roleArn, "--external-id", externalID,
-		"--account", account, "--region", "us-west-2", "--days", fmt.Sprint(days), "--tps", "1000"}, common...)...)
+	backfill := append([]string{"backfill", "--role-arn", roleArn, "--external-id", externalID,
+		"--account", account, "--region", "us-west-2", "--days", fmt.Sprint(days), "--tps", "1000"}, common...)
+	if dbURL != "" {
+		// 1. Schema.
+		runBin(t, work, env, "db", "migrate", "--telemetry", tel, "--config", cfg)
+		// 2. Backfill through the SDK from the stub into the database (store mode).
+		runBin(t, work, env, backfill...)
+	} else {
+		// 1-2. No database configured: backfill writes JSONL (pipe mode) and
+		// ingest creates the default store and writes it.
+		raw := filepath.Join(work, "backfill.jsonl")
+		runBin(t, work, env, append(backfill, "--out", raw)...)
+		runBin(t, work, env, append([]string{"timeline", "ingest", "--in", raw}, common...)...)
+		if _, err := os.Stat(filepath.Join(work, "state", "simplechange.db")); err != nil {
+			t.Fatalf("default store not created: %v", err)
+		}
+	}
 
 	assumes := stub.Assumes()
 	if len(assumes) != 1 || assumes[0].Get("RoleArn") != roleArn || assumes[0].Get("ExternalId") != externalID {
@@ -370,9 +391,18 @@ func backfillAttributeServe(t *testing.T, dbURL, backend string) {
 	}
 	sums := readSummaries(t, tel)
 	bf := sums[len(sums)-1]
+	wantBackfillStore := backend
+	if dbURL == "" {
+		bf = sums[len(sums)-2]
+		wantBackfillStore = "none" // pipe mode writes no store
+		ing := sums[len(sums)-1]
+		if ing.Run.Command != "timeline ingest" || ing.Error != "" || ing.Store["backend"] != backend || ing.Store["default_store"] != true {
+			t.Fatalf("ingest summary: command %q error %q store %v; want the default %s store", ing.Run.Command, ing.Error, ing.Store, backend)
+		}
+	}
 	bfTel, _ := bf.Store["backfill"].(map[string]any)
-	if bf.Run.Command != "backfill" || bf.Error != "" || bfTel["events"] != float64(served) || bf.Store["backend"] != backend {
-		t.Fatalf("backfill summary: command %q error %q events %v backend %v; want %d events on %s", bf.Run.Command, bf.Error, bfTel["events"], bf.Store["backend"], served, backend)
+	if bf.Run.Command != "backfill" || bf.Error != "" || bfTel["events"] != float64(served) || bf.Store["backend"] != wantBackfillStore {
+		t.Fatalf("backfill summary: command %q error %q events %v backend %v; want %d events on %s", bf.Run.Command, bf.Error, bfTel["events"], bf.Store["backend"], served, wantBackfillStore)
 	}
 
 	// 3. Attribution of everything stored.

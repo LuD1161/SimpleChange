@@ -77,8 +77,9 @@ jobs:
           awk -v t="$total" -v m="$COVERAGE_MIN" 'BEGIN { if (t + 0 < m + 0) { print "coverage " t "% is under the " m "% gate"; exit 1 } }'
       # Milestone 1 without an AWS account (e2e-tests/): the built binary
       # backfills from a local STS and CloudTrail stand-in into this job's
-      # Postgres, attributes, and serves the API; the test pins the count per
-      # attribution category. REQUIRED makes a missing database a failure,
+      # Postgres, into a SQLite file, and, with no database configured, pipes
+      # into `timeline ingest` on the default store; then it attributes and
+      # serves the API. The test pins the count per attribution category. REQUIRED makes a missing database a failure,
       # never a silent skip.
       - name: End-to-end (fake AWS API, backfill, attribution, API)
         env:
@@ -97,15 +98,17 @@ jobs:
   # self-asserted/missing actor link); `make harness-attribution` scores the
   # attribution labels (ClickOps, planned-in-code, per rule). Bump
   # SIMPLE_EVENTS_VERSION deliberately. The matrix runs it twice: on the
-  # JSONL snapshot, and on a SQLite file (ADR-0006), so both stores are held
-  # to the same truth. The SQLite tests of the `go` job need no service.
+  # default store (no database URL: a SQLite file each run creates, as a
+  # user's first ingest does, ADR-0006) and on the JSONL snapshot (--db
+  # jsonl), so both stores are held to the same truth. The SQLite tests of
+  # the `go` job need no service.
   harness:
     name: harness (${{ matrix.store }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        store: [jsonl, sqlite]
+        store: [sqlite, jsonl]
     env:
       # Pinned to a SimpleEvents commit, not the v0.3.1 tag (Dec 12): that tag
       # predates the access-key entity, the three verbs, and the related/after
@@ -121,12 +124,9 @@ jobs:
           go-version-file: go.mod
       - name: Install pinned SimpleEvents (CI-time test tool)
         run: go install github.com/LuD1161/SimpleEvents/cmd/simple-events@${SIMPLE_EVENTS_VERSION}
-      - name: "SQLite store: create the database file"
-        if: matrix.store == 'sqlite'
-        run: |
-          url="sqlite://$RUNNER_TEMP/harness.db"
-          go run ./cmd/simple-change db migrate --db "$url" --telemetry off
-          echo "SIMPLE_CHANGE_DATABASE_URL=$url" >> "$GITHUB_ENV"
+      - name: "JSONL store: select the snapshot"
+        if: matrix.store == 'jsonl'
+        run: echo "SIMPLE_CHANGE_DATABASE_URL=jsonl" >> "$GITHUB_ENV"
       # Before any scoring run: the truth SimpleEvents declares per call
       # (provider schema `change:`) must agree with SimpleChange's rules. The
       # schemas are read from the module source `go install` just fetched.

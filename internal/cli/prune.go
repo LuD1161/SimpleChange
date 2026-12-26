@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/config"
@@ -26,16 +24,16 @@ func dbPruneCommand() *Command {
 		Summary: "Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). " +
 			"Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. " +
 			"On SQLite (sqlite:///path.db) it deletes the same rows by time in one transaction, then runs PRAGMA incremental_vacuum so the file shrinks. " +
-			"Without a database URL it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.",
+			"Without a database URL it prunes the default SQLite store, simplechange.db in the directory of --state; with --db jsonl it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.",
 		Example: pgstore.URLEnv + "=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune --yes",
 		flags: func(fs *flag.FlagSet) any {
 			o := &dbPruneOpts{}
 			// The common flags but --org: a monthly partition holds every
 			// org's rows, so retention covers the whole store.
-			fs.StringVar(&o.state, "state", DefaultState, "timeline snapshot file (JSONL) pruned when no database URL is set; --yes locks <state>.lock while it rewrites it")
+			fs.StringVar(&o.state, "state", DefaultState, "state file: with no database URL the default store simplechange.db in its directory is pruned; with --db jsonl this JSONL snapshot is, and --yes locks <state>.lock while it rewrites it")
 			fs.StringVar(&o.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 			fs.StringVar(&o.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
-			fs.StringVar(&o.db, "db", "", "database URL (postgres://... or sqlite:///path.db); overrides "+pgstore.URLEnv+". With either set, that database is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+			fs.StringVar(&o.db, "db", "", "database URL (postgres://... or sqlite:///path.db), or jsonl for the JSONL snapshot at --state; overrides "+pgstore.URLEnv+". With neither set, the default SQLite store is pruned. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): retention.months sets the window, and the database keys tune the connection. A missing default file means no config")
 			fs.IntVar(&o.months, "months", -1, "retention window in whole months for this run, overriding retention.months; 0 prunes nothing")
 			fs.BoolVar(&o.yes, "yes", false, "drop: without it the command only prints what it would drop")
@@ -69,22 +67,16 @@ func runDBPrune(e *env, o any) (err error) {
 	e.prune["window_start_unix"] = uint64(start.Unix())
 	began := time.Now()
 	var res store.PruneResult
-	raw, err := pgstore.ResolveURL(opts.db, os.Getenv)
-	switch {
-	case errors.Is(err, pgstore.ErrNoURL):
+	if resolveStore(&opts.common, getenv).jsonl {
 		e.backend = "jsonl"
 		res, err = pruneSnapshot(e, opts, start)
-	default:
+	} else {
 		_, lockWait := cfg.Database.Timeouts()
 		var d dbStore
-		d, err = e.connect(cfg, opts.telemetry, raw, 0, false)
-		if err != nil {
+		if d, err = e.openDB(&opts.common, openRead); err != nil {
 			return err
 		}
 		defer d.Close()
-		if _, err = d.CheckSchema(e.ctx); err != nil {
-			return err
-		}
 		res, err = d.Prune(e.ctx, start, opts.yes, lockWait)
 	}
 	e.prune["duration_us"] = uint64(time.Since(began).Microseconds())
