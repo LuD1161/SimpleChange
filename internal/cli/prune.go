@@ -25,6 +25,7 @@ func dbPruneCommand() *Command {
 		Name: "db prune",
 		Summary: "Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). " +
 			"Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. " +
+			"On SQLite (sqlite:///path.db) it deletes the same rows by time in one transaction, then runs PRAGMA incremental_vacuum so the file shrinks. " +
 			"Without a database URL it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.",
 		Example: pgstore.URLEnv + "=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune --yes",
 		flags: func(fs *flag.FlagSet) any {
@@ -34,7 +35,7 @@ func dbPruneCommand() *Command {
 			fs.StringVar(&o.state, "state", DefaultState, "timeline snapshot file (JSONL) pruned when no database URL is set; --yes locks <state>.lock while it rewrites it")
 			fs.StringVar(&o.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 			fs.StringVar(&o.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
-			fs.StringVar(&o.db, "db", "", "Postgres URL; overrides "+pgstore.URLEnv+". With either set, the Postgres store is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+			fs.StringVar(&o.db, "db", "", "database URL (postgres://... or sqlite:///path.db); overrides "+pgstore.URLEnv+". With either set, that database is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): retention.months sets the window, and the database keys tune the connection. A missing default file means no config")
 			fs.IntVar(&o.months, "months", -1, "retention window in whole months for this run, overriding retention.months; 0 prunes nothing")
 			fs.BoolVar(&o.yes, "yes", false, "drop: without it the command only prints what it would drop")
@@ -74,13 +75,9 @@ func runDBPrune(e *env, o any) (err error) {
 		e.backend = "jsonl"
 		res, err = pruneSnapshot(e, opts, start)
 	default:
-		e.backend = telemetryBackendPostgres
-		if opts.telemetry != "off" {
-			e.pgTel = &pgstore.Telemetry{}
-		}
-		connect, lockWait := cfg.Database.Timeouts()
-		var d *pgstore.DB
-		d, err = pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: cfg.Database.Conns(), ConnectTimeout: connect, Tel: e.pgTel})
+		_, lockWait := cfg.Database.Timeouts()
+		var d dbStore
+		d, err = e.connect(cfg, opts.telemetry, raw, 0, false)
 		if err != nil {
 			return err
 		}

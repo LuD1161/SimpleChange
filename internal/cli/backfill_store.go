@@ -13,7 +13,6 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/ingest"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
-	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -33,17 +32,17 @@ type backfillCursor struct {
 }
 
 // backfillStore is backfill's store-mode writer: it normalizes each page of raw
-// CloudTrail records and writes them with the stream's cursor in one Postgres
-// transaction (pgstore.ReplaceEventsCursor), so a page's rows and the read
+// CloudTrail records and writes them with the stream's cursor in one database
+// transaction (store.Cursors.ReplaceEventsCursor), so a page's rows and the read
 // position it reached commit together. Coverage is claimed from the records'
 // eventTime spans, as file ingest does, once the run completes.
 //
 // Regions run concurrently, so Page and the normalizer are called from several
 // goroutines at once; the normalizer holds no mutable state, and the span map
-// is guarded. Writes for one organisation serialize at the store's per-org
-// advisory lock.
+// is guarded. Writes for one organisation serialize at the store's write lock
+// (Postgres: the per-org advisory lock; SQLite: the database's one writer).
 type backfillStore struct {
-	db   *pgstore.DB
+	db   dbStore
 	norm *normalize.Normalizer
 	org  string
 	now  func() time.Time
@@ -53,7 +52,7 @@ type backfillStore struct {
 	spans map[timeline.Stream][2]time.Time
 }
 
-func newBackfillStore(db *pgstore.DB, norm *normalize.Normalizer, org string, now func() time.Time, tel *telemetry.Store) *backfillStore {
+func newBackfillStore(db dbStore, norm *normalize.Normalizer, org string, now func() time.Time, tel *telemetry.Store) *backfillStore {
 	return &backfillStore{db: db, norm: norm, org: org, now: now, tel: tel, spans: map[timeline.Stream][2]time.Time{}}
 }
 
@@ -104,7 +103,7 @@ func (s *backfillStore) write(ctx context.Context, scope, src string, raw [][]by
 	if err != nil {
 		return err
 	}
-	cur := pgstore.Cursor{OrgID: s.org, Source: timeline.SourceCloudTrail, Scope: scope, Cursor: string(val), UpdatedAt: s.now()}
+	cur := store.Cursor{OrgID: s.org, Source: timeline.SourceCloudTrail, Scope: scope, Cursor: string(val), UpdatedAt: s.now()}
 	start := time.Now()
 	if _, err := s.db.ReplaceEventsCursor(ctx, batch, cur); err != nil {
 		return fmt.Errorf("backfill: %w", err)

@@ -12,8 +12,8 @@ Usage:
   simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change timeline raw     Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3).
-  simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
-  simple-change db migrate       Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary.
+  simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
+  simple-change db migrate       Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing).
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
   simple-change backfill         Pull the last 90 days of CloudTrail into the timeline, newest first.
   simple-change version          print the build version and rule-set version
@@ -31,17 +31,17 @@ simple-events generate --out - | simple-change timeline ingest --in -
 
 ```text
   -batch-size int
-    	events written to the store per batch; on Postgres each batch is one transaction (default 500)
+    	events written to the store per batch; on a database each batch is one transaction (default 500)
   -checkpoint duration
     	with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130
   -checkpoint-records int
     	with --in -: also save after this many records; 0 turns it off
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -in value
     	input file, directory (read recursively: .json, .jsonl, optionally .gz; CloudTrail-Digest skipped), or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
   -late-grace duration
@@ -78,11 +78,11 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -at string
     	show the incarnation holding the row at this RFC 3339 time (a stable link)
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -entity string
     	subject as the source names it, for example an ARN (required)
   -event string
@@ -114,11 +114,11 @@ simple-change timeline export --out pred.jsonl
 
 ```text
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
   -out string
@@ -139,11 +139,11 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
 
 ```text
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
   -out string
@@ -168,11 +168,11 @@ simple-change timeline find --fp fp:3f9c
 
 ```text
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -fp string
     	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
   -org string
@@ -193,11 +193,11 @@ simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
 
 ```text
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -event string
     	CloudTrail eventID, as timeline show --verbose or the change page prints it (required)
   -json
@@ -212,7 +212,7 @@ simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
 
 ## simple-change serve
 
-Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from Postgres when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
+Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
 
 ```bash
 simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained
@@ -224,11 +224,11 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
   -backfill-days int
     	days of history the backfill reads; progress is measured against this window (default 90)
   -config string
-    	config file (docs/config.md): the database keys tune the Postgres connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in Postgres (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -min-confidence string
     	lowest attribution confidence that counts as explained: low, medium or high (default "medium")
   -org string
@@ -247,7 +247,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
 
 ## simple-change db migrate
 
-Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary. Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).
+Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing). Applies only what is missing, so a re-run changes nothing. On Postgres, run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md, docs/sqlite.md).
 
 ```bash
 SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate
@@ -259,14 +259,14 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db string
-    	Postgres URL; overrides SIMPLE_CHANGE_DATABASE_URL. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
 
 ## simple-change db prune
 
-Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. Without a database URL it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.
+Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. On SQLite (sqlite:///path.db) it deletes the same rows by time in one transaction, then runs PRAGMA incremental_vacuum so the file shrinks. Without a database URL it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.
 
 ```bash
 SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune --yes
@@ -278,7 +278,7 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db string
-    	Postgres URL; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the Postgres store is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With either set, that database is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -months int
     	retention window in whole months for this run, overriding retention.months; 0 prunes nothing (default -1)
   -state string
@@ -301,13 +301,13 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
   -account string
     	the 12-digit AWS account id being backfilled; recorded in each ingest cursor's scope (required)
   -config string
-    	config file (docs/config.md): its database keys tune the Postgres connection in store mode. A missing default file means no config (default ".simple-change/config.json")
+    	config file (docs/config.md): its database keys tune the database connection in store mode. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
   -days int
     	how many days back to walk (default 90)
   -db simple-change db migrate
-    	Postgres URL of the timeline store; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, backfill writes straight to Postgres (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run simple-change db migrate first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL of the timeline store (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With either set, backfill writes straight to the database (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run simple-change db migrate first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -external-id string
     	the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history
   -org string
@@ -323,7 +323,7 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
   -source string
     	where to read history from: auto reads a trail's log files from S3 when CloudTrail reports a trail that delivers to S3 (or --trail-bucket names one) and its newest file in the window can be read, and otherwise walks LookupEvents; trail requires the S3 files and fails without them; lookup always walks LookupEvents (default "auto")
   -state string
-    	in store mode, only locates the fingerprint key (its directory); the timeline itself lives in Postgres (default ".simple-change/timeline.jsonl")
+    	in store mode, only locates the fingerprint key (its directory); the timeline itself lives in the database (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -tps float

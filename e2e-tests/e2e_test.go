@@ -1,14 +1,16 @@
 // Package e2e runs SimpleChange end to end the way a user does, with the
 // built binary: `backfill` reads CloudTrail through the real AWS SDK from a
 // local stand-in for STS and CloudTrail (internal/awsstub, reached through
-// AWS_ENDPOINT_URL) into Postgres, `timeline attribute` attributes what was
+// AWS_ENDPOINT_URL) into a database store, `timeline attribute` attributes what was
 // stored, and `serve` answers the Unexplained changes API. The stand-in serves
 // the repository's synthetic CloudTrail fixtures as LookupEvents pages, so the
 // run covers every attribution category without a real AWS account.
 //
-// It needs a Postgres server (SIMPLE_CHANGE_TEST_DATABASE_URL, as the other
-// integration tests) and skips without one, unless SIMPLE_CHANGE_E2E_REQUIRED
-// is set, as CI sets it, in which case a missing database fails the run.
+// It runs twice: on a SQLite file, always, and on Postgres, which needs a
+// server (SIMPLE_CHANGE_TEST_DATABASE_URL, as the other integration tests)
+// and skips without one, unless SIMPLE_CHANGE_E2E_REQUIRED is set, as CI sets
+// it, in which case a missing database fails the run. Both must give the
+// same counts.
 package e2e
 
 import (
@@ -277,8 +279,17 @@ var servingRe = regexp.MustCompile(`serving http://([^/\s]+)/unexplained`)
 // TestBackfillAttributeServe is the milestone-1 flow with no AWS account:
 // fake AWS API, backfill into Postgres, attribution, API.
 func TestBackfillAttributeServe(t *testing.T) {
+	backfillAttributeServe(t, freshDatabase(t), "postgres")
+}
+
+// TestBackfillAttributeServeSQLite is the same flow on a SQLite file
+// (ADR-0006): the same commands, the same counts.
+func TestBackfillAttributeServeSQLite(t *testing.T) {
+	backfillAttributeServe(t, "sqlite://"+filepath.Join(t.TempDir(), "e2e.db"), "sqlite")
+}
+
+func backfillAttributeServe(t *testing.T, dbURL, backend string) {
 	started := time.Now()
-	dbURL := freshDatabase(t)
 	work := t.TempDir()
 
 	events, oldest := fixtureEvents(t)
@@ -330,7 +341,7 @@ func TestBackfillAttributeServe(t *testing.T) {
 	// 1. Schema.
 	runBin(t, work, env, "db", "migrate", "--telemetry", tel, "--config", cfg)
 
-	// 2. Backfill through the SDK from the stub into Postgres (store mode).
+	// 2. Backfill through the SDK from the stub into the database (store mode).
 	runBin(t, work, env, append([]string{"backfill", "--role-arn", roleArn, "--external-id", externalID,
 		"--account", account, "--region", "us-west-2", "--days", fmt.Sprint(days), "--tps", "1000"}, common...)...)
 
@@ -360,8 +371,8 @@ func TestBackfillAttributeServe(t *testing.T) {
 	sums := readSummaries(t, tel)
 	bf := sums[len(sums)-1]
 	bfTel, _ := bf.Store["backfill"].(map[string]any)
-	if bf.Run.Command != "backfill" || bf.Error != "" || bfTel["events"] != float64(served) {
-		t.Fatalf("backfill summary: command %q error %q events %v; want %d events", bf.Run.Command, bf.Error, bfTel["events"], served)
+	if bf.Run.Command != "backfill" || bf.Error != "" || bfTel["events"] != float64(served) || bf.Store["backend"] != backend {
+		t.Fatalf("backfill summary: command %q error %q events %v backend %v; want %d events on %s", bf.Run.Command, bf.Error, bfTel["events"], bf.Store["backend"], served, backend)
 	}
 
 	// 3. Attribution of everything stored.

@@ -33,9 +33,10 @@ generate-check:
 # one line to out/timeline-score.jsonl. Needs a simple-events binary with
 # score-timeline: make harness SIMPLE_EVENTS_BIN=/path/to/simple-events
 # (a relative path is made absolute here, since go test runs in the package).
-# With SIMPLE_CHANGE_DATABASE_URL set (a migrated database; the runtime role
-# is enough) both harness targets ingest into and score from Postgres, each
-# ingest under an org of its own, and the score lines say store_backend.
+# With SIMPLE_CHANGE_DATABASE_URL set (a migrated database; on Postgres the
+# runtime role is enough, and sqlite:///abs/path.db selects a SQLite file)
+# the harness targets ingest into and score from that store, each ingest
+# under an org of its own, and the score lines say store_backend.
 harness:
 	SIMPLE_EVENTS_BIN=$(if $(SIMPLE_EVENTS_BIN),$(abspath $(SIMPLE_EVENTS_BIN))) go test -count=1 -v -run TestTimelineTruth ./internal/harness
 

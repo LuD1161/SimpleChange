@@ -1,6 +1,6 @@
 # Postgres store
 
-SimpleChange can keep its state in Postgres ([ADR-0005](adr/0005-postgres-store.md)): connected AWS accounts, per-stream ingest cursors, the per-organisation store generation, and the timeline itself (rows, STS sessions and coverage). When a database URL is set, `timeline ingest`, `show`, `export`, `attribute`, `find` and `serve` read and write the timeline in Postgres; without one they use the JSONL snapshot (`.simple-change/timeline.jsonl`) as before. Both give the same results for the same inputs: the store tests run against both, and a test checks that exports and attribution are byte-identical. Postgres 15 or later is expected.
+SimpleChange can keep its state in Postgres ([ADR-0005](adr/0005-postgres-store.md)): connected AWS accounts, per-stream ingest cursors, the per-organisation store generation, and the timeline itself (rows, STS sessions and coverage). When a database URL is set, `timeline ingest`, `show`, `export`, `attribute`, `find` and `serve` read and write the timeline in Postgres; without one they use the JSONL snapshot (`.simple-change/timeline.jsonl`) as before. Both give the same results for the same inputs: the store tests run against both, and a test checks that exports and attribution are byte-identical. Postgres 15 or later is expected. A single-file alternative with the same tables and results is the [SQLite store](sqlite.md), selected by a `sqlite:` URL.
 
 ## The database URL
 
