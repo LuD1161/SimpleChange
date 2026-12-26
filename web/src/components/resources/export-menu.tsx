@@ -34,7 +34,7 @@ export function ExportMenu({ viewQuery, total }: { viewQuery: string; total: num
   const item = "flex cursor-default items-center justify-between gap-6 rounded-lg px-2.5 py-1.5 text-sm outline-none data-[highlighted]:bg-muted";
   return (
     <Menu.Root>
-      <Menu.Trigger className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-sm text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground [&_svg]:size-4">
+      <Menu.Trigger className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl whitespace-nowrap border border-border bg-card px-3 text-sm text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground [&_svg]:size-4">
         <Download aria-hidden /> <span className="hidden sm:inline">Export CSV</span><span className="sr-only sm:hidden">Export CSV</span> <ChevronDown className="size-3.5" />
       </Menu.Trigger>
       <Menu.Portal>

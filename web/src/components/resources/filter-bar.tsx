@@ -37,7 +37,7 @@ const facets: FacetDef[] = [
 ];
 
 const pill =
-  "inline-flex h-8 items-center gap-1.5 rounded-xl border px-3 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-ring";
+  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl whitespace-nowrap border px-3 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-ring";
 
 function FacetDropdown({ def, filters, update }: { def: FacetDef; filters: ResourceFilters; update: (p: ParamPatch) => void }) {
   const [open, setOpen] = useState(false);

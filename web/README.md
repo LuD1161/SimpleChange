@@ -12,6 +12,7 @@ bun run build               # tsc strict, then the build into ../internal/server
 bun run lint                # eslint (no `any`, React hooks rules)
 bun run check-schemas       # the server's recorded answers parse with src/api/schemas.ts
 bun test                    # URL state round trip (src/lib/url.test.ts)
+E2E_BASE=http://127.0.0.1:8080 bun run e2e   # browser tests against a running serve (Chrome at E2E_CHROME, default /usr/bin/google-chrome); E2E_SHOTS=<dir> saves resize screenshots
 ```
 
 Run `simple-change serve` in another terminal for `bun run dev`, or rebuild the binary (`go build ./cmd/simple-change`) after `bun run build` to see the embedded build. Commit the build with the source: CI rebuilds it from `bun.lock` and fails if it differs. `make web` and `make web-check` (repository root) do the same.

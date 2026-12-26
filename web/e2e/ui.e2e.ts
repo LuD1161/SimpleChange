@@ -35,7 +35,15 @@ interface View {
 async function settled(page: Page) {
   await page.waitForLoadState("networkidle");
   await page.waitForFunction(() => !document.querySelector("table")?.className.includes("opacity-60") && !document.querySelector("[aria-busy=true]"));
-  await page.waitForTimeout(120);
+  // The chart draws after its lazy chunk loads; wait for a stable bar count.
+  let last = -1;
+  let stable = 0;
+  for (let i = 0; i < 40 && stable < 3; i++) {
+    const bars = await page.locator(".recharts-bar-rectangle").count();
+    stable = bars === last ? stable + 1 : 0;
+    last = bars;
+    await page.waitForTimeout(150);
+  }
 }
 
 async function view(page: Page): Promise<View> {
@@ -120,18 +128,27 @@ async function urlState(browser: Browser) {
     check(`copied link restores the view after ${name}`, same(a, c), diff(a, c));
     await ctx2.close();
   }
-  // Back through every step, then forward again.
+  // Back through every step, then forward again. A step that toggled two
+  // values made two history entries, so step until the step's address.
+  const travel = async (dir: "back" | "forward", want: View) => {
+    for (let n = 0; n < 4; n++) {
+      if (dir === "back") await page.goBack({ waitUntil: "networkidle" });
+      else await page.goForward({ waitUntil: "networkidle" });
+      if (new URL(page.url()).pathname + new URL(page.url()).search === want.url) break;
+    }
+    return view(page);
+  };
   for (let i = history.length - 2; i >= 0; i--) {
-    await page.goBack({ waitUntil: "networkidle" });
-    const v = await view(page);
     const want = history[i];
-    if (want) check(`back to step ${i}`, same(v, want), diff(v, want));
+    if (!want) continue;
+    const v = await travel("back", want);
+    check(`back to step ${i}`, same(v, want), diff(v, want));
   }
   for (let i = 1; i < history.length; i++) {
-    await page.goForward({ waitUntil: "networkidle" });
-    const v = await view(page);
     const want = history[i];
-    if (want) check(`forward to step ${i}`, same(v, want), diff(v, want));
+    if (!want) continue;
+    const v = await travel("forward", want);
+    check(`forward to step ${i}`, same(v, want), diff(v, want));
   }
   check("no page errors during URL state steps", errors.length === 0, errors.join(" | "));
   await ctx.close();
@@ -192,6 +209,33 @@ async function twoTabs(browser: Browser) {
   const b2 = await view(b);
   check("another tab's filter changes do not leak into a reload", same(b0, b2), diff(b0, b2));
   check("tab A kept its own state", a1.url.includes("who=nobody") && a1.url.includes("console=1") && !a1.url.includes("sort=name"), a1.url);
+  await ctx.close();
+}
+
+// The export menu downloads every row of the view, in the view's order.
+async function exportCSV(browser: Browser) {
+  const qs = "who=person,nobody&sort=name";
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  await page.goto(`${base}/?${qs}&page=2`, { waitUntil: "networkidle" });
+  await settled(page);
+  const api = (await (await fetch(`${base}/api/v2/resources?${qs}`)).json()) as { items: { subject: string }[]; total: number };
+  await page.locator("button", { hasText: "Export CSV" }).click();
+  const item = page.locator("[role=menuitem]", { hasText: "This view" });
+  check("export menu shows the view's row count", (await item.innerText()).includes(`${api.total} rows`), await item.innerText());
+  const [dl] = await Promise.all([page.waitForEvent("download"), item.click()]);
+  const path = await dl.path();
+  const { readFileSync } = await import("node:fs");
+  const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+  check("exported CSV has a row per resource in the view, not one page", lines.length - 1 === api.total, `${lines.length - 1} vs ${api.total}`);
+  check("exported CSV header is stable", lines[0]?.startsWith("type,type_label,name,arn,subject,account,region,") ?? false, lines[0]);
+  check("exported CSV keeps the view's order", (lines[1] ?? "").includes(api.items[0]?.subject ?? "?"), lines[1]);
+  check("exported file name", /^simplechange-resources-\d{8}-\d{6}\.csv$/.test(dl.suggestedFilename()), dl.suggestedFilename());
+  await page.locator("button", { hasText: "Export CSV" }).click();
+  const [all] = await Promise.all([page.waitForEvent("download"), page.locator("[role=menuitem]", { hasText: "Everything" }).click()]);
+  const meta = (await (await fetch(`${base}/api/v2/meta`)).json()) as { changes: number };
+  const allLines = readFileSync(await all.path(), "utf8").trimEnd().split("\n");
+  check("Everything exports every change", allLines.length - 1 === meta.changes, `${allLines.length - 1} vs ${meta.changes}`);
   await ctx.close();
 }
 
@@ -277,7 +321,7 @@ async function resize(browser: Browser) {
 
 const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME ?? "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const t0 = Date.now();
-for (const [name, suite] of [["url state", urlState], ["bad params", badParams], ["deep links", deepLinks], ["two tabs", twoTabs], ["resize", resize]] as const) {
+for (const [name, suite] of [["url state", urlState], ["bad params", badParams], ["deep links", deepLinks], ["two tabs", twoTabs], ["export", exportCSV], ["resize", resize]] as const) {
   const before = passed + failures.length;
   try {
     await suite(browser);

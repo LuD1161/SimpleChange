@@ -26,10 +26,10 @@ interface Column {
 const columns: Column[] = [
   { key: "type", label: "Type", className: "whitespace-nowrap" },
   { key: "name", label: "Name" },
-  { key: "account", label: "Account", className: "hidden lg:table-cell" },
-  { key: "region", label: "Region", className: "hidden xl:table-cell" },
+  { key: "account", label: "Account", className: "hidden xl:table-cell" },
+  { key: "region", label: "Region", className: "hidden 2xl:table-cell" },
   { key: "last", label: "Last change", className: "whitespace-nowrap" },
-  { key: null, label: "Who", className: "hidden md:table-cell" },
+  { key: null, label: "Who", className: "hidden lg:table-cell" },
   { key: "changes", label: "Changes", numeric: true },
   { key: "unexplained", label: "Unexplained", numeric: true },
 ];
@@ -122,9 +122,9 @@ const ResourceRow = memo(function ResourceRow({ r, prefetch }: { r: Resource; pr
                   className="h-9 cursor-pointer border-b border-border/60 transition-colors duration-150 hover:bg-muted/60"
                 >
                   <td className="px-2 text-xs whitespace-nowrap">
-                    <span className="flex items-center gap-2">
+                    <span className="flex items-center gap-2" title={r.type_label}>
                       <TypeIcon type={r.type} />
-                      <span className="text-muted-foreground">{r.type_label}</span>
+                      <span className="sr-only text-muted-foreground xl:not-sr-only">{r.type_label}</span>
                     </span>
                   </td>
                   <td className="w-full max-w-0 overflow-hidden px-2">
@@ -132,13 +132,13 @@ const ResourceRow = memo(function ResourceRow({ r, prefetch }: { r: Resource; pr
                       <MiddleTruncate value={r.name} max={56} />
                     </Link>
                   </td>
-                  <td className="hidden px-2 font-mono text-xs whitespace-nowrap text-muted-foreground lg:table-cell">
+                  <td className="hidden px-2 font-mono text-xs whitespace-nowrap text-muted-foreground xl:table-cell">
                     <span className="flex items-center gap-1.5">
                       <AccountDot id={r.account} />
                       {r.account}
                     </span>
                   </td>
-                  <td className="hidden px-2 text-xs whitespace-nowrap text-muted-foreground xl:table-cell">
+                  <td className="hidden px-2 text-xs whitespace-nowrap text-muted-foreground 2xl:table-cell">
                     {r.region ?? <span title="The record names no region">—</span>}
                   </td>
                   <td className="px-2 text-xs whitespace-nowrap">
@@ -151,7 +151,7 @@ const ResourceRow = memo(function ResourceRow({ r, prefetch }: { r: Resource; pr
                       </span>
                     </span>
                   </td>
-                  <td className="hidden max-w-56 overflow-hidden px-2 text-xs md:table-cell">
+                  <td className="hidden max-w-48 overflow-hidden px-2 text-xs lg:table-cell">
                     <WhoCell who={r.last_who} />
                   </td>
                   <td className="px-2 text-right tabular-nums">{formatNumber(r.changes)}</td>
