@@ -32,6 +32,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/server"
+	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -365,6 +366,9 @@ type env struct {
 	// backfillTel holds the CloudTrail backfill counters of `backfill`; nil
 	// otherwise. It is folded into the run summary under Store["backfill"].
 	backfillTel map[string]any
+	// sourceTel counts what each input source delivered (ingest's --in,
+	// backfill's LookupEvents or trail reader); nil when telemetry is off.
+	sourceTel *telemetry.Sources
 }
 
 // Usage is the top-level help text.
@@ -586,6 +590,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	}
 	s.Serve = e.serve
 	s.Prune = e.prune
+	s.Sources = e.sourceTel.Snapshot()
 	s.Store = map[string]any{"backend": "jsonl"}
 	if e.backend != "" {
 		s.Store["backend"] = e.backend
@@ -662,11 +667,12 @@ func runIngest(e *env, o any) (err error) {
 	defer func() { e.writeTelemetry(&opts.common, string(mode), tel, nil, err) }()
 	// Directories are listed before the state is opened, so an empty one
 	// fails without touching it.
-	inputs, err := expandInputs(opts.in)
+	inputs, err := source.Paths(opts.in, e.stdin, opts.stdinFormat == "json")
 	if err != nil {
 		return err
 	}
 	e.newStoreTel(&opts.common)
+	e.newSourceTel(&opts.common)
 	db, err := e.openDB(&opts.common, openWrite)
 	if err != nil {
 		return err
@@ -716,7 +722,7 @@ func runIngest(e *env, o any) (err error) {
 		cp = &ingest.Checkpoints{Every: opts.checkpoint, Records: opts.checkpointRecs, Grace: opts.lateGrace,
 			Save: save, Stop: e.ctx.Done()}
 	}
-	err = ingestAll(e, r, inputs, opts.stdinFormat == "json", cp)
+	err = ingestAll(e, r, source.Counted(inputs, e.sourceTel), cp)
 	if errors.Is(err, ingest.ErrInterrupted) {
 		// The last checkpoint is saved already; nothing after it is claimed.
 		where := opts.state
@@ -759,28 +765,16 @@ func runIngest(e *env, o any) (err error) {
 	return nil
 }
 
-// ingestAll reads every input, then finishes the run. With the JSONL
-// store nothing is saved when an input fails: the state on disk stays as it
-// was. With Postgres the batches committed before the failure stay; a
-// rerun deduplicates them, and no coverage is claimed for the failed input.
-// "-" reads stdin, which counts as one input like a file.
-// With cp, stdin is read with checkpoints, and Ctrl-C (the cancelled
-// context) ends it with a last checkpoint instead of discarding it.
-func ingestAll(e *env, r *ingest.Run, paths []string, stdinDocument bool, cp *ingest.Checkpoints) error {
-	for _, path := range paths {
-		var err error
-		if path == "-" {
-			ctx := e.ctx
-			if cp != nil {
-				ctx = context.WithoutCancel(e.ctx)
-			}
-			err = r.Stream(ctx, e.stdin, "stdin", stdinDocument, cp)
-		} else {
-			err = r.File(e.ctx, path)
-		}
-		if err != nil {
-			return err
-		}
+// ingestAll reads every input of src, then finishes the run. With the
+// JSONL store nothing is saved when an input fails: the state on disk stays
+// as it was. With a database the batches committed before the failure stay;
+// a rerun deduplicates them, and no coverage is claimed for the failed
+// input. Stdin counts as one input like a file. With cp, stdin is read with
+// checkpoints, and Ctrl-C (the cancelled context) ends it with a last
+// checkpoint instead of discarding it.
+func ingestAll(e *env, r *ingest.Run, src source.Source, cp *ingest.Checkpoints) error {
+	if err := src.Read(e.ctx, r.Consumer(cp)); err != nil {
+		return err
 	}
 	return r.Finish(e.ctx)
 }

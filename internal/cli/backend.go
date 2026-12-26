@@ -263,6 +263,14 @@ func (e *env) openStore(c *common) (store.Store, func(), error) {
 	return store.Instrumented(m, e.storeTel), func() {}, nil
 }
 
+// newSourceTel starts the per-source counters of a command that reads
+// records, unless telemetry is off.
+func (e *env) newSourceTel(c *common) {
+	if c.telemetry != "off" && e.sourceTel == nil {
+		e.sourceTel = &telemetry.Sources{}
+	}
+}
+
 func (e *env) newStoreTel(c *common) {
 	if c.telemetry != "off" && e.storeTel == nil {
 		e.storeTel = &telemetry.Store{}

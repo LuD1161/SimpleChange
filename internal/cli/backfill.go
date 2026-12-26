@@ -21,6 +21,7 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/secret"
+	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
@@ -150,6 +151,7 @@ func runBackfill(e *env, o any) (err error) {
 		return usageError{"--trail-prefix needs --trail-bucket (a discovered trail brings its own prefix)"}
 	}
 
+	e.newSourceTel(&opts.common)
 	clients, err := backfillClientsFn(e.ctx, opts.roleArn, opts.externalID)
 	if err != nil {
 		return err
@@ -203,12 +205,12 @@ func runBackfill(e *env, o any) (err error) {
 		if trail != nil {
 			// Say once what a rerun catches and what it misses, and the knob.
 			_, _ = fmt.Fprintf(e.stderr, "simple-change backfill: a rerun reads new files and re-reads the last %s of files below each account and region's saved position; a file CloudTrail delivers later than that is missed (raise --trail-rescan to catch it, at the cost of re-reading more files each run)\n", opts.trailRescan)
-			tr := awsingest.NewTrailStore(trail.cfg, trail.api, bs)
-			runErr = tr.Run(e.ctx)
+			tr := awsingest.NewTrail(trail.cfg, trail.api, nil)
+			runErr = source.Counted(tr, e.sourceTel).Read(e.ctx, bs)
 			e.backfillTel = withTrailInfo(tr.Stats().Snapshot(), trailInfo)
 		} else {
-			bf := awsingest.NewStore(cfg, api, bs)
-			runErr = bf.Run(e.ctx)
+			bf := awsingest.New(cfg, api, nil)
+			runErr = source.Counted(bf, e.sourceTel).Read(e.ctx, bs)
 			e.backfillTel = withTrailInfo(bf.Stats().Snapshot(), trailInfo)
 		}
 		if runErr != nil {
@@ -239,29 +241,47 @@ func runBackfill(e *env, o any) (err error) {
 		}
 	}()
 
-	// Regions run concurrently, so the sink is called from several goroutines
-	// at once; the lock keeps one record's bytes from interleaving another's.
-	var mu sync.Mutex
-	sink := func(_ context.Context, raw []byte) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if _, werr := bw.Write(raw); werr != nil {
-			return werr
-		}
-		return bw.WriteByte('\n')
-	}
-
+	// Regions run concurrently, so batches arrive from several goroutines
+	// at once; the lock keeps one batch's records from interleaving
+	// another's.
+	pipe := &pipeConsumer{w: bw}
+	var src source.Source = awsingest.New(cfg, api, nil)
 	if trail != nil {
-		tr := awsingest.NewTrail(trail.cfg, trail.api, sink)
-		runErr := tr.Run(e.ctx)
-		e.backfillTel = withTrailInfo(tr.Stats().Snapshot(), trailInfo)
-		return runErr
+		src = awsingest.NewTrail(trail.cfg, trail.api, nil)
 	}
-	bf := awsingest.New(cfg, api, sink)
-
-	runErr := bf.Run(e.ctx)
-	e.backfillTel = withTrailInfo(bf.Stats().Snapshot(), trailInfo)
+	runErr := source.Counted(src, e.sourceTel).Read(e.ctx, pipe)
+	switch s := src.(type) {
+	case *awsingest.TrailReader:
+		e.backfillTel = withTrailInfo(s.Stats().Snapshot(), trailInfo)
+	case *awsingest.Backfiller:
+		e.backfillTel = withTrailInfo(s.Stats().Snapshot(), trailInfo)
+	}
 	return runErr
+}
+
+// pipeConsumer is pipe mode's consumer: it writes each record of a batch as
+// one line, keeps no read positions, and discards the batch's position, so
+// every stream is read from its window end. It is safe for concurrent use.
+type pipeConsumer struct {
+	source.Batches
+	mu sync.Mutex
+	w  *bufio.Writer
+}
+
+func (*pipeConsumer) Resume(context.Context, string) (string, error) { return "", nil }
+
+func (p *pipeConsumer) Batch(_ context.Context, b source.Batch) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, raw := range b.Records {
+		if _, err := p.w.Write(raw); err != nil {
+			return err
+		}
+		if err := p.w.WriteByte('\n'); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // backfillClients are the AWS clients one backfill run uses, all sharing one

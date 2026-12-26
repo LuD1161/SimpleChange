@@ -157,6 +157,9 @@ func TestBackfillFullRunThroughCLI(t *testing.T) {
 	if bf["events"].(float64) != wantRecords {
 		t.Fatalf("backfill events = %v, want %d", bf["events"], wantRecords)
 	}
+	if got := s.Sources["lookup"]["records"]; got != wantRecords {
+		t.Fatalf("sources.lookup.records = %d, want %d (%v)", got, wantRecords, s.Sources)
+	}
 }
 
 func TestAssumeRoleClientsBuildsPerRegion(t *testing.T) {

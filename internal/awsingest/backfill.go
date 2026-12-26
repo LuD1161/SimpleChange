@@ -30,6 +30,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
+
+	"github.com/LuD1161/SimpleChange/internal/source"
 )
 
 // Lookup is the slice of the CloudTrail API the backfill needs. The AWS SDK
@@ -219,6 +221,23 @@ func (b *Backfiller) scope(s stream) string {
 // cancels the rest and is returned; cursors saved by a store-backed sink let a
 // rerun resume.
 func (b *Backfiller) Run(ctx context.Context) error {
+	return b.run(ctx, b.store)
+}
+
+// Name is the source's name, SourceLookup (source.Source).
+func (b *Backfiller) Name() string { return SourceLookup }
+
+// Read runs the backfill as a source.Source: each page goes to c as one
+// batch, with the stream's position (LookupPosition) saved with it, and a
+// stream resumes from the position c returns for it. A consumer with no
+// saved positions (pipe mode) reads every stream from the window end.
+func (b *Backfiller) Read(ctx context.Context, c source.Consumer) error {
+	return b.run(ctx, lookupWriter{c})
+}
+
+// run backfills every region, writing through w; a nil w emits each record
+// to the sink.
+func (b *Backfiller) run(ctx context.Context, w StoreWriter) error {
 	end := b.now()
 	start := end.AddDate(0, 0, -b.cfg.Days)
 
@@ -250,7 +269,7 @@ func (b *Backfiller) Run(ctx context.Context) error {
 			lim := newLimiter(b.cfg.TPS, defaultBurst, b.now, b.sleep)
 			api := b.api(region)
 			for _, s := range regionStreams(region) {
-				if err := b.runStream(ctx, api, lim, rs, s, start, end); err != nil {
+				if err := b.runStream(ctx, w, api, lim, rs, s, start, end); err != nil {
 					fail(fmt.Errorf("backfill %s: %w", b.scope(s), err))
 					return
 				}
@@ -272,11 +291,11 @@ func (b *Backfiller) Run(ctx context.Context) error {
 // a saved cursor resumes the stream, each page's records and the stream's read
 // position are persisted together through the StoreWriter, and a stream already
 // read to the end is skipped.
-func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, rs *RegionStats, s stream, start, end time.Time) error {
+func (b *Backfiller) runStream(ctx context.Context, w StoreWriter, api Lookup, lim *limiter, rs *RegionStats, s stream, start, end time.Time) error {
 	scope := b.scope(s)
 	windowEnd := end
-	if b.store != nil {
-		resumeEnd, done, err := b.store.Resume(ctx, scope)
+	if w != nil {
+		resumeEnd, done, err := w.Resume(ctx, scope)
 		if err != nil {
 			return err
 		}
@@ -350,7 +369,7 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, rs
 				continue
 			}
 			raw := []byte(*ev.CloudTrailEvent)
-			if b.store != nil {
+			if w != nil {
 				pageRaw = append(pageRaw, raw)
 			} else if err := b.sink(ctx, raw); err != nil {
 				return err
@@ -366,10 +385,10 @@ func (b *Backfiller) runStream(ctx context.Context, api Lookup, lim *limiter, rs
 		rs.Pages.Add(1)
 		done := out.NextToken == nil
 
-		if b.store != nil {
+		if w != nil {
 			// The page's rows and the cursor advance to oldest commit together;
 			// done records the stream as fully read so a rerun skips it.
-			if err := b.store.Page(ctx, scope, pageRaw, oldest, done); err != nil {
+			if err := w.Page(ctx, scope, pageRaw, oldest, done); err != nil {
 				return err
 			}
 		}

@@ -3,33 +3,19 @@ package cli
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
-	"github.com/LuD1161/SimpleChange/internal/awsingest"
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/ingest"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
-
-// backfillCursor is the value saved per stream in store mode (ADR-0008). Oldest
-// is the earliest eventTime committed for the stream, where a rerun walks back
-// from; Done marks the stream read to the window start, so a rerun skips it.
-// It is opaque to the store, which keeps it as the cursor's text.
-//
-// A stream read from a trail's S3 files (scope class "trail") saves an
-// awsingest.TrailPosition instead: the oldest and newest file keys committed,
-// and whether the backward walk finished.
-type backfillCursor struct {
-	Oldest time.Time `json:"oldest"`
-	Done   bool      `json:"done"`
-}
 
 // backfillStore is backfill's store-mode writer: it normalizes each page of raw
 // CloudTrail records and writes them with the stream's cursor in one database
@@ -42,6 +28,7 @@ type backfillCursor struct {
 // is guarded. Writes for one organisation serialize at the store's write lock
 // (Postgres: the per-org advisory lock; SQLite: the database's one writer).
 type backfillStore struct {
+	source.Batches
 	db   dbStore
 	norm *normalize.Normalizer
 	org  string
@@ -56,54 +43,29 @@ func newBackfillStore(db dbStore, norm *normalize.Normalizer, org string, now fu
 	return &backfillStore{db: db, norm: norm, org: org, now: now, tel: tel, spans: map[timeline.Stream][2]time.Time{}}
 }
 
-// Resume reports where scope stopped on an earlier run, decoded from its saved
-// cursor. No saved cursor means start from the window end.
-func (s *backfillStore) Resume(ctx context.Context, scope string) (time.Time, bool, error) {
+// Resume returns scope's saved cursor text: the position the source saved
+// with its last committed batch ("" for none). Its shape is the source's:
+// an awsingest.LookupPosition for a LookupEvents stream, an
+// awsingest.TrailPosition for a trail stream (scope class "trail").
+func (s *backfillStore) Resume(ctx context.Context, scope string) (string, error) {
 	cur, ok, err := s.db.GetCursor(ctx, s.org, timeline.SourceCloudTrail, scope)
 	if err != nil || !ok {
-		return time.Time{}, false, err
+		return "", err
 	}
-	var bc backfillCursor
-	if err := json.Unmarshal([]byte(cur.Cursor), &bc); err != nil {
-		return time.Time{}, false, fmt.Errorf("backfill: cursor %s: %w", scope, err)
-	}
-	return bc.Oldest, bc.Done, nil
+	return cur.Cursor, nil
 }
 
-// ResumeKey reports how far a trail stream was read on earlier runs.
-func (s *backfillStore) ResumeKey(ctx context.Context, scope string) (awsingest.TrailPosition, error) {
-	var pos awsingest.TrailPosition
-	cur, ok, err := s.db.GetCursor(ctx, s.org, timeline.SourceCloudTrail, scope)
-	if err != nil || !ok {
-		return pos, err
-	}
-	if err := json.Unmarshal([]byte(cur.Cursor), &pos); err != nil {
-		return pos, fmt.Errorf("backfill: cursor %s: %w", scope, err)
-	}
-	return pos, nil
+// Batch normalizes one batch's records (a LookupEvents page, a trail log
+// file) and writes them with the stream's new position in one transaction.
+func (s *backfillStore) Batch(ctx context.Context, b source.Batch) error {
+	return s.write(ctx, b.Scope, b.Ref, b.Records, b.Position)
 }
 
-// Object normalizes one log file's records and writes them with the trail
-// stream's new read position in one transaction.
-func (s *backfillStore) Object(ctx context.Context, scope, src string, raw [][]byte, pos awsingest.TrailPosition) error {
-	return s.write(ctx, scope, src, raw, pos)
-}
-
-// Page normalizes the page's records and writes them with the stream's new
-// cursor in one transaction.
-func (s *backfillStore) Page(ctx context.Context, scope string, raw [][]byte, oldest time.Time, done bool) error {
-	return s.write(ctx, scope, "lookupevents:"+scope, raw, backfillCursor{Oldest: oldest.UTC(), Done: done})
-}
-
-// write normalizes raw, read from src, and commits it with scope's cursor c
-// (saved as its JSON) in one transaction.
-func (s *backfillStore) write(ctx context.Context, scope, src string, raw [][]byte, c any) error {
+// write normalizes raw, read from src, and commits it with scope's cursor
+// text pos in one transaction.
+func (s *backfillStore) write(ctx context.Context, scope, src string, raw [][]byte, pos string) error {
 	batch := s.normalizePage(src, raw)
-	val, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	cur := store.Cursor{OrgID: s.org, Source: timeline.SourceCloudTrail, Scope: scope, Cursor: string(val), UpdatedAt: s.now()}
+	cur := store.Cursor{OrgID: s.org, Source: timeline.SourceCloudTrail, Scope: scope, Cursor: pos, UpdatedAt: s.now()}
 	start := time.Now()
 	if _, err := s.db.ReplaceEventsCursor(ctx, batch, cur); err != nil {
 		return fmt.Errorf("backfill: %w", err)

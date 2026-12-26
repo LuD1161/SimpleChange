@@ -5,9 +5,7 @@
 package ingest
 
 import (
-	"bufio"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -15,13 +13,12 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -163,25 +160,7 @@ type tenantSpan struct {
 // File ingests one file: .json is one JSON document, anything else is JSONL;
 // a .gz suffix is decompressed first.
 func (r *Run) File(ctx context.Context, path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("ingest: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	var rd io.Reader = f
-	name := path
-	if strings.HasSuffix(name, ".gz") {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return fmt.Errorf("ingest: %s: %w", path, err)
-		}
-		defer func() { _ = gz.Close() }()
-		rd, name = gz, strings.TrimSuffix(name, ".gz")
-	}
-	if strings.HasSuffix(name, ".json") {
-		return r.Document(ctx, rd, path)
-	}
-	return r.JSONL(ctx, rd, path)
+	return source.File(path).Read(ctx, r.Consumer(nil))
 }
 
 // Stream ingests a reader with no file name, such as stdin, as one input:
@@ -192,6 +171,45 @@ func (r *Run) File(ctx context.Context, path string) error {
 // With cp, progress is saved as it reads (see Checkpoints); a nil cp reads
 // to the end before anything is claimed, as for a file.
 func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document bool, cp *Checkpoints) error {
+	in := source.Input{Ref: ref, Format: source.JSONL, Compression: source.Sniff,
+		Open: func() (io.ReadCloser, error) { return io.NopCloser(rd), nil }}
+	if document {
+		in.Format = source.Document
+	}
+	return r.input(ctx, in, cp)
+}
+
+// Consumer returns the source.Consumer that ingests each byte input a
+// source hands it as one input, as File does. A Live input (stdin) is read
+// with cp when cp is set (see Checkpoints): it then runs on a context that
+// is not cancelled, because cp.Stop, not the context, ends it, with a last
+// checkpoint instead of discarding what was read. Ingest takes no record
+// batches.
+func (r *Run) Consumer(cp *Checkpoints) source.Consumer {
+	return runConsumer{r: r, cp: cp}
+}
+
+type runConsumer struct {
+	source.Inputs
+	r  *Run
+	cp *Checkpoints
+}
+
+func (c runConsumer) Input(ctx context.Context, in source.Input) error {
+	if !in.Live || c.cp == nil {
+		return c.r.input(ctx, in, nil)
+	}
+	return c.r.input(context.WithoutCancel(ctx), in, c.cp)
+}
+
+// input ingests one byte input, with checkpoints when cp is set.
+func (r *Run) input(ctx context.Context, in source.Input, cp *Checkpoints) error {
+	f, err := in.Open()
+	if err != nil {
+		return fmt.Errorf("ingest: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	var rd io.Reader = f
 	if cp != nil {
 		r.cp = &checkpointer{Checkpoints: *cp, last: time.Now(), now: time.Now}
 		defer func() { r.cp = nil }()
@@ -199,24 +217,15 @@ func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document boo
 			rd = &stopReader{r: rd, stop: cp.Stop}
 		}
 	}
-	br := bufio.NewReader(rd)
-	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(br)
-		if err != nil {
-			return fmt.Errorf("ingest: %s: %w", ref, err)
-		}
-		defer func() { _ = gz.Close() }()
-		rd = gz
-	} else {
-		rd = br
+	rd, release, err := in.Decode(rd)
+	if err != nil {
+		return fmt.Errorf("ingest: %s: %w", in.Ref, err)
 	}
-	var err error
-	if document {
-		err = r.Document(ctx, rd, ref)
-	} else {
-		err = r.JSONL(ctx, rd, ref)
+	defer release()
+	if in.Format == source.Document {
+		return r.Document(ctx, rd, in.Ref)
 	}
-	return err
+	return r.JSONL(ctx, rd, in.Ref)
 }
 
 // stopReader ends a read once stop is closed.

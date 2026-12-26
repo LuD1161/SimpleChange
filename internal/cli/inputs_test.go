@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -55,154 +54,6 @@ func writeInput(t *testing.T, dir, rel string, record []byte) {
 	}
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestExpandInputs(t *testing.T) {
-	rec := fixtureDoc(t, "sso_delete_trail.json")
-	tests := []struct {
-		name  string
-		files []string // relative paths created under the temp dir
-		in    []string // --in values; "D" is the temp dir, "D/x" a path in it
-		want  []string // expanded, relative to the temp dir ("-" kept)
-		err   string
-	}{
-		{
-			name:  "nested CloudTrail tree, mixed shapes, lexical order",
-			files: []string{"AWSLogs/111111111111/CloudTrail/us-east-1/2026/10/28/b.json.gz", "AWSLogs/111111111111/CloudTrail/us-east-1/2026/10/28/a.json", "AWSLogs/111111111111/CloudTrail/eu-west-1/2026/10/28/c.jsonl", "AWSLogs/111111111111/CloudTrail/eu-west-1/2026/10/27/d.jsonl.gz", "a.json"},
-			in:    []string{"D"},
-			want:  []string{"AWSLogs/111111111111/CloudTrail/eu-west-1/2026/10/27/d.jsonl.gz", "AWSLogs/111111111111/CloudTrail/eu-west-1/2026/10/28/c.jsonl", "AWSLogs/111111111111/CloudTrail/us-east-1/2026/10/28/a.json", "AWSLogs/111111111111/CloudTrail/us-east-1/2026/10/28/b.json.gz", "a.json"},
-		},
-		{
-			name:  "digest directory skipped",
-			files: []string{"AWSLogs/111111111111/CloudTrail/us-east-1/x.json.gz", "AWSLogs/111111111111/CloudTrail-Digest/us-east-1/x-Digest.json.gz"},
-			in:    []string{"D"},
-			want:  []string{"AWSLogs/111111111111/CloudTrail/us-east-1/x.json.gz"},
-		},
-		{
-			name:  "hidden files and directories skipped",
-			files: []string{"logs/.partial.json", "logs/.cache/x.json", "logs/ok.jsonl"},
-			in:    []string{"D"},
-			want:  []string{"logs/ok.jsonl"},
-		},
-		{
-			name:  "other names skipped",
-			files: []string{"x.txt", "x.json.bak", "x.gz", "manifest.csv", "y.json"},
-			in:    []string{"D"},
-			want:  []string{"y.json"},
-		},
-		{
-			name: "empty directory is an error",
-			in:   []string{"D"},
-			err:  "no .json, .json.gz, .jsonl or .jsonl.gz files",
-		},
-		{
-			name:  "only non-matching files is an error",
-			files: []string{"readme.txt", "CloudTrail-Digest/d.json.gz"},
-			in:    []string{"D"},
-			err:   "no .json, .json.gz, .jsonl or .jsonl.gz files",
-		},
-		{
-			name:  "digest directory given directly reads nothing",
-			files: []string{"CloudTrail-Digest/d.json.gz"},
-			in:    []string{"D/CloudTrail-Digest"},
-			err:   "no .json, .json.gz, .jsonl or .jsonl.gz files",
-		},
-		{
-			name:  "directory, file and stdin mixed, repeated, order kept",
-			files: []string{"one/b.json", "one/a.jsonl", "two/c.json.gz", "single.jsonl"},
-			in:    []string{"D/two", "D/single.jsonl", "-", "D/one"},
-			want:  []string{"two/c.json.gz", "single.jsonl", "-", "one/a.jsonl", "one/b.json"},
-		},
-		{
-			name: "missing path passes through to fail when read",
-			in:   []string{"D/missing.jsonl"},
-			want: []string{"missing.jsonl"},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for _, f := range tc.files {
-				writeInput(t, dir, f, rec)
-			}
-			var in []string
-			for _, p := range tc.in {
-				if p == "-" {
-					in = append(in, p)
-				} else {
-					in = append(in, filepath.Join(dir, strings.TrimPrefix(p, "D")))
-				}
-			}
-			got, err := expandInputs(in)
-			if tc.err != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("err = %v, want %q", err, tc.err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i, p := range got {
-				if p != "-" {
-					rel, err := filepath.Rel(dir, p)
-					if err != nil {
-						t.Fatal(err)
-					}
-					got[i] = filepath.ToSlash(rel)
-				}
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("got  %q\nwant %q", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestExpandInputsSymlinks(t *testing.T) {
-	dir := t.TempDir()
-	root := filepath.Join(dir, "logs")
-	writeInput(t, root, "real/a.json", fixtureDoc(t, "sso_delete_trail.json"))
-	// A link back to the root would loop if followed; a link to a file is
-	// read like the file.
-	if err := os.Symlink(root, filepath.Join(root, "loop")); err != nil {
-		t.Skip("symlinks not available:", err)
-	}
-	if err := os.Symlink(filepath.Join(root, "real", "a.json"), filepath.Join(root, "link.json")); err != nil {
-		t.Fatal(err)
-	}
-	// A dangling link is skipped, not an error.
-	if err := os.Symlink(filepath.Join(dir, "gone.json"), filepath.Join(root, "dangling.json")); err != nil {
-		t.Fatal(err)
-	}
-	// The directory named on the command line may itself be a link.
-	if err := os.Symlink(root, filepath.Join(dir, "via")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := expandInputs([]string{filepath.Join(dir, "via")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{filepath.Join(dir, "via", "link.json"), filepath.Join(dir, "via", "real", "a.json")}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got  %q\nwant %q", got, want)
-	}
-}
-
-func TestExpandInputsUnreadableDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads any directory")
-	}
-	dir := t.TempDir()
-	locked := filepath.Join(dir, "locked")
-	writeInput(t, locked, "a.json", fixtureDoc(t, "sso_delete_trail.json"))
-	if err := os.Chmod(locked, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-	if _, err := expandInputs([]string{dir}); err == nil || !strings.Contains(err.Error(), "reading directory") {
-		t.Fatalf("err = %v, want a reading directory error", err)
 	}
 }
 
@@ -261,5 +112,39 @@ func TestIngestDirectoryMatchesFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Errorf("state written for an empty directory: %v", err)
+	}
+}
+
+// TestIngestCountsSources checks the summary's per-source counters for an
+// ingest of files, a directory and stdin, and that telemetry off records
+// none.
+func TestIngestCountsSources(t *testing.T) {
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "tree")
+	writeInput(t, tree, "a/b.json.gz", fixtureDoc(t, "sso_delete_trail.json"))
+	single := filepath.Join(dir, "one.jsonl")
+	writeInput(t, dir, "one.jsonl", fixtureDoc(t, "sso_delete_trail.json"))
+	fi, err := os.Stat(single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, tel := filepath.Join(dir, "s.jsonl"), filepath.Join(dir, "tel.jsonl")
+	var r result
+	withStdin(t, nil, func() {
+		r = sc(t, "timeline", "ingest", "--db", "jsonl", "--state", state, "--telemetry", tel, "--in", single, "--in", tree, "--in", "-")
+	})
+	if r.code != 0 {
+		t.Fatalf("ingest: %s", r.stderr)
+	}
+	sums := readSummaries(t, tel)
+	src := sums[len(sums)-1].Sources
+	if src["file"]["inputs"] != 1 || src["file"]["bytes"] != uint64(fi.Size()) {
+		t.Errorf("file counters %v, want 1 input of %d bytes", src["file"], fi.Size())
+	}
+	if src["dir"]["inputs"] != 1 || src["dir"]["bytes"] == 0 {
+		t.Errorf("dir counters %v", src["dir"])
+	}
+	if src["stdin"]["inputs"] != 1 {
+		t.Errorf("stdin counters %v", src["stdin"])
 	}
 }

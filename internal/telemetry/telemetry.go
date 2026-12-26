@@ -299,6 +299,9 @@ type Summary struct {
 	Store map[string]any `json:"store,omitempty"`
 	// Prune is set on `simple-change db prune` lines (PruneFields).
 	Prune map[string]uint64 `json:"prune,omitempty"`
+	// Sources counts what each input source delivered, by source name
+	// (SourceFields); set on ingest and backfill lines.
+	Sources map[string]map[string]uint64 `json:"sources,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
 	Error string `json:"error,omitempty"`

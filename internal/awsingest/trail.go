@@ -19,6 +19,8 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/LuD1161/SimpleChange/internal/source"
 )
 
 // This file reads CloudTrail history from the log files a trail delivers to
@@ -512,6 +514,23 @@ const maxProbeMalformed = 5
 // stream error cancels the rest and is returned; in store mode the saved read
 // positions let a rerun resume.
 func (r *TrailReader) Run(ctx context.Context) error {
+	return r.run(ctx, r.store)
+}
+
+// Name is the source's name, SourceTrail (source.Source).
+func (r *TrailReader) Name() string { return SourceTrail }
+
+// Read runs the reader as a source.Source: each log file goes to c as one
+// batch, with the stream's TrailPosition saved with it, and a stream
+// resumes from the position c returns for it. A consumer with no saved
+// positions (pipe mode) reads every stream's window backward, newest first.
+func (r *TrailReader) Read(ctx context.Context, c source.Consumer) error {
+	return r.run(ctx, trailWriter{c})
+}
+
+// run reads every stream, writing through w; a nil w emits each record to
+// the sink.
+func (r *TrailReader) run(ctx context.Context, w ObjectWriter) error {
 	began := r.cfg.now()
 	streams, err := r.streams(ctx)
 	if err != nil {
@@ -543,7 +562,7 @@ func (r *TrailReader) Run(ctx context.Context) error {
 				}
 				rs := r.stats.region(s.account, s.region)
 				start := r.cfg.now()
-				err := r.runStream(ctx, rs, s)
+				err := r.runStream(ctx, w, rs, s)
 				rs.addDuration(r.cfg.now().Sub(start))
 				if err != nil {
 					mu.Lock()
@@ -582,12 +601,12 @@ feed:
 // Then, unless an earlier run finished it, the backward walk continues below
 // Low. Each file's records commit with the new position, so a failure at any
 // point loses nothing and repeats nothing.
-func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStream) error {
+func (r *TrailReader) runStream(ctx context.Context, w ObjectWriter, rs *RegionStats, s trailStream) error {
 	scope := r.scope(s)
 	var pos TrailPosition
-	if r.store != nil {
+	if w != nil {
 		var err error
-		if pos, err = r.store.ResumeKey(ctx, scope); err != nil {
+		if pos, err = w.ResumeKey(ctx, scope); err != nil {
 			return err
 		}
 		if pos.High != "" {
@@ -595,8 +614,8 @@ func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStr
 		}
 	}
 	emit := func(key string, raw [][]byte, next TrailPosition) error {
-		if r.store != nil {
-			if err := r.store.Object(ctx, scope, "s3://"+r.cfg.Trail.Bucket+"/"+key, raw, next); err != nil {
+		if w != nil {
+			if err := w.Object(ctx, scope, "s3://"+r.cfg.Trail.Bucket+"/"+key, raw, next); err != nil {
 				return err
 			}
 		} else {
@@ -711,9 +730,9 @@ func (r *TrailReader) runStream(ctx context.Context, rs *RegionStats, s trailStr
 		r.stats.note(scope, oldest, events, false)
 		events = 0
 	}
-	if r.store != nil {
+	if w != nil {
 		pos.Done = true
-		if err := r.store.Object(ctx, scope, "", nil, pos); err != nil {
+		if err := w.Object(ctx, scope, "", nil, pos); err != nil {
 			return err
 		}
 	}

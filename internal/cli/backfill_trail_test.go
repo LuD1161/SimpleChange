@@ -131,6 +131,9 @@ func TestBackfillReadsTheOrgTrailFromS3(t *testing.T) {
 	if bf["source"] != "trail" || bf["events"] != float64(3) || bf["objects_read"] != float64(2) || bf["trail_region"] != "eu-west-1" {
 		t.Fatalf("backfill telemetry = %v", bf)
 	}
+	if src := readSummaries(t, tel)[0].Sources["trail"]; src["records"] != 3 || src["batches"] < 2 {
+		t.Fatalf("sources.trail = %v", src)
+	}
 	if tr, _ := bf["trail"].(map[string]any); tr["bucket"] != trailBucket || tr["organization"] != true {
 		t.Fatalf("telemetry trail = %v", bf["trail"])
 	}

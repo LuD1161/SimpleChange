@@ -115,6 +115,11 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `prune.coverage_cut` | Backfilled intervals that crossed the window start and now start there. |
 | `prune.coverage_dropped` | Intervals that ended before the window start. |
 | `prune.duration_us` | Time to plan and, with `--yes`, apply the prune, in microseconds (the line's `duration_ms` also counts start-up). |
+| `sources.<name>` | One object per input source the command read: `file` (a path given to `--in`), `dir` (the files of a directory given to `--in`), `stdin` (`--in -`), `lookup` (backfill through CloudTrail LookupEvents) and `trail` (backfill from a trail's S3 log files). A counter that stayed 0 is left out. |
+| `sources.<name>.inputs` | Byte inputs the source opened: files, or stdin. |
+| `sources.<name>.batches` | Record batches the source handed over: LookupEvents pages, or trail log files, including the empty batches that only save a read position. |
+| `sources.<name>.records` | Records in those batches. |
+| `sources.<name>.bytes` | Bytes read from the source's inputs as stored (a gzipped file counts its compressed size), plus the bytes of its batches' records. |
 | `attribution.totals.events` | Events attributed (each event once per run). |
 | `attribution.totals.writes` | Of those, successful changes. |
 | `attribution.totals.clickops` | Writes made from a console session (sessionCredentialFromConsole; on S3, a console referrer or bracketed browser user agent; a console user agent before eventVersion 1.08; or an Identity Center session joined to the management account's Federate). |
