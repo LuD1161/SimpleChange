@@ -14,7 +14,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v18+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v19+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -402,6 +402,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v16": "26779a2e5fa7",
 	"aws.cloudtrail/v17": "a3346f28e42a",
 	"aws.cloudtrail/v18": "4f5db6837561",
+	"aws.cloudtrail/v19": "d933c29558bd",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -553,7 +554,9 @@ func TestIAMPath(t *testing.T) {
 // create and delete are used only on the noun the call creates or deletes.
 // The check here is mechanical: a create or delete row must come from a call
 // whose name starts with a create or delete verb and names the row's entity
-// type (CreateAccessKey and iam_access_key, RunInstances and ec2_instance),
+// type (CreateAccessKey and iam_access_key, RunInstances and ec2_instance,
+// StartAutomationExecution and ssm_automation_execution, a run that the
+// call starts),
 // or, for a change AWS makes itself (an AwsServiceEvent), whose name has the
 // noun followed by Creation or Deletion (AutomatedDefaultVpcCreation and
 // ec2_vpc).
@@ -568,7 +571,7 @@ func TestCreateDeleteOnTheirNoun(t *testing.T) {
 				if action != "create" && action != "delete" {
 					continue
 				}
-				verbs := map[string][]string{"create": {"Create", "Run", "Import"}, "delete": {"Delete", "Terminate"}}[action]
+				verbs := map[string][]string{"create": {"Create", "Run", "Import", "Start"}, "delete": {"Delete", "Terminate"}}[action]
 				_, noun, _ := strings.Cut(r.EntityType, "_")
 				noun = strings.ReplaceAll(noun, "_", "")
 				name := strings.ToLower(e.EventName)
