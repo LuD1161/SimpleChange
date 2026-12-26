@@ -82,6 +82,7 @@ type Index struct {
 	unexplained   int
 	noRule        int
 	noRuleUnexpl  int
+	unredacted    int
 }
 
 // Build reads every row of org from st and attributes the successful ones.
@@ -110,6 +111,9 @@ func Build(ctx context.Context, st store.Timeline, rs *rules.Set, org string, at
 				return nil, fmt.Errorf("unexplained: attributing %s: %w", r.SourceEventID, err)
 			}
 			ix.changes = append(ix.changes, newChange(r, &a, minConfidence, rs))
+			if r.Unredacted {
+				ix.unredacted++
+			}
 		}
 	}
 	slices.SortFunc(ix.changes, func(a, b Change) int {
@@ -213,11 +217,16 @@ type Counts struct {
 	// are also unexplained.
 	NoRule            int `json:"no_rule"`
 	NoRuleUnexplained int `json:"no_rule_unexplained"`
+	// Unredacted is how many of Changes were stored with redaction off
+	// (ingest --no-redact): their values, and their raw records, are as
+	// logged, secrets included. Absent when none were.
+	Unredacted int `json:"unredacted,omitempty"`
 }
 
 // Counts returns the org's totals, unfiltered.
 func (ix *Index) Counts() Counts {
-	c := Counts{Changes: len(ix.changes), Unexplained: ix.unexplained, NoRule: ix.noRule, NoRuleUnexplained: ix.noRuleUnexpl}
+	c := Counts{Changes: len(ix.changes), Unexplained: ix.unexplained, NoRule: ix.noRule, NoRuleUnexplained: ix.noRuleUnexpl,
+		Unredacted: ix.unredacted}
 	if c.Changes > 0 {
 		s := float64(c.Unexplained) / float64(c.Changes)
 		c.UnexplainedShare = &s

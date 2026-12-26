@@ -18,6 +18,7 @@ type rawJSON struct {
 	RawRef     string `json:"raw_ref,omitempty"`
 	Bytes      int    `json:"bytes"`
 	Truncated  bool   `json:"truncated"`
+	Unredacted bool   `json:"unredacted,omitempty"`
 	// Summary and Unavailable: the full record could not be read back, and
 	// why.
 	Summary     bool            `json:"summary"`
@@ -60,7 +61,7 @@ func runRaw(e *env, o any) (err error) {
 		}{Org: opts.org, ID: opts.event}
 		for i, r := range recs {
 			out.Records = append(out.Records, rawJSON{Source: r.Key.Source, Tenant: r.Key.Tenant, OccurredAt: view.FormatTime(r.OccurredAt),
-				RawRef: r.RawRef, Bytes: r.Bytes, Truncated: r.Truncated, Summary: r.Summary, Unavailable: why[i], Record: r.Record})
+				RawRef: r.RawRef, Bytes: r.Bytes, Truncated: r.Truncated, Summary: r.Summary, Unredacted: r.Unredacted, Unavailable: why[i], Record: r.Record})
 		}
 		enc := json.NewEncoder(e.stdout)
 		enc.SetIndent("", "  ")
@@ -74,7 +75,11 @@ func runRaw(e *env, o any) (err error) {
 		if from == "" {
 			from = "not recorded"
 		}
-		_, _ = fmt.Fprintf(e.stdout, "# event %s  account %s  at %s\n# read from %s  (%d bytes, secrets replaced)\n", safe(r.Key.EventID), safe(r.Key.Tenant), view.FormatTime(r.OccurredAt), safe(from), r.Bytes)
+		redaction := "secrets replaced"
+		if r.Unredacted {
+			redaction = "UNREDACTED: stored with --no-redact, secrets as logged"
+		}
+		_, _ = fmt.Fprintf(e.stdout, "# event %s  account %s  at %s\n# read from %s  (%d bytes, %s)\n", safe(r.Key.EventID), safe(r.Key.Tenant), view.FormatTime(r.OccurredAt), safe(from), r.Bytes, redaction)
 		if r.Truncated {
 			_, _ = fmt.Fprintln(e.stdout, "# longer than the stored limit: only its small top-level fields were kept (see simplechange_truncated)")
 		}

@@ -62,6 +62,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"DroppedWrites", testDroppedWrites},
 		{"PruneSessions", testPruneSessions},
 		{"RawRecords", testRawRecords},
+		{"Unredacted", testUnredacted},
 	}
 	for _, tc := range tests {
 		if o.NoConcurrency && (tc.name == "ConcurrentUse" || tc.name == "TwoWritersNewerWins") {
@@ -960,5 +961,44 @@ func testRawRecords(t *testing.T, m store.Store) {
 	}
 	if rows, _ := m.EntityRows(ctx, "o", rc.Subject); len(rows) != 0 {
 		t.Errorf("a refused batch wrote: %+v", rows)
+	}
+}
+
+// An unredacted row and raw copy (ingest --no-redact) keep their marker,
+// and the same event stored again redacted replaces both: the marker is
+// part of what makes a row or a copy different.
+func testUnredacted(t *testing.T, m store.Store) {
+	const v = "aws.cloudtrail/v1+aa"
+	r := Row("111111111111", "u1", "arn:aws:s3:::example-u", 1)
+	r.NormalizerVersion = v
+	r.Unredacted = true
+	k := r.EventKey()
+	const rec = `{"eventID":"u1","requestParameters":{"password":"example-not-a-secret"}}`
+	raw := rawOf(rec, "in.jsonl#L1")
+	raw.Unredacted = true
+	if _, err := m.ReplaceEvents(ctx, []store.EventBatch{{Key: k, Version: v, Rows: []timeline.Row{r}, Raw: raw}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := m.EntityRows(ctx, "o", r.Subject)
+	if err != nil || len(rows) != 1 || !rows[0].Unredacted {
+		t.Fatalf("unredacted row read back: %+v %v", rows, err)
+	}
+	got, err := m.RawRecords(ctx, "o", "u1")
+	if err != nil || len(got) != 1 || !got[0].Unredacted || string(got[0].Record) != rec {
+		t.Fatalf("unredacted copy read back: %+v %v", got, err)
+	}
+	// The same event, redacted: row and copy are replaced, marker cleared.
+	red := r
+	red.Unredacted = false
+	raw2 := rawOf(rec, "in.jsonl#L1")
+	res, err := m.ReplaceEvents(ctx, []store.EventBatch{{Key: k, Version: v, Rows: []timeline.Row{red}, Raw: raw2}})
+	if err != nil || res[0].Written != 1 {
+		t.Fatalf("redacted rewrite: %+v %v", res, err)
+	}
+	if rows, _ = m.EntityRows(ctx, "o", r.Subject); len(rows) != 1 || rows[0].Unredacted {
+		t.Errorf("redacted rewrite kept the row marker: %+v", rows)
+	}
+	if got, _ = m.RawRecords(ctx, "o", "u1"); len(got) != 1 || got[0].Unredacted {
+		t.Errorf("redacted rewrite kept the copy marker: %+v", got)
 	}
 }

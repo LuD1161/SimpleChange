@@ -20,13 +20,19 @@
 <main>
 <p><a href="/unexplained">Unexplained changes</a> · <a href="/changes">All changes</a></p>
 <h1>CloudTrail record <code>{{.Resp.ID}}</code></h1>
-<p class="lede">The record exactly as CloudTrail logged it, with one difference: the value of every field that can hold a secret (a password, a secret value, a private key, session credentials, Lambda environment variables, EC2 user data) was replaced before SimpleChange stored or showed it. A replaced value shows its length and a fingerprint (<code>fp:</code>), or <code>simplechange_redacted</code>; SimpleChange never stores the secret itself. <a href="/sec/change/events/{{.Resp.ID}}/raw">JSON</a> · <a href="/sec/change/events/{{.Resp.ID}}">the event's changes (JSON)</a></p>
+{{- if .Unredacted}}
+<p class="notice" role="alert"><strong>Unredacted:</strong> this record was stored with redaction off (<code>--no-redact</code> or <code>redaction.disabled</code>), so it shows every value as CloudTrail logged it, secrets included.</p>
+{{- end}}
+<p class="lede">{{if .Unredacted}}The record as CloudTrail logged it. A record marked <strong>Redaction off</strong> below was stored with no value replaced, secrets included; SimpleChange replaces secret values only in records stored with redaction on. {{else}}The record exactly as CloudTrail logged it, with one difference: the value of every field that can hold a secret (a password, a secret value, a private key, session credentials, Lambda environment variables, EC2 user data) was replaced before SimpleChange stored or showed it. A replaced value shows its length and a fingerprint (<code>fp:</code>), or <code>simplechange_redacted</code>; SimpleChange never stores the secret itself. {{end}}<a href="/sec/change/events/{{.Resp.ID}}/raw">JSON</a> · <a href="/sec/change/events/{{.Resp.ID}}">the event's changes (JSON)</a></p>
 {{- range .Records}}
 <section class="raw">
   <dl class="ids">
     <dt>Account</dt><dd><code>{{.Tenant}}</code></dd>
     <dt>When</dt><dd>{{utc .OccurredAt}}</dd>
     <dt>Read from</dt><dd>{{if .RawRef}}<code>{{.RawRef}}</code>{{else}}not recorded{{end}}</dd>
+    {{- if .Unredacted}}
+    <dt>Redaction</dt><dd><strong>off</strong>: values as logged, secrets included</dd>
+    {{- end}}
     <dt>Size</dt><dd>{{.Bytes}} bytes{{if .Truncated}}; <strong>longer than the stored limit</strong>, so only its small top-level fields are shown, and <code>simplechange_truncated</code> names the fields left out. The full record is at the place it was read from.{{end}}</dd>
   </dl>
   {{- if .Summary}}

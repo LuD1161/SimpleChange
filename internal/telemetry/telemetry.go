@@ -374,6 +374,9 @@ type Summary struct {
 	// Sources counts what each input source delivered, by source name
 	// (SourceFields); set on ingest and backfill lines.
 	Sources map[string]map[string]uint64 `json:"sources,omitempty"`
+	// Redaction is "off" on a run that stored values unredacted
+	// (--no-redact or redaction.disabled); absent otherwise.
+	Redaction string `json:"redaction,omitempty"`
 	// Error is why the command failed, when it did. The counters then cover
 	// what was read before the failure.
 	Error string `json:"error,omitempty"`
@@ -458,6 +461,7 @@ func Fields() [][2]string {
 		{"serve.orgs.<org>.not_stored", "serve: records that may be writes but produced no change (failed calls, records without a readOnly flag, which are not known to be writes, AWS service events, no row built; ADR-0012), shown beside the headline; not in changes."},
 		{"serve.orgs.<org>.backfill_read_share", "serve: mean share of the backfill window read over the org's accounts and regions, from coverage."},
 		{"run.peak_rss_bytes", "Peak resident set size of the process, in bytes, read once when the line is written (getrusage ru_maxrss). For serve it covers the whole run. Left out where the platform does not report it."},
+		{"redaction", "`off` on an ingest or store-mode backfill run that stored values unredacted, secrets included (`--no-redact` or config `redaction.disabled`). Absent when values were redacted."},
 		{"error", "Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success."},
 		{"not_applicable", "Counters this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, not built yet)."},
 	}

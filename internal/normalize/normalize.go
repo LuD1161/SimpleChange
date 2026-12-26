@@ -152,7 +152,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			Outcome: outcome, ErrorCode: rec.ErrorCode,
 			Action: b.Action, SourceAction: rec.EventName,
 			Changed: changed, Actor: actor, Related: b.Related, SubjectPath: b.IAMPath, SubjectFrom: subjectFrom,
-			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
+			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode, Unredacted: n.Hinter.Verbatim(),
 		})
 	}
 	if len(rows) == 0 && len(errs) > 0 && outcome == timeline.OutcomeSuccess {
@@ -561,7 +561,7 @@ func (n *Normalizer) noRule(rec *cloudtrail.Record, rawRef string, observedAt ti
 			OccurredAt: occurred, ObservedAt: observedAt.UTC(), Outcome: timeline.OutcomeSuccess,
 			Action: "update", SourceAction: rec.EventName,
 			Changed: []timeline.Changed{{Path: timeline.AnyPath}}, Actor: actor, SubjectPath: sb.path,
-			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode,
+			RawRef: rawRef, NormalizerVersion: n.Rules.NormalizerVersion, IngestMode: n.Mode, Unredacted: n.Hinter.Verbatim(),
 		})
 	}
 	return rows, evidence

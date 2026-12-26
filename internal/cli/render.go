@@ -346,7 +346,7 @@ func (r *renderer) change(row *timeline.Row, c *view.ChangedView, ind string, sh
 		fmt.Fprintf(b, "%schanged, details not in the log\n", ind)
 		return
 	}
-	secret := c.Secret || r.o.secret(c.Path)
+	secret := c.Secret || (!row.Unredacted && r.o.secret(c.Path))
 	after := r.value(c.After, c.AfterKnown, secret)
 	if c.AfterKnown && !secret {
 		shown[plain(c.After)] = true

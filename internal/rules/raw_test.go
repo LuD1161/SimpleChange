@@ -302,3 +302,38 @@ func BenchmarkRawRecord(b *testing.B) {
 		}
 	}
 }
+
+// With a verbatim hinter (redaction off) the copy keeps every value, the
+// same JSON as the record, and is marked unredacted; value redaction and
+// the value scan pass values through.
+func TestRawRecordVerbatim(t *testing.T) {
+	s := rawRules(t)
+	h := secret.NewVerbatim([]byte("0123456789abcdef0123456789abcdef"))
+	if !h.Verbatim() || secret.NewHinter(nil).Verbatim() || (*secret.Hinter)(nil).Verbatim() {
+		t.Fatal("Verbatim")
+	}
+	c, err := s.RawRecord([]byte(rawFixture), "ssm.amazonaws.com", "PutParameter", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Unredacted || c.Scrubbed != 0 || c.Truncated {
+		t.Errorf("copy %+v", c)
+	}
+	for _, sec := range rawSecrets {
+		if !strings.Contains(string(c.Record), sec) {
+			t.Errorf("verbatim copy lacks %q", sec)
+		}
+	}
+	var want, got any
+	if json.Unmarshal([]byte(rawFixture), &want) != nil || json.Unmarshal(c.Record, &got) != nil || !reflect.DeepEqual(want, got) {
+		t.Errorf("verbatim copy differs from the record:\n%s", c.Record)
+	}
+	v := json.RawMessage(`{"password":"` + rawSecretA + `","cmd":"export TOKEN=` + rawSecretB + `"}`)
+	if out, changed := s.RedactValue(v, h); changed || string(out) != string(v) {
+		t.Errorf("RedactValue verbatim: %s %v", out, changed)
+	}
+	d, err := s.RawRecord([]byte(rawFixture), "ssm.amazonaws.com", "PutParameter", secret.NewHinter([]byte("0123456789abcdef0123456789abcdef")))
+	if err != nil || d.Unredacted {
+		t.Errorf("redacted copy marked unredacted: %v", err)
+	}
+}

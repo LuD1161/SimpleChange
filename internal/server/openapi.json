@@ -922,6 +922,11 @@
           "no_rule_unexplained": {
             "type": "integer",
             "description": "Of no_rule, the unexplained ones."
+          },
+          "unredacted": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Of changes, those stored with redaction off (ingest --no-redact or config redaction.disabled): their values and raw records are as logged, secrets included. Absent when none were."
           }
         }
       },
@@ -1403,7 +1408,7 @@
           "bytes": {
             "type": "integer",
             "minimum": 0,
-            "description": "The redacted record's size in bytes, before any truncation."
+            "description": "The stored record's size in bytes (after redaction, unless unredacted), before any truncation."
           },
           "truncated": {
             "type": "boolean",
@@ -1417,9 +1422,13 @@
             "type": "string",
             "description": "Why the full record could not be read, as a sentence. Absent when record is the full one."
           },
+          "unredacted": {
+            "type": "boolean",
+            "description": "True when the record was stored with redaction off (ingest --no-redact or config redaction.disabled): its values are as logged, secrets included. Absent otherwise."
+          },
           "record": {
             "type": "object",
-            "description": "The redacted CloudTrail record, keys in the order CloudTrail wrote them."
+            "description": "The CloudTrail record, keys in the order CloudTrail wrote them: redacted, or as logged, secrets included, when unredacted is true."
           }
         }
       },

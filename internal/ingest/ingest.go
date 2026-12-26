@@ -620,7 +620,8 @@ func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *stor
 			tel.RawNoPointer.Add(1)
 		}
 	}
-	return &store.RawRecord{OccurredAt: rec.EventTime.UTC(), RawRef: rawRef, Record: c.Record, Bytes: c.Bytes, Truncated: c.Truncated, Summary: n.RawSummary}
+	return &store.RawRecord{OccurredAt: rec.EventTime.UTC(), RawRef: rawRef, Record: c.Record, Bytes: c.Bytes, Truncated: c.Truncated, Summary: n.RawSummary,
+		Unredacted: c.Unredacted}
 }
 
 // flush sends the pending events to the store as one batch, waits until

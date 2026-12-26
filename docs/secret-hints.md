@@ -30,6 +30,21 @@ A change whose value comes from a secret field (a field named in `secret_fields`
 - A regression test feeds 20 synthetic records holding 21 secrets: free text in an SSM command, a Step Functions JSON input, Amplify environment variables, a Cognito `client_secret`, an EC2 tag named `db_password`, and the fields of Secrets Manager, IAM, RDS, Redshift, Lambda, EC2 user data, SSM parameters, ElastiCache, ECS, CodeBuild, API Gateway, Glue, CloudFormation and Amplify that hold secrets. It checks that none reaches any table of the SQLite store, the telemetry, an export, the attribution output or `timeline raw`.
 - The key comes from `SIMPLE_CHANGE_FP_KEY` (at least 16 bytes) or from `fingerprint.key` beside the state file, generated on first ingest with mode 0600. An ingest refuses a key file that others can read. The key is never written to the state, the telemetry or a log line.
 
+## Turning redaction off
+
+Redaction is on by default. A store that is meant to hold secrets, such as one searched for leaked credentials or kept as a full audit copy, can turn it off: `timeline ingest --no-redact`, store-mode `backfill --no-redact`, or `"redaction": {"disabled": true}` in the config file for every run ([config.md](config.md)). Pipe-mode `backfill` refuses the flag: it writes records as read and stores nothing.
+
+With redaction off, nothing above applies to the rows and copies that run writes:
+
+- A change's value is stored as the record logged it, not as a hint; such a change is not marked `secret`. A change whose rule reads no value (`after_known` false) is still marked `secret`, with no value.
+- The raw copy keeps every field: no hint, no marker, no value scan, no replaced script or JSON input. Only truncation at `raw_record.max_bytes` still applies.
+- In the default pointer mode ([ADR-0017](adr/0017-record-summary-and-pointer.md)) the stored summary is unredacted the same way, and opening the record reads the full one back from its log file without redaction too.
+- Every row and copy written so carries `unredacted: true` (a column in SQLite and Postgres, a field in the JSONL snapshot, the raw API and `timeline raw --json`). Reading the same input again with redaction on replaces them with redacted ones and clears the marker.
+- The run prints a warning on stderr, and its telemetry line says `"redaction":"off"`.
+- The Unexplained page says how many of its changes are unredacted (`progress.counts.unredacted` in the API), the raw page marks an unredacted record above and beside it, and `timeline raw` prints `UNREDACTED` in each such record's header.
+
+Anyone who can read the store, the pages or an export can then read the secrets. Keep such a store as private as the secrets themselves.
+
 ## Why these choices
 
 - **Thresholds.** Edge characters tell a person which secret this is (a prefix such as `ghp_` names the kind of token; the last 4 tell two tokens of one kind apart) without giving an attacker much. At 20 characters, 8 shown leave 12 or more hidden; at 12 to 19, 4 shown leave 8 or more. Short values are mostly human-chosen passwords and PINs, where every character shown cuts the search a lot, so they show none.

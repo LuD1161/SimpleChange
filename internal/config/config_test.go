@@ -71,7 +71,7 @@ func TestInvalid(t *testing.T) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 14 {
+	if len(Fields()) != 15 {
 		t.Error("fields")
 	}
 }

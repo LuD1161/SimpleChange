@@ -94,7 +94,8 @@ type Reader struct {
 	client S3Getter
 }
 
-// Full returns r with its Record read back whole from r.RawRef and redacted.
+// Full returns r with its Record read back whole from r.RawRef and redacted
+// (left as logged when r was stored unredacted).
 // Only the record of r's own event and account is ever returned, so a pointer
 // cannot be used to read anything else in the file.
 func (rd *Reader) Full(ctx context.Context, r store.RawRecord) (store.RawRecord, error) {
@@ -114,11 +115,17 @@ func (rd *Reader) full(ctx context.Context, r store.RawRecord) (store.RawRecord,
 	if err != nil {
 		return r, err
 	}
-	c, err := rd.Rules.RawRecord(rec.Raw, rec.EventSource, rec.EventName, rd.Hinter)
+	// A record stored with redaction off (ingest --no-redact) reads back as
+	// logged too, so the full record matches the summary it replaces.
+	h := rd.Hinter
+	if r.Unredacted {
+		h = secret.NewVerbatim(nil)
+	}
+	c, err := rd.Rules.RawRecord(rec.Raw, rec.EventSource, rec.EventName, h)
 	if err != nil {
 		return r, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	r.Record, r.Bytes, r.Truncated, r.Summary = c.Record, c.Bytes, c.Truncated, false
+	r.Record, r.Bytes, r.Truncated, r.Summary, r.Unredacted = c.Record, c.Bytes, c.Truncated, false, c.Unredacted
 	return r, nil
 }
 

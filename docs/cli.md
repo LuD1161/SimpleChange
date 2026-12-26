@@ -51,6 +51,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	DIR=s3://bucket/prefix: the files under DIR are copies of the objects under that S3 prefix, so point each record at S3 instead of the local copy (docs/adr/0017-record-summary-and-pointer.md)
   -mode string
     	ingest mode recorded on rows: backfill or live (default "backfill")
+  -no-redact
+    	store every value as the record logged it, secrets included, in rows and raw record copies: for a store meant to hold secrets, such as a search for leaked credentials or a full audit copy. Rows and copies written so are marked unredacted, and the pages and timeline raw say so. Config key redaction.disabled does the same for every run (docs/secret-hints.md)
   -org string
     	org id the rows belong to (default "local")
   -raw string
@@ -190,7 +192,7 @@ simple-change timeline find --fp fp:3f9c
 
 ## simple-change timeline raw
 
-Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3). Every field that can hold a secret was replaced by its hint (length and fp: fingerprint) or by simplechange_redacted before the record was stored: the store never holds the secret. Records are kept only for events that became changes.
+Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3). Every field that can hold a secret was replaced by its hint (length and fp: fingerprint) or by simplechange_redacted before the record was stored, unless it was ingested with --no-redact: such a record is printed as logged and marked UNREDACTED. Records are kept only for events that became changes.
 
 ```bash
 simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
@@ -340,6 +342,8 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
     	the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history
   -logs-at string
     	DIR=s3://bucket/prefix: the files under DIR are copies of the objects under that S3 prefix, so point each record at S3 instead of the local copy (docs/adr/0017-record-summary-and-pointer.md)
+  -no-redact
+    	store every value as the record logged it, secrets included, in rows and raw record copies: for a store meant to hold secrets, such as a search for leaked credentials or a full audit copy. Rows and copies written so are marked unredacted, and the pages and timeline raw say so. Config key redaction.disabled does the same for every run (docs/secret-hints.md)
   -org string
     	org id the rows belong to (telemetry) (default "local")
   -out string

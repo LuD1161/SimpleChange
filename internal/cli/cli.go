@@ -97,6 +97,7 @@ type ingestOpts struct {
 	windowToTime   time.Time
 	batchSize      int
 	sessionGrace   time.Duration
+	noRedact       bool
 }
 
 type showOpts struct {
@@ -219,6 +220,7 @@ func Commands() []*Command {
 				fs.IntVar(&o.checkpointRecs, "checkpoint-records", 0, "with --in -: also save after this many records; 0 turns it off")
 				o.registerRaw(fs)
 				sessionGraceFlag(fs, &o.sessionGrace)
+				noRedactFlag(fs, &o.noRedact)
 				fs.DurationVar(&o.lateGrace, "late-grace", 15*time.Minute, "at a checkpoint or on Ctrl-C, claim coverage only up to the newest eventTime read minus this, since CloudTrail delivers records minutes late and out of order; the full span is claimed when the stream ends")
 				fs.StringVar(&o.mode, "mode", string(timeline.ModeBackfill), "ingest mode recorded on rows: backfill or live")
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
@@ -287,7 +289,7 @@ func Commands() []*Command {
 		},
 		{
 			Name:    "timeline raw",
-			Summary: "Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3). Every field that can hold a secret was replaced by its hint (length and fp: fingerprint) or by simplechange_redacted before the record was stored: the store never holds the secret. Records are kept only for events that became changes.",
+			Summary: "Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3). Every field that can hold a secret was replaced by its hint (length and fp: fingerprint) or by simplechange_redacted before the record was stored, unless it was ingested with --no-redact: such a record is printed as logged and marked UNREDACTED. Records are kept only for events that became changes.",
 			Example: "simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001",
 			flags: func(fs *flag.FlagSet) any {
 				o := &rawOpts{}
@@ -357,6 +359,9 @@ type env struct {
 	// sessionPrune holds the counts of the end-of-run session prune of
 	// ingest and store-mode backfill; nil when none ran.
 	sessionPrune map[string]any
+	// redactionOff is set when the run stored values unredacted
+	// (--no-redact or redaction.disabled).
+	redactionOff bool
 	// backend is where the command keeps its state: "postgres" or "sqlite"
 	// for a command that uses a database, else the JSONL snapshot. pgTel
 	// and sqlTel hold that database store's counters.
@@ -642,6 +647,9 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	if e.sessionPrune != nil {
 		s.Store["session_prune"] = e.sessionPrune
 	}
+	if e.redactionOff {
+		s.Redaction = "off"
+	}
 	if cmdErr != nil {
 		s.Error = cmdErr.Error()
 	}
@@ -742,13 +750,12 @@ func runIngest(e *env, o any) (err error) {
 	if opts.telemetry != "off" {
 		e.noteConnected(opts.org, opts.state)
 	}
-	// The fingerprint key lives beside the state, never in it.
-	key, err := secret.LoadKey(filepath.Dir(opts.state), os.Getenv)
+	h, err := e.hinter(&opts.common, opts.noRedact)
 	if err != nil {
 		return err
 	}
 	tel.TrackIgnored(e.rules.IgnoredNames())
-	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
+	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: h}
 	if err := opts.apply(n, opts.config); err != nil {
 		return err
 	}

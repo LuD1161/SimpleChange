@@ -27,18 +27,20 @@ var (
 // scanRow use.
 const rowColumns = `org_id, source, source_tenant, source_event_id, subject, occurred_at, entity_key, entity_type,
 source_region, event_class, observed_at, outcome, error_code, action, source_action, changed, actor, related,
-subject_path, subject_from, causation_id, raw_ref, normalizer_version, ingest_mode`
+subject_path, subject_from, causation_id, raw_ref, normalizer_version, ingest_mode, unredacted`
 
 const upsertRow = `INSERT INTO sc_timeline_rows (` + rowColumns + `, facts_hash)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (org_id, source, source_tenant, source_event_id, subject, occurred_at) DO UPDATE SET
   entity_key = excluded.entity_key, entity_type = excluded.entity_type, source_region = excluded.source_region,
   event_class = excluded.event_class, observed_at = excluded.observed_at, outcome = excluded.outcome,
   error_code = excluded.error_code, action = excluded.action, source_action = excluded.source_action,
   changed = excluded.changed, actor = excluded.actor, related = excluded.related, subject_path = excluded.subject_path,
   subject_from = excluded.subject_from, causation_id = excluded.causation_id, raw_ref = excluded.raw_ref,
-  normalizer_version = excluded.normalizer_version, ingest_mode = excluded.ingest_mode, facts_hash = excluded.facts_hash
-WHERE sc_timeline_rows.facts_hash IS NOT excluded.facts_hash`
+  normalizer_version = excluded.normalizer_version, ingest_mode = excluded.ingest_mode, unredacted = excluded.unredacted,
+  facts_hash = excluded.facts_hash
+WHERE sc_timeline_rows.facts_hash IS NOT excluded.facts_hash
+   OR sc_timeline_rows.unredacted IS NOT excluded.unredacted`
 
 const deleteRow = `DELETE FROM sc_timeline_rows
 WHERE org_id = ? AND source = ? AND source_tenant = ? AND source_event_id = ? AND subject = ? AND occurred_at = ?`
@@ -55,14 +57,15 @@ const deleteDropped = `DELETE FROM sc_dropped_writes WHERE org_id = ? AND source
 // upsertRaw keeps the record first stored when the same one comes again from
 // another file (raw_ref differs, record does not). record holds the plain
 // text only in rows written before record_z existed.
-const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, record_z, bytes, truncated, summary)
-VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+const upsertRaw = `INSERT INTO sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, record_z, bytes, truncated, summary,
+  unredacted)
+VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)
 ON CONFLICT (org_id, source, source_tenant, source_event_id) DO UPDATE SET
-  occurred_at = excluded.occurred_at, raw_ref = CASE WHEN excluded.summary AND NOT ?11 AND sc_raw_records.raw_ref <> '' THEN sc_raw_records.raw_ref ELSE excluded.raw_ref END, record = '', record_z = excluded.record_z,
-  bytes = excluded.bytes, truncated = excluded.truncated, summary = excluded.summary
-WHERE (sc_raw_records.record_z, sc_raw_records.bytes, sc_raw_records.truncated, sc_raw_records.summary)
-  IS NOT (excluded.record_z, excluded.bytes, excluded.truncated, excluded.summary)
-  OR (?11 AND sc_raw_records.raw_ref <> excluded.raw_ref)`
+  occurred_at = excluded.occurred_at, raw_ref = CASE WHEN excluded.summary AND NOT ?12 AND sc_raw_records.raw_ref <> '' THEN sc_raw_records.raw_ref ELSE excluded.raw_ref END, record = '', record_z = excluded.record_z,
+  bytes = excluded.bytes, truncated = excluded.truncated, summary = excluded.summary, unredacted = excluded.unredacted
+WHERE (sc_raw_records.record_z, sc_raw_records.bytes, sc_raw_records.truncated, sc_raw_records.summary, sc_raw_records.unredacted)
+  IS NOT (excluded.record_z, excluded.bytes, excluded.truncated, excluded.summary, excluded.unredacted)
+  OR (?12 AND sc_raw_records.raw_ref <> excluded.raw_ref)`
 
 const deleteRaw = `DELETE FROM sc_raw_records WHERE org_id = ? AND source = ? AND source_tenant = ? AND source_event_id = ?`
 
@@ -130,7 +133,7 @@ func encodeRow(r *timeline.Row) (encodedRow, error) {
 	}
 	e.args = []any{r.OrgID, r.Source, r.SourceTenant, r.SourceEventID, r.Subject, e.occurred, r.EntityKey, r.EntityType,
 		r.SourceRegion, r.EventClass, observed, string(r.Outcome), r.ErrorCode, r.Action, r.SourceAction, changed, string(actor),
-		related, r.SubjectPath, r.SubjectFrom, r.CausationID, r.RawRef, r.NormalizerVersion, string(r.IngestMode), e.hash}
+		related, r.SubjectPath, r.SubjectFrom, r.CausationID, r.RawRef, r.NormalizerVersion, string(r.IngestMode), bit(r.Unredacted), e.hash}
 	return e, nil
 }
 
@@ -512,7 +515,7 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 			return res, err
 		}
 		if err := exec(upsertRaw, k.Org, k.Source, k.Tenant, k.EventID, at, b.Raw.RawRef, store.CompressRaw(b.Raw.Record),
-			b.Raw.Bytes, bit(b.Raw.Truncated), bit(b.Raw.Summary), bit(b.Raw.Repoints())); err != nil {
+			b.Raw.Bytes, bit(b.Raw.Truncated), bit(b.Raw.Summary), bit(b.Raw.Unredacted), bit(b.Raw.Repoints())); err != nil {
 			return res, err
 		}
 	}
@@ -545,7 +548,7 @@ func bit(b bool) int {
 
 // RawRecords implements store.Store.
 func (d *DB) RawRecords(ctx context.Context, org, eventID string) ([]store.RawRecord, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary
+	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary, unredacted
 FROM sc_raw_records WHERE org_id = ? AND source_event_id = ? ORDER BY source, source_tenant`, org, eventID)
 	if err != nil {
 		return nil, d.wrap("raw records", err)
@@ -557,7 +560,7 @@ FROM sc_raw_records WHERE org_id = ? AND source_event_id = ? ORDER BY source, so
 		var rec string
 		var z []byte
 		var at int64
-		if err := rows.Scan(&r.Key.Source, &r.Key.Tenant, &at, &r.RawRef, &rec, &z, &r.Bytes, &r.Truncated, &r.Summary); err != nil {
+		if err := rows.Scan(&r.Key.Source, &r.Key.Tenant, &at, &r.RawRef, &rec, &z, &r.Bytes, &r.Truncated, &r.Summary, &r.Unredacted); err != nil {
 			return nil, d.wrap("raw records", err)
 		}
 		r.OccurredAt = fromTS(at)
@@ -662,12 +665,14 @@ func scanRow(rows *sql.Rows) (timeline.Row, error) {
 	var r timeline.Row
 	var outcome, mode, actor string
 	var occurred, observed int64
+	var unredacted int
 	var changed, related sql.NullString
 	if err := rows.Scan(&r.OrgID, &r.Source, &r.SourceTenant, &r.SourceEventID, &r.Subject, &occurred, &r.EntityKey, &r.EntityType,
 		&r.SourceRegion, &r.EventClass, &observed, &outcome, &r.ErrorCode, &r.Action, &r.SourceAction, &changed, &actor,
-		&related, &r.SubjectPath, &r.SubjectFrom, &r.CausationID, &r.RawRef, &r.NormalizerVersion, &mode); err != nil {
+		&related, &r.SubjectPath, &r.SubjectFrom, &r.CausationID, &r.RawRef, &r.NormalizerVersion, &mode, &unredacted); err != nil {
 		return r, err
 	}
+	r.Unredacted = unredacted != 0
 	r.OccurredAt, r.ObservedAt = fromTS(occurred), fromTS(observed)
 	r.Outcome, r.IngestMode = timeline.Outcome(outcome), timeline.Mode(mode)
 	if changed.Valid {

@@ -25,6 +25,9 @@
 <h1>Unexplained changes</h1>
 <p class="lede">Changes to your AWS accounts that nobody can account for: made by hand in the AWS console, made by an identity that no person or repository is linked to, or linked to a person only by a name the caller chose. Each row says who changed what, when, how, and why it is on this list. Newest first, grouped by resource.</p>
 
+{{- if $p.Counts.Unredacted}}
+<p class="notice" role="alert"><strong>Unredacted data:</strong> {{$p.Counts.Unredacted}} of these changes were stored with redaction off (<code>--no-redact</code> or <code>redaction.disabled</code>). Their values and raw CloudTrail records are as logged, secrets included; anyone who can open this page or read the store can read them.</p>
+{{- end}}
 <section class="summary" aria-label="Summary">
   <div class="stat">
     <span class="big">{{$p.Counts.Unexplained}}</span>

@@ -30,12 +30,15 @@ type RawRecord struct {
 	// main fields. The full record is read back from RawRef (ADR-0017).
 	Summary bool `json:"summary,omitempty"`
 	// Record is the redacted JSON. Secrets were replaced before it reached
-	// the store; the store never sees them.
+	// the store, unless Unredacted.
 	Record json.RawMessage `json:"record"`
 	// Bytes is the redacted record's size before any truncation.
 	Bytes int `json:"bytes"`
 	// Truncated marks a record that kept only its small top-level fields.
 	Truncated bool `json:"truncated,omitempty"`
+	// Unredacted marks a record stored with redaction off (ingest
+	// --no-redact): it holds the values as logged, secrets included.
+	Unredacted bool `json:"unredacted,omitempty"`
 }
 
 // RawPlace is the file or S3 object a raw_ref names, without the record's
@@ -68,7 +71,7 @@ func (r *RawRecord) Repoints() bool {
 // read (RawRef) and when are not part of it: a re-delivery of the same
 // record keeps the copy first stored.
 func sameRaw(a, b *RawRecord) bool {
-	return a.Key == b.Key && a.Truncated == b.Truncated && a.Summary == b.Summary && a.Bytes == b.Bytes && bytes.Equal(a.Record, b.Record)
+	return a.Key == b.Key && a.Truncated == b.Truncated && a.Summary == b.Summary && a.Unredacted == b.Unredacted && a.Bytes == b.Bytes && bytes.Equal(a.Record, b.Record)
 }
 
 func validateRaw(b *EventBatch) error {

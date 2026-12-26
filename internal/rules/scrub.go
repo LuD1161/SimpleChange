@@ -181,7 +181,7 @@ func scanValue(s string) (string, bool) {
 // returns the redacted JSON and whether anything was replaced. A value with
 // nothing to redact comes back as given.
 func (s *Set) RedactValue(v json.RawMessage, h *secret.Hinter) (json.RawMessage, bool) {
-	if s.RawPolicy == nil || s.RawPolicy.kinds == nil {
+	if s.RawPolicy == nil || s.RawPolicy.kinds == nil || h.Verbatim() {
 		return v, false
 	}
 	var out bytes.Buffer
@@ -221,6 +221,9 @@ func (w *redactor) nested(text []byte) ([]byte, bool) {
 // valueStr copies a string that is a value (not a key): a string holding
 // JSON is redacted inside, and the value scan replaces any secret it finds.
 func (w *redactor) valueStr(raw []byte, safe, escaped bool) error {
+	if w.h.Verbatim() {
+		return w.writeStr(raw, safe)
+	}
 	text := raw[1 : len(raw)-1]
 	if escaped {
 		var v string

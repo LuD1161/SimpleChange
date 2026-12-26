@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -20,7 +19,6 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/config"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
-	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -49,6 +47,7 @@ type backfillOpts struct {
 	trailAccounts csvList
 	trailRegions  csvList
 	sessionGrace  time.Duration
+	noRedact      bool
 }
 
 // csvList is a repeatable flag whose values may also be comma-separated.
@@ -101,6 +100,7 @@ func backfillCommand() *Command {
 			fs.StringVar(&o.trailRegion, "trail-region", "", "region of the trail's bucket; default the trail's home region, else us-east-1. A bucket in another region is detected from S3's redirect")
 			o.registerRaw(fs)
 			sessionGraceFlag(fs, &o.sessionGrace)
+			noRedactFlag(fs, &o.noRedact)
 			fs.DurationVar(&o.trailRescan, "trail-rescan", awsingest.DefaultRescan, "store mode, trail reads: how far below each account and region's newest saved file a rerun reads again, to catch files CloudTrail delivered late. A file landing later than this behind the time in its name is missed; a longer rescan (24h, 720h) catches more but reads that many more files again on every run")
 			fs.Var(&o.trailAccounts, "trail-accounts", "trail reads: read only these 12-digit accounts' log files from the bucket (comma-separated or repeated). An organization trail's bucket holds every member account; without this flag all of them are read. Other accounts' directories are never listed")
 			fs.Var(&o.trailRegions, "trail-regions", "trail reads: read only these regions' log files (comma-separated or repeated); without this flag every region the trail holds is read. No file of another region is listed or downloaded")
@@ -153,6 +153,12 @@ func runBackfill(e *env, o any) (err error) {
 		return usageError{"--trail-prefix needs --trail-bucket (a discovered trail brings its own prefix)"}
 	}
 
+	if t := resolveStore(&opts.common, getenv); opts.noRedact && (t.isDefault() || t.jsonl) {
+		// Pipe mode writes each record as read: nothing is redacted, so the
+		// flag would only suggest a store that is not there.
+		return usageError{"--no-redact applies to store mode (--db or SIMPLE_CHANGE_DATABASE_URL); pipe mode writes records as CloudTrail logged them"}
+	}
+
 	e.newSourceTel(&opts.common)
 	clients, err := backfillClientsFn(e.ctx, opts.roleArn, opts.externalID)
 	if err != nil {
@@ -195,14 +201,14 @@ func runBackfill(e *env, o any) (err error) {
 		if opts.telemetry != "off" {
 			nTel = normTel
 		}
-		// The fingerprint key must match the one `timeline ingest` uses for the
-		// same store, so it is loaded the same way (env, else the state dir).
-		key, kerr := secret.LoadKey(filepath.Dir(opts.state), os.Getenv)
-		if kerr != nil {
-			return kerr
+		// The same hinter, and fingerprint key, as `timeline ingest` uses
+		// for the same store.
+		h, herr := e.hinter(&opts.common, opts.noRedact)
+		if herr != nil {
+			return herr
 		}
 		normTel.TrackIgnored(e.rules.IgnoredNames())
-		n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: timeline.ModeBackfill, Tel: normTel, Hinter: secret.NewHinter(key)}
+		n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: timeline.ModeBackfill, Tel: normTel, Hinter: h}
 		if err := opts.apply(n, opts.config); err != nil {
 			return err
 		}

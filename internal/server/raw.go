@@ -31,6 +31,9 @@ type RawRecordView struct {
 	// Bytes is the redacted record's size before any truncation.
 	Bytes     int  `json:"bytes"`
 	Truncated bool `json:"truncated"`
+	// Unredacted marks a record stored with redaction off (ingest
+	// --no-redact): its values are as logged, secrets included.
+	Unredacted bool `json:"unredacted,omitempty"`
 	// Summary marks a Record that holds only the source IP, user agent and
 	// main request fields, because the full record could not be read back;
 	// Unavailable says why.
@@ -74,7 +77,7 @@ func (s *Server) raw(r *http.Request, org string) (*RawResponse, int, error) {
 
 func viewOfRaw(r *store.RawRecord) RawRecordView {
 	return RawRecordView{Source: r.Key.Source, Tenant: r.Key.Tenant, OccurredAt: r.OccurredAt.UTC(), RawRef: r.RawRef,
-		Bytes: r.Bytes, Truncated: r.Truncated, Summary: r.Summary, Record: r.Record}
+		Bytes: r.Bytes, Truncated: r.Truncated, Summary: r.Summary, Unredacted: r.Unredacted, Record: r.Record}
 }
 
 // fullRecord reads a summary's full record back from its log file, or keeps
@@ -122,6 +125,9 @@ func (s *Server) apiEventRaw(w http.ResponseWriter, r *http.Request) {
 type rawData struct {
 	Resp    *RawResponse
 	Records []rawShown
+	// Unredacted is set when any record shown was stored with redaction
+	// off; the page then says so above the records.
+	Unredacted bool
 }
 
 type rawShown struct {
@@ -153,6 +159,7 @@ func (s *Server) pageEventRaw(w http.ResponseWriter, r *http.Request) {
 			b.Write(v.Record)
 		}
 		d.Records = append(d.Records, rawShown{RawRecordView: v, Pretty: b.String()})
+		d.Unredacted = d.Unredacted || v.Unredacted
 	}
 	s.render(w, r, org, rawTmpl, s.opt.Now(), &d)
 }

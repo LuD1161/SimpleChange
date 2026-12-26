@@ -120,6 +120,7 @@ func TestSummaryAndFile(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	s.Error = "stopped"                                                         // only a failed run carries it
+	s.Redaction = "off"                                                         // only a run with redaction off carries it
 	s.Serve = NewServe([]string{"api"}).Summary(map[string]OrgSummary{"o": {}}) // only serve lines carry it
 	_ = WriteJSONL(&buf, s)
 	for _, f := range Fields() {

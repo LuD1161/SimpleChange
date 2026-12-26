@@ -150,6 +150,10 @@ type RawCopy struct {
 	// by their field's name: a secret found by the value scan, or a secret
 	// inside a string that holds JSON.
 	Scrubbed int
+	// Unredacted marks a copy made with redaction off (a verbatim hinter,
+	// secret.NewVerbatim): it holds the record's values as logged,
+	// secrets included.
+	Unredacted bool
 }
 
 // RawRecord returns the copy of a record's JSON that may be stored: every
@@ -181,7 +185,7 @@ func (s *Set) RawRecord(raw []byte, eventSource, eventName string, h *secret.Hin
 	if w.ws(); w.pos != len(raw) {
 		return RawCopy{}, errors.New("rules: raw record: more than one JSON value")
 	}
-	c := RawCopy{Record: out.Bytes(), Bytes: out.Len(), Scrubbed: w.scrubbed}
+	c := RawCopy{Record: out.Bytes(), Bytes: out.Len(), Scrubbed: w.scrubbed, Unredacted: h.Verbatim()}
 	if c.Bytes > s.RawPolicy.MaxBytes {
 		c.Record, c.Truncated = truncateRaw(c.Record, s.RawPolicy.MaxBytes), true
 	}
@@ -299,6 +303,9 @@ type redactor struct {
 var errSyntax = errors.New("not valid JSON")
 
 func (w *redactor) fieldKind(key []byte, pairSecret bool) redactField {
+	if w.h.Verbatim() {
+		return keepField
+	}
 	if k := w.set.cachedKind(key); k != keepField {
 		return k
 	}

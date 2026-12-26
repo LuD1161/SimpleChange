@@ -296,6 +296,10 @@ type Row struct {
 	// NormalizerVersion is the rule-set version that wrote the row.
 	NormalizerVersion string `json:"normalizer_version"`
 	IngestMode        Mode   `json:"ingest_mode"`
+	// Unredacted marks a row written with redaction off (ingest
+	// --no-redact): its changed values are as the record logged them,
+	// secrets included, and none of them is a hint.
+	Unredacted bool `json:"unredacted,omitempty"`
 }
 
 // Key returns the row key.

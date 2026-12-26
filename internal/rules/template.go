@@ -509,6 +509,10 @@ func (r *Row) changesOf(rec *cloudtrail.Record, s *Set, h *secret.Hinter, lenien
 					return nil, fmt.Errorf("after %s", c.After) // the value may be a secret: not in the error
 				}
 				switch {
+				case h.Verbatim():
+					// Redaction is off (ingest --no-redact): the value is
+					// stored as the record carries it, and is not a hint.
+					ch.Secret = false
 				case c.secret:
 					b = hint(b, p, h)
 				case s.pathNamesSecret(ch.Path) && !isBool(b):

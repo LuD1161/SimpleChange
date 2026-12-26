@@ -97,10 +97,31 @@ type Hint struct {
 }
 
 // Hinter makes hints with one install's key.
-type Hinter struct{ key []byte }
+type Hinter struct {
+	key []byte
+	// verbatim switches redaction off: values are stored as the record
+	// carries them (Verbatim).
+	verbatim bool
+}
 
 // NewHinter returns a hinter for a key. The key is kept, never printed.
 func NewHinter(key []byte) *Hinter { return &Hinter{key: append([]byte(nil), key...)} }
+
+// NewVerbatim returns a hinter that switches redaction off: every value a
+// row or a record's stored copy would hint, mark or scrub is stored as the
+// record carries it. It is for an explicit opt-in (ingest --no-redact),
+// where the store is meant to hold secrets, such as a search for leaked
+// credentials or a full audit copy. Rows and copies made with it are
+// marked unredacted.
+func NewVerbatim(key []byte) *Hinter {
+	h := NewHinter(key)
+	h.verbatim = true
+	return h
+}
+
+// Verbatim reports whether h stores values unredacted. A nil hinter
+// redacts.
+func (h *Hinter) Verbatim() bool { return h != nil && h.verbatim }
 
 // String keeps the key out of any formatted output.
 func (h *Hinter) String() string { return "secret.Hinter{key withheld}" }
