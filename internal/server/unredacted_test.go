@@ -49,7 +49,7 @@ func TestUnredactedNotice(t *testing.T) {
 	if page.Progress.Counts.Unredacted == 0 || page.Progress.Counts.Unredacted != page.Progress.Counts.Changes {
 		t.Fatalf("counts %+v: every change was stored unredacted", page.Progress.Counts)
 	}
-	if b := string(get(t, s, tokenA, "/unexplained").body); !strings.Contains(b, "Unredacted data:") {
+	if b := string(get(t, s, tokenA, "/classic/unexplained").body); !strings.Contains(b, "Unredacted data:") {
 		t.Error("the Unexplained page does not say it shows unredacted data")
 	}
 	id := page.Groups[0].Changes[0].ID
@@ -61,7 +61,7 @@ func TestUnredactedNotice(t *testing.T) {
 	if raw := decode[RawResponse](t, rr); len(raw.Records) == 0 || !raw.Records[0].Unredacted {
 		t.Errorf("raw record not marked unredacted: %+v", raw)
 	}
-	if p := string(get(t, s, tokenA, "/events/"+id+"/raw").body); !strings.Contains(p, "Unredacted:") || !strings.Contains(p, "<dt>Redaction</dt>") || strings.Contains(p, "never stores the secret") {
+	if p := string(get(t, s, tokenA, "/classic/events/"+id+"/raw").body); !strings.Contains(p, "Unredacted:") || !strings.Contains(p, "<dt>Redaction</dt>") || strings.Contains(p, "never stores the secret") {
 		t.Error("the raw page does not say the record is unredacted")
 	}
 

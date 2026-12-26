@@ -42,7 +42,7 @@ func TestSummaryViews(t *testing.T) {
 	if ev := decode[EventResponse](t, r); len(ev.Requests) != 1 || ev.Requests[0].SourceIP != "192.0.2.77" || ev.Requests[0].LeftOut[0] != "policyDocument" {
 		t.Errorf("%s", r.body)
 	}
-	for _, page := range []string{"/changes", "/unexplained"} {
+	for _, page := range []string{"/classic/changes", "/classic/unexplained"} {
 		b := string(get(t, s, tokenA, page).body)
 		if !strings.Contains(b, "192.0.2.77") || !strings.Contains(b, html.EscapeString("<b>agent</b>")) || !strings.Contains(b, "policyDocument") || strings.Contains(b, "<script>x") {
 			t.Errorf("%s does not show the request safely", page)
@@ -55,7 +55,7 @@ func TestSummaryViews(t *testing.T) {
 		if rec.Summary != (why != "") || rec.Unavailable != why {
 			t.Errorf("%q: %+v", why, rec)
 		}
-		p := get(t, s, tokenA, "/events/"+id+"/raw")
+		p := get(t, s, tokenA, "/classic/events/"+id+"/raw")
 		if p.code != http.StatusOK || strings.Contains(string(p.body), "stored summary") != (why != "") || strings.Contains(string(p.body), "whole record") != (why == "") {
 			t.Errorf("%q: page %d %s", why, p.code, p.body)
 		}

@@ -20,5 +20,5 @@
     "changes": 2
   },
   "attribution_engine": "attrib",
-  "rules_version": "aws.cloudtrail/v17+a3346f28e42a"
+  "rules_version": "aws.cloudtrail/v20+157af59d55bb"
 }
