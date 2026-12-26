@@ -26,6 +26,7 @@ const (
 	cHitsByID
 	cMisses
 	cUnknown
+	cOtherAccount
 	nCounters
 )
 
@@ -46,9 +47,10 @@ var fields = [nCounters][2]string{
 	{"parse_ms", "Time spent parsing states and building the index, in milliseconds."},
 	{"lookups", "Resources looked up (one per changed resource per attributed event)."},
 	{"hits", "Lookups found by ARN."},
-	{"hits_by_id", "Lookups found by Terraform type and id, for state without an arn."},
+	{"hits_by_id", "Lookups found by Terraform type and id, when no ARN matched."},
 	{"misses", "Lookups in an account a state covers that are not in state: not managed in code."},
 	{"unknown", "Lookups in an account no loaded state covers, or of a subject that is not an ARN: managed in code stays unknown."},
+	{"id_other_account", "Lookups where a resource of the same Terraform type and id was in state, but its ARN names another account, so it was not taken as a match."},
 }
 
 // Telemetry counts what the index read and answered. Each Lookup does one

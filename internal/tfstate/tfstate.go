@@ -14,7 +14,10 @@
 // (internal/entitykey), so an IAM role with a path in state matches the
 // name-only ARN CloudTrail rows carry. A resource whose state has no arn
 // attribute is matched by Terraform type and id, derived from the ARN (a
-// security group's sg- id, a bucket's name).
+// security group's sg- id, a bucket's name). A type+id match never crosses
+// accounts: a resource whose state ARN names an account matches only changes
+// in that account, since one state may cover several accounts that reuse a
+// name.
 package tfstate
 
 import (
@@ -54,6 +57,10 @@ type State struct {
 type hit struct {
 	address string
 	state   int // index into Index.states
+	// owner is "partition:account" from the resource's own ARN, or "" when
+	// the state has no arn for it or the ARN carries no account (an S3
+	// bucket).
+	owner string
 }
 
 // Index maps AWS resources to their Terraform addresses. Build it with Add
@@ -212,6 +219,7 @@ func (x *Index) Add(source string, r io.Reader, accounts []string) error {
 			indexed := false
 			if key, ok := arnKey(arn); ok {
 				indexed = true
+				h.owner = ownerOfKey(key)
 				if a := accountOfKey(key); a != "" && a != "aws" {
 					derived[a] = true
 				}
@@ -220,7 +228,9 @@ func (x *Index) Add(source string, r io.Reader, accounts []string) error {
 			if rid != "" && idTypes[res.Type] {
 				indexed = true
 				k := res.Type + "\x00" + rid
-				if !slices.ContainsFunc(x.byTypeID[k], func(o hit) bool { return o.state == id }) {
+				// One state may declare the same name in several accounts
+				// (a role per account): keep one hit per state and account.
+				if !slices.ContainsFunc(x.byTypeID[k], func(o hit) bool { return o.state == id && o.owner == h.owner }) {
 					x.byTypeID[k] = append(x.byTypeID[k], h)
 				}
 			}
@@ -306,6 +316,17 @@ func keyParts(key string) (service, account, resource string) {
 
 func accountOfKey(key string) string { _, a, _ := keyParts(key); return a }
 
+// ownerOfKey is "partition:account" of an entity key, or "" when the ARN
+// names no account. Account ids are compared with their partition, so the
+// same digits in another partition are another account.
+func ownerOfKey(key string) string {
+	p := strings.SplitN(key, ":", 7)
+	if len(p) != 7 || p[5] == "" {
+		return ""
+	}
+	return p[2] + ":" + p[5]
+}
+
 // idType says how to find a resource by Terraform type and id when its
 // state has no arn: the ARN service, the resource prefix, the Terraform
 // type, and how the id is spelled in state.
@@ -379,10 +400,15 @@ func (x *Index) Lookup(account, arn string) attrib.Managed {
 	if acct == "" {
 		acct = account
 	}
+	owner := ""
+	if acct != "" {
+		owner = strings.SplitN(key, ":", 4)[2] + ":" + acct
+	}
 	if h, ok := x.byARN[key]; ok {
 		x.tel.add(cHits, 1)
 		return attrib.Managed{Known: true, InCode: true, Address: h.address}
 	}
+	otherAccount := false
 	for i := range idTypeTable {
 		t := &idTypeTable[i]
 		rest, ok := strings.CutPrefix(resource, t.prefix)
@@ -391,13 +417,19 @@ func (x *Index) Lookup(account, arn string) attrib.Managed {
 		}
 		for _, id := range t.ids(rest) {
 			for _, h := range x.byTypeID[t.tfType+"\x00"+id] {
-				if x.covers(h.state, acct) {
+				if x.matches(h, owner, acct) {
 					x.tel.add(cHitsByID, 1)
 					return attrib.Managed{Known: true, InCode: true, Address: h.address}
+				}
+				if h.owner != "" {
+					otherAccount = true
 				}
 			}
 		}
 		break
+	}
+	if otherAccount {
+		x.tel.add(cOtherAccount, 1)
 	}
 	if acct != "" && x.accounts[acct] {
 		x.tel.add(cMisses, 1)
@@ -407,9 +439,25 @@ func (x *Index) Lookup(account, arn string) attrib.Managed {
 	return attrib.Managed{}
 }
 
-// covers reports whether a type+id match from state i may stand for a
-// resource in account acct: IAM names and bucket names repeat across
-// accounts, so the state must cover the account when it is known.
+// matches reports whether a type+id hit may stand for a resource whose
+// "partition:account" is owner (account acct). IAM names and bucket names
+// repeat across accounts. When the hit's own ARN names an account, that
+// partition and account must be the change's: a state covering several
+// accounts says nothing about which of them holds this resource, and a
+// change in an unknown account matches none of them. Only a hit with no
+// account of its own (no arn in state, or an S3 bucket) falls back to
+// whether its state covers acct.
+func (x *Index) matches(h hit, owner, acct string) bool {
+	if h.owner != "" {
+		return h.owner == owner
+	}
+	if acct == "" {
+		return true
+	}
+	return x.covers(h.state, acct)
+}
+
+// covers reports whether state i covers account acct.
 func (x *Index) covers(i int, acct string) bool {
 	if acct == "" {
 		return true

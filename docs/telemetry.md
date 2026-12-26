@@ -159,9 +159,10 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `terraform_state.parse_ms` | Time spent parsing states and building the index, in milliseconds. |
 | `terraform_state.lookups` | Resources looked up (one per changed resource per attributed event). |
 | `terraform_state.hits` | Lookups found by ARN. |
-| `terraform_state.hits_by_id` | Lookups found by Terraform type and id, for state without an arn. |
+| `terraform_state.hits_by_id` | Lookups found by Terraform type and id, when no ARN matched. |
 | `terraform_state.misses` | Lookups in an account a state covers that are not in state: not managed in code. |
 | `terraform_state.unknown` | Lookups in an account no loaded state covers, or of a subject that is not an ARN: managed in code stays unknown. |
+| `terraform_state.id_other_account` | Lookups where a resource of the same Terraform type and id was in state, but its ARN names another account, so it was not taken as a match. |
 | `terraform_states[]` | One entry per state read: source (path or s3:// URI), serial, lineage, terraform_version, instances indexed, accounts covered and whether they were derived from the state's ARNs. Never any attribute value. |
 | `store.backend` | Where the command keeps its state: `jsonl` (the snapshot file), `postgres`, or `sqlite` (a sqlite: database URL, docs/sqlite.md); `none` when `db migrate` was given no database URL. Every summary line has it. |
 | `store.migrations_applied` | Postgres and SQLite: migrations `db migrate` applied in this run; 0 when the schema was already current. |

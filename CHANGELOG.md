@@ -4,6 +4,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates a
 
 ## Unreleased
 
+- **Terraform matches no longer cross accounts.** When a state covers several accounts and a changed resource's ARN had no exact match, the lookup by Terraform type and id accepted a same-named resource from any account that state covers, so a change to role `deploy` in one account could be reported as `managed_in_code: yes` with the address of role `deploy` in another account. The index now keeps the account from each resource's own ARN, and a type+id match must be in the change's account. A resource with no account of its own (no `arn` in state, or an S3 bucket) still matches within the accounts its state covers. One state may now also hold the same name in several accounts, each with its own address. Lookups by exact ARN are unchanged. New telemetry: `terraform_state.id_other_account` counts lookups where such a same-named resource in another account was passed over ([docs/config.md](docs/config.md#terraform-state-index)).
+
 ## v0.3.0 - 2026-12-26
 
 - **Telemetry counts what each input source delivered.** Ingest and backfill now read through one source interface (files, directories, stdin, LookupEvents and a trail's S3 files are its adapters; [ADR-0006](docs/adr/0006-adapters-sqlite-default.md)), and the run summary gains `sources.<name>` with the inputs, batches, records and bytes each one delivered (`file`, `dir`, `stdin`, `lookup`, `trail`). Flags, outputs and saved read positions are unchanged. Pipe-mode `backfill` writes each page's or file's records together, so lines from regions read at the same time interleave by page instead of by record.

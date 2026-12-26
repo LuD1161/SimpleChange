@@ -49,7 +49,7 @@ The states are read once, when a command that attributes starts (`serve` reads t
 
 Of each managed `aws_*` resource instance the index keeps its type, its address (such as `module.net.aws_security_group.web["a"]`), its `arn` and its `id`, plus each state's serial and lineage. Every other attribute is skipped while the JSON is decoded and never held, logged or written; an `arn` or `id` the state marks sensitive is dropped too. Data sources are not indexed: Terraform reads them but does not manage them.
 
-A changed resource is looked up by its ARN, normalised as timeline subjects are (an IAM role's path is ignored, since CloudTrail rows name roles without it). When the state has no `arn` for it, these types are matched by Terraform type and id, within the accounts their state covers:
+A changed resource is looked up by its ARN, normalised as timeline subjects are (an IAM role's path is ignored, since CloudTrail rows name roles without it). When no ARN matches (the state has no `arn` for it, or spells it differently), these types are matched by Terraform type and id. A resource whose `arn` in state names an account matches only changes in that account, even when its state covers several accounts; one with no account of its own (no `arn`, or an S3 bucket) matches within the accounts its state covers:
 
 | ARN service | ARN resource prefix | Terraform type |
 |---|---|---|
