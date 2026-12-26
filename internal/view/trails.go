@@ -171,7 +171,7 @@ func (s span) covers(w StopWindow) bool {
 
 // StopWindows reads every trail's rows in the store and returns its stop
 // windows, sorted by account and time.
-func StopWindows(ctx context.Context, st store.Store, org string) ([]StopWindow, error) {
+func StopWindows(ctx context.Context, st store.Timeline, org string) ([]StopWindow, error) {
 	trails, err := trailRows(ctx, st, org, nil)
 	if err != nil {
 		return nil, err
@@ -189,7 +189,7 @@ func StopWindows(ctx context.Context, st store.Store, org string) ([]StopWindow,
 
 // trailRows returns the rows of each trail subject, listing the subjects
 // unless given.
-func trailRows(ctx context.Context, st store.Store, org string, subjects []string) ([][]timeline.Row, error) {
+func trailRows(ctx context.Context, st store.Timeline, org string, subjects []string) ([][]timeline.Row, error) {
 	if subjects == nil {
 		var err error
 		if subjects, err = st.Subjects(ctx, org); err != nil {

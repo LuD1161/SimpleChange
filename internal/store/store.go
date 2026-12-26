@@ -37,8 +37,21 @@ type Result struct {
 	DroppedChanged int
 }
 
-// Store is the timeline store.
+// Store is the timeline store. ADR-0006 composes it from small parts so
+// that a caller can ask for only what it uses and a backend is written
+// against a short list of methods. No driver type appears in any of them.
+// Memory (and the JSONL store built on it) and the Postgres store
+// implement Store; the conformance suite in storetest checks that they
+// give the same answers.
 type Store interface {
+	Timeline
+	Sessions
+	Coverage
+}
+
+// Timeline is the rows of each event, and what the store keeps beside
+// them: dropped writes and redacted source records.
+type Timeline interface {
 	// ReplaceEvent makes rows the complete set of rows of event k, at once:
 	// rows already stored with the same content are left alone (idempotent
 	// upsert on the row key), changed rows are replaced, and rows of the event
@@ -51,14 +64,29 @@ type Store interface {
 	// and Result.SkippedOlder is 1: re-reading old input with an older binary
 	// never undoes what newer rules derived. An empty version is unordered.
 	ReplaceEvent(ctx context.Context, k timeline.EventKey, version string, rows []timeline.Row) (Result, error)
+	// ReplaceEvents applies a batch of events in order, as ReplaceEvent and
+	// PutSession would one by one, and returns one Result per entry. The
+	// batch is all-or-nothing: when any entry fails, nothing of the batch is
+	// stored and the error names the event that failed. Ingest calls it with
+	// a few hundred events at a time, so a database backend needs one
+	// transaction per batch instead of one per event.
+	ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Result, error)
 	// EntityRows returns every row of one subject, in timeline order.
 	EntityRows(ctx context.Context, org, subject string) ([]timeline.Row, error)
 	// Subjects lists the subjects of an org, sorted.
 	Subjects(ctx context.Context, org string) ([]string, error)
-	// AddCoverage records a coverage interval.
-	AddCoverage(ctx context.Context, org string, iv timeline.Interval) error
-	// Coverage returns an org's coverage intervals.
-	Coverage(ctx context.Context, org string) ([]timeline.Interval, error)
+	// DroppedWrites adds up the org's stored dropped writes (EventBatch.
+	// Dropped), keeping the top calls; a negative top keeps them all.
+	DroppedWrites(ctx context.Context, org string, top int) (DroppedSummary, error)
+	// RawRecords returns the org's redacted source records with this event
+	// id (EventBatch.Raw), one per source and tenant that logged it, sorted
+	// by source then tenant; none when the org has no such event, exactly
+	// as for another org's event.
+	RawRecords(ctx context.Context, org, eventID string) ([]RawRecord, error)
+}
+
+// Sessions is the STS sessions attribution joins calls to.
+type Sessions interface {
 	// PutSession records an STS session. It is idempotent on (tenant,
 	// source_event_id): a re-delivery replaces the same session.
 	PutSession(ctx context.Context, org string, s timeline.Session) error
@@ -82,21 +110,53 @@ type Store interface {
 	// role, sorted by role ARN then provider. It is small: one entry per
 	// role and identity provider, however many sessions there are.
 	SessionRoles(ctx context.Context, org, kind string) ([]SessionRole, error)
-	// ReplaceEvents applies a batch of events in order, as ReplaceEvent and
-	// PutSession would one by one, and returns one Result per entry. The
-	// batch is all-or-nothing: when any entry fails, nothing of the batch is
-	// stored and the error names the event that failed. Ingest calls it with
-	// a few hundred events at a time, so a database backend needs one
-	// transaction per batch instead of one per event.
-	ReplaceEvents(ctx context.Context, batch []EventBatch) ([]Result, error)
-	// DroppedWrites adds up the org's stored dropped writes (EventBatch.
-	// Dropped), keeping the top calls; a negative top keeps them all.
-	DroppedWrites(ctx context.Context, org string, top int) (DroppedSummary, error)
-	// RawRecords returns the org's redacted source records with this event
-	// id (EventBatch.Raw), one per source and tenant that logged it, sorted
-	// by source then tenant; none when the org has no such event, exactly
-	// as for another org's event.
-	RawRecords(ctx context.Context, org, eventID string) ([]RawRecord, error)
+}
+
+// Coverage is the time intervals an org's input is known to cover.
+type Coverage interface {
+	// AddCoverage records a coverage interval.
+	AddCoverage(ctx context.Context, org string, iv timeline.Interval) error
+	// Coverage returns an org's coverage intervals.
+	Coverage(ctx context.Context, org string) ([]timeline.Interval, error)
+}
+
+// Cursors is where each reader of a stream stopped (ADR-0008). It is not
+// part of Store: only a database store keeps cursors today, so a caller
+// that needs them asks for this interface on its own.
+type Cursors interface {
+	// GetCursor returns a stream's cursor; ok is false when none was saved.
+	GetCursor(ctx context.Context, org, source, scope string) (c Cursor, ok bool, err error)
+	// SaveCursor stores a stream's cursor, replacing the one before. A zero
+	// UpdatedAt is the time of the call.
+	SaveCursor(ctx context.Context, c Cursor) error
+	// Cursors lists an org's cursors of one source, by scope.
+	Cursors(ctx context.Context, org, source string) ([]Cursor, error)
+	// ReplaceEventsCursor is ReplaceEvents that also advances cur's stream
+	// in the same transaction, so a cursor never names a position past rows
+	// that did not commit. An empty batch still advances the cursor.
+	ReplaceEventsCursor(ctx context.Context, batch []EventBatch, cur Cursor) ([]Result, error)
+}
+
+// Accounts is an organisation's connected AWS accounts. Like Cursors, it
+// is kept only by a database store.
+type Accounts interface {
+	// UpsertAccount stores an account, or updates one the organisation
+	// already connected, and reports whether it is new.
+	UpsertAccount(ctx context.Context, a Account) (inserted bool, err error)
+	// Accounts lists an organisation's connected accounts by account id.
+	Accounts(ctx context.Context, org string) ([]Account, error)
+}
+
+// Generation is an organisation's store generation: every committed write
+// batch bumps it, so a reader that cached a view at generation g knows it
+// is stale when it reads more. Like Cursors, it is kept only by a database
+// store.
+type Generation interface {
+	// BumpGeneration adds one to the org's generation and returns the new
+	// value.
+	BumpGeneration(ctx context.Context, org string) (int64, error)
+	// Generation returns the org's generation, 0 before any write.
+	Generation(ctx context.Context, org string) (int64, error)
 }
 
 // MaxSessionLifetime is the longest STS credentials stay valid:

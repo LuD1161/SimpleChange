@@ -79,7 +79,7 @@ func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*E
 
 // AttributeStore attributes every stored event of org, oldest first (then
 // by event id). Each event is counted once in the engine's telemetry.
-func AttributeStore(ctx context.Context, st store.Store, org string, eng *Engine) ([]Event, error) {
+func AttributeStore(ctx context.Context, st store.Timeline, org string, eng *Engine) ([]Event, error) {
 	subjects, err := st.Subjects(ctx, org)
 	if err != nil {
 		return nil, fmt.Errorf("attrib: %w", err)

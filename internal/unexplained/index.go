@@ -85,7 +85,7 @@ type Index struct {
 }
 
 // Build reads every row of org from st and attributes the successful ones.
-func Build(ctx context.Context, st store.Store, rs *rules.Set, org string, at Attributor, minConfidence string) (*Index, error) {
+func Build(ctx context.Context, st store.Timeline, rs *rules.Set, org string, at Attributor, minConfidence string) (*Index, error) {
 	if !ValidConfidence(minConfidence) || minConfidence == ConfidenceNone {
 		return nil, fmt.Errorf("unexplained: min confidence must be low, medium or high, not %q", minConfidence)
 	}

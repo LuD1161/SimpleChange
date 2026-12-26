@@ -39,3 +39,8 @@ Option (b).
 - Two SQL dialects and their migrations must be kept in step. The conformance suite and a CI job per backend are what keep them identical.
 - The existing Postgres store becomes the Postgres adapter, and `backfill`'s `LookupEvents` reader becomes a source adapter.
 - **Revisit when** SQLite ingest at 10M events is clearly slower than JSONL on the same machine, when its peak memory grows with history, or when a deployment needs several ingest hosts writing one store (use Postgres).
+
+## Implementation
+
+- **Step 1, store interface split (landed):** `store.Store` is composed of `Timeline`, `Sessions` and `Coverage`, the parts every store implements. `Cursors`, `Accounts` and `Generation` are separate interfaces, with the `Cursor` and `Account` types moved into `internal/store`, because only a database store keeps them so far; the Postgres store implements all six. Read-only callers that need only rows take `store.Timeline`. The session time-window, ordering and `SessionRoles` cases moved into `internal/store/storetest`, and the suite runs on Memory, on the JSONL snapshot (every read through a save and load) and on Postgres. No behaviour changed, except that `%#v` of an account now prints the type as `store.Account`.
+- **Step 2, the SQLite adapter:** next.
