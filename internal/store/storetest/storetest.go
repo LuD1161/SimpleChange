@@ -63,6 +63,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"PruneSessions", testPruneSessions},
 		{"RawRecords", testRawRecords},
 		{"Unredacted", testUnredacted},
+		{"EventRows", testEventRows},
 	}
 	for _, tc := range tests {
 		if o.NoConcurrency && (tc.name == "ConcurrentUse" || tc.name == "TwoWritersNewerWins") {
@@ -1000,5 +1001,77 @@ func testUnredacted(t *testing.T, m store.Store) {
 	}
 	if got, _ = m.RawRecords(ctx, "o", "u1"); len(got) != 1 || got[0].Unredacted {
 		t.Errorf("redacted rewrite kept the copy marker: %+v", got)
+	}
+}
+
+// EventRows hands every row of the org over in event order, in pages that
+// never split an event, across more than one database page: an event of
+// three rows sits on the first page boundary, ids and tenants tie on time
+// and compare bytewise ("B" before "a", "e10" before "e9"), and another
+// org's rows stay out.
+func testEventRows(t *testing.T, m store.Store) {
+	var all []timeline.Row
+	var batch []store.EventBatch
+	add := func(rows ...timeline.Row) {
+		all = append(all, rows...)
+		batch = append(batch, store.EventBatch{Key: rows[0].EventKey(), Rows: rows})
+		if len(batch) == 500 {
+			if _, err := m.ReplaceEvents(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+			batch = nil
+		}
+	}
+	n := store.EventPageRows + 200
+	for i := range n {
+		sec := i / 4 // four events a second: ties on time
+		id := fmt.Sprintf("e%d", i)
+		if i == store.EventPageRows-2 {
+			add(Row("111111111111", id, "s-c", sec), Row("111111111111", id, "s-a", sec), Row("111111111111", id, "s-b", sec))
+			continue
+		}
+		add(Row("111111111111", id, "s", sec))
+	}
+	add(Row("222222222222", "e0", "s", 0))
+	add(Row("111111111111", "B", "s", 0), Row("111111111111", "B", "S", 0))
+	add(Row("111111111111", "a", "s", 0))
+	other := Row("111111111111", "x", "s", 0)
+	other.OrgID = "p"
+	add(other)
+	if _, err := m.ReplaceEvents(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	want := slices.DeleteFunc(slices.Clone(all), func(r timeline.Row) bool { return r.OrgID != "o" })
+	slices.SortFunc(want, func(a, b timeline.Row) int { return store.CompareEventOrder(&a, &b) })
+	var got []timeline.Row
+	pages := 0
+	if err := m.EventRows(ctx, "o", func(rows []timeline.Row) error {
+		pages++
+		if len(got) > 0 && len(rows) > 0 && got[len(got)-1].EventKey() == rows[0].EventKey() {
+			t.Errorf("event %s split between pages", rows[0].SourceEventID)
+		}
+		got = append(got, rows...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if pages < 2 {
+		t.Errorf("%d pages for %d rows", pages, len(want))
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d rows, want %d", len(got), len(want))
+	}
+	for i := range want {
+		g, w := &got[i], &want[i]
+		if g.Key() != w.Key() || !g.OccurredAt.Equal(w.OccurredAt) {
+			t.Fatalf("row %d: %v at %s, want %v at %s", i, g.Key(), g.OccurredAt, w.Key(), w.OccurredAt)
+		}
+	}
+	stop := errors.New("stop")
+	if err := m.EventRows(ctx, "o", func([]timeline.Row) error { return stop }); !errors.Is(err, stop) {
+		t.Errorf("fn's error: %v", err)
+	}
+	if err := m.EventRows(ctx, "none", func([]timeline.Row) error { t.Error("rows for an empty org"); return nil }); err != nil {
+		t.Error(err)
 	}
 }

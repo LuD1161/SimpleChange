@@ -661,6 +661,48 @@ func (d *DB) EntityRows(ctx context.Context, org, subject string) ([]timeline.Ro
 	return out, nil
 }
 
+// eventOrder is store.CompareEventOrder in SQL (BINARY collation compares
+// bytes, as Go does).
+const eventOrder = `occurred_at, source_event_id, source_tenant, source, subject`
+
+// EventRows implements store.Store: pages of store.EventPageRows rows, each
+// read after the last row of the one before, off the (org_id, occurred_at)
+// index. No statement stays open between pages, so fn may query the file.
+func (d *DB) EventRows(ctx context.Context, org string, fn func(rows []timeline.Row) error) error {
+	return store.PagedEventRows(ctx, func(ctx context.Context, after *timeline.Row) ([]timeline.Row, error) {
+		var rows *sql.Rows
+		var err error
+		if after == nil {
+			rows, err = d.db.QueryContext(ctx, `SELECT `+rowColumns+` FROM sc_timeline_rows WHERE org_id = ?
+ORDER BY `+eventOrder+` LIMIT ?`, org, store.EventPageRows)
+		} else {
+			var at int64
+			if at, err = ts(after.OccurredAt); err != nil {
+				return nil, err
+			}
+			rows, err = d.db.QueryContext(ctx, `SELECT `+rowColumns+` FROM sc_timeline_rows WHERE org_id = ? AND occurred_at >= ?
+AND (`+eventOrder+`) > (?, ?, ?, ?, ?)
+ORDER BY `+eventOrder+` LIMIT ?`, org, at, at, after.SourceEventID, after.SourceTenant, after.Source, after.Subject, store.EventPageRows)
+		}
+		if err != nil {
+			return nil, d.wrap("event rows", err)
+		}
+		defer func() { _ = rows.Close() }()
+		out := make([]timeline.Row, 0, store.EventPageRows)
+		for rows.Next() {
+			r, err := scanRow(rows)
+			if err != nil {
+				return nil, d.wrap("event rows", err)
+			}
+			out = append(out, r)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, d.wrap("event rows", err)
+		}
+		return out, nil
+	}, fn)
+}
+
 func scanRow(rows *sql.Rows) (timeline.Row, error) {
 	var r timeline.Row
 	var outcome, mode, actor string

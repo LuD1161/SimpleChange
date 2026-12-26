@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -62,32 +63,44 @@ type Actor struct {
 func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
 	var out []Row
 	for _, e := range entities {
-		for i := range e.Rows {
-			rv := &e.Rows[i]
-			r := &rv.Row
-			if !r.Succeeded() {
-				if tel != nil {
-					tel.ExportSkippedFail.Add(1)
-				}
-				continue
-			}
-			// Incarnation ids are derived as docs/adr/0003 says: the create's
-			// occurred_at, or unknown-start:<first row occurred_at> when the
-			// create is not in the log (before the oldest log, or after a
-			// delete with no create seen).
-			inc := rv.Incarnation
-			// The subject is the lifetime's full ARN: an IAM role, user or
-			// group is keyed by name, but its ARN carries the path its
-			// create gave, and a role re-created under another path is
-			// another ARN (timeline show prints the same).
-			out = append(out, Row{
-				Source: r.Source, SourceEventID: r.SourceEventID, Subject: e.ARNOf(inc), EntityKey: r.EntityKey,
-				OccurredAt: view.FormatTime(r.OccurredAt), Action: r.Action, SourceAction: r.SourceAction,
-				Incarnation: inc, Changed: changed(rv), Flags: rv.Flags,
-				Actor: Actor{RawIdentity: r.Actor.SourceIdentity, EntityKey: rv.Actor.PersonKey},
-			})
-		}
+		out = Append(out, e, tel)
 	}
+	return Sort(out, tel)
+}
+
+// Append adds one entity's rows to out, unsorted, so a caller can read
+// entities one at a time and keep only their rows (Sort orders them).
+func Append(out []Row, e *view.Entity, tel *telemetry.Read) []Row {
+	for i := range e.Rows {
+		rv := &e.Rows[i]
+		r := &rv.Row
+		if !r.Succeeded() {
+			if tel != nil {
+				tel.ExportSkippedFail.Add(1)
+			}
+			continue
+		}
+		// Incarnation ids are derived as docs/adr/0003 says: the create's
+		// occurred_at, or unknown-start:<first row occurred_at> when the
+		// create is not in the log (before the oldest log, or after a
+		// delete with no create seen).
+		inc := rv.Incarnation
+		// The subject is the lifetime's full ARN: an IAM role, user or
+		// group is keyed by name, but its ARN carries the path its
+		// create gave, and a role re-created under another path is
+		// another ARN (timeline show prints the same).
+		out = append(out, Row{
+			Source: r.Source, SourceEventID: r.SourceEventID, Subject: e.ARNOf(inc), EntityKey: r.EntityKey,
+			OccurredAt: view.FormatTime(r.OccurredAt), Action: r.Action, SourceAction: r.SourceAction,
+			Incarnation: inc, Changed: changed(rv), Flags: rv.Flags,
+			Actor: Actor{RawIdentity: r.Actor.SourceIdentity, EntityKey: rv.Actor.PersonKey},
+		})
+	}
+	return out
+}
+
+// Sort orders rows as Rows returns them and counts them in tel.
+func Sort(out []Row, tel *telemetry.Read) []Row {
 	slices.SortFunc(out, func(a, b Row) int {
 		for _, c := range [][2]string{{a.OccurredAt, b.OccurredAt}, {a.Source, b.Source}, {a.SourceEventID, b.SourceEventID}, {a.Subject, b.Subject}} {
 			if c[0] != c[1] {
@@ -141,6 +154,54 @@ func Write(w io.Writer, rows []Row) error {
 	enc := json.NewEncoder(bw)
 	for i := range rows {
 		if err := enc.Encode(&rows[i]); err != nil {
+			return fmt.Errorf("export: %w", err)
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	return nil
+}
+
+// Line is one row already encoded as its JSON line, with the fields it is
+// sorted by. Holding lines instead of rows keeps an export of hundreds of
+// thousands of rows to about the size of its output.
+type Line struct {
+	key  [4]string // occurred_at, source, source_event_id, subject
+	json []byte
+}
+
+// AppendLines encodes rows (one entity's, from Append) and adds them to
+// out, unsorted.
+func AppendLines(out []Line, rows []Row) ([]Line, error) {
+	for i := range rows {
+		b, err := json.Marshal(&rows[i])
+		if err != nil {
+			return out, fmt.Errorf("export: %w", err)
+		}
+		r := &rows[i]
+		out = append(out, Line{key: [4]string{r.OccurredAt, r.Source, r.SourceEventID, r.Subject}, json: append(b, '\n')})
+	}
+	return out, nil
+}
+
+// WriteLines sorts lines as Rows sorts rows, counts them in tel, and
+// writes them: the same bytes Write writes for the same rows.
+func WriteLines(w io.Writer, lines []Line, tel *telemetry.Read) error {
+	slices.SortFunc(lines, func(a, b Line) int {
+		for i := range a.key {
+			if c := strings.Compare(a.key[i], b.key[i]); c != 0 {
+				return c
+			}
+		}
+		return 0
+	})
+	if tel != nil {
+		tel.ExportedRows.Add(uint64(len(lines)))
+	}
+	bw := bufio.NewWriter(w)
+	for i := range lines {
+		if _, err := bw.Write(lines[i].json); err != nil {
 			return fmt.Errorf("export: %w", err)
 		}
 	}

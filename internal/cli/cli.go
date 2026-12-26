@@ -1037,11 +1037,21 @@ func runExport(e *env, o any) (err error) {
 	}
 	defer closeStore()
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
-	ents, err := rd.All(e.ctx, opts.org)
+	// One entity at a time: only the export rows are kept, not every
+	// entity's rows and views.
+	var lines []export.Line
+	var buf []export.Row
+	nents := 0
+	err = rd.Each(e.ctx, opts.org, func(ent *view.Entity) error {
+		nents++
+		buf = export.Append(buf[:0], ent, tel)
+		var err error
+		lines, err = export.AppendLines(lines, buf)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	rows := export.Rows(ents, tel)
 	w := e.stdout
 	var f *os.File
 	if opts.out != "-" {
@@ -1053,7 +1063,7 @@ func runExport(e *env, o any) (err error) {
 		}
 		w = f
 	}
-	err = export.Write(w, rows)
+	err = export.WriteLines(w, lines, tel)
 	if f != nil {
 		if cerr := f.Close(); err == nil {
 			err = cerr
@@ -1062,7 +1072,7 @@ func runExport(e *env, o any) (err error) {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(e.stderr, "simple-change: exported %d rows on %d entities\n", len(rows), len(ents))
+	_, _ = fmt.Fprintf(e.stderr, "simple-change: exported %d rows on %d entities\n", len(lines), nents)
 	return nil
 }
 
@@ -1083,35 +1093,39 @@ func runAttribute(e *env, o any) (err error) {
 	if err != nil {
 		return err
 	}
-	evs, err := attrib.AttributeStore(e.ctx, st, opts.org, eng)
-	if err != nil {
-		return err
-	}
 	w := e.stdout
 	var f *os.File
 	if opts.out != "-" {
 		if err := os.MkdirAll(filepath.Dir(opts.out), 0o755); err != nil {
 			return err
 		}
-		if f, err = os.Create(opts.out); err != nil {
+		// Written next to --out and renamed over it only when every event
+		// is attributed, so a failed run leaves no partial file.
+		if f, err = os.OpenFile(fmt.Sprintf("%s.%d.tmp", opts.out, os.Getpid()), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666); err != nil {
 			return err
 		}
+		defer func() {
+			if err != nil {
+				_ = os.Remove(f.Name())
+			}
+		}()
 		w = f
 	}
+	// Each event is written as soon as it is attributed: memory holds one
+	// page of the store, not every event (attrib.EachEvent).
 	bw := bufio.NewWriter(w)
 	enc := json.NewEncoder(bw)
-	unattributed, clickops := 0, 0
-	for i := range evs {
-		if err = enc.Encode(&evs[i]); err != nil {
-			break
-		}
-		if !evs[i].Attribution.Attributed() {
+	events, unattributed, clickops := 0, 0, 0
+	err = attrib.EachEvent(e.ctx, st, opts.org, eng, func(ev *attrib.Event) error {
+		events++
+		if !ev.Attribution.Attributed() {
 			unattributed++
 		}
-		if evs[i].Attribution.ClickOps {
+		if ev.Attribution.ClickOps {
 			clickops++
 		}
-	}
+		return enc.Encode(ev)
+	})
 	if ferr := bw.Flush(); err == nil {
 		err = ferr
 	}
@@ -1119,11 +1133,14 @@ func runAttribute(e *env, o any) (err error) {
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
+		if err == nil {
+			err = os.Rename(f.Name(), opts.out)
+		}
 	}
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(e.stderr, "simple-change: attributed %d events: %d unattributed, %d ClickOps\n", len(evs), unattributed, clickops)
+	_, _ = fmt.Fprintf(e.stderr, "simple-change: attributed %d events: %d unattributed, %d ClickOps\n", events, unattributed, clickops)
 	return nil
 }
 

@@ -241,3 +241,31 @@ func TestIAMPathSubject(t *testing.T) {
 		}
 	}
 }
+
+// WriteLines writes the bytes Write writes for the same rows, whatever
+// order the entities come in.
+func TestWriteLinesMatchesWrite(t *testing.T) {
+	ents := entities()
+	var want bytes.Buffer
+	if err := Write(&want, Rows(ents, nil)); err != nil {
+		t.Fatal(err)
+	}
+	var lines []Line
+	for i := len(ents) - 1; i >= 0; i-- {
+		var err error
+		if lines, err = AppendLines(lines, Append(nil, ents[i], nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tel := &telemetry.Read{}
+	var got bytes.Buffer
+	if err := WriteLines(&got, lines, tel); err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != want.String() || tel.ExportedRows.Load() != uint64(len(lines)) {
+		t.Errorf("lines\n%s\nwant\n%s", got.String(), want.String())
+	}
+	if err := WriteLines(&failWriter{}, lines, nil); err == nil {
+		t.Error("a failed write is not an error")
+	}
+}

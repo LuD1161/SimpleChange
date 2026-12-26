@@ -75,6 +75,16 @@ type Timeline interface {
 	EntityRows(ctx context.Context, org, subject string) ([]timeline.Row, error)
 	// Subjects lists the subjects of an org, sorted.
 	Subjects(ctx context.Context, org string) ([]string, error)
+	// EventRows calls fn with every row of org, a page at a time, in event
+	// order (CompareEventOrder): occurred_at, then source_event_id,
+	// source_tenant, source and subject, strings compared bytewise. A page
+	// holds whole events: the rows of one event are never split between
+	// calls. A database backend holds no cursor open while fn runs, so fn
+	// may read the store; fn must not keep the slice. An error from fn
+	// ends the walk and is returned. Memory use is one page, whatever the
+	// store's size, where reading every subject with EntityRows holds them
+	// all.
+	EventRows(ctx context.Context, org string, fn func(rows []timeline.Row) error) error
 	// DroppedWrites adds up the org's stored dropped writes (EventBatch.
 	// Dropped), keeping the top calls; a negative top keeps them all.
 	DroppedWrites(ctx context.Context, org string, top int) (DroppedSummary, error)

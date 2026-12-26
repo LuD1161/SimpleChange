@@ -992,17 +992,31 @@ func (rd *Reader) IncarnationOf(ctx context.Context, org, subject string, occurr
 
 // All builds every subject's timeline, sorted by subject.
 func (rd *Reader) All(ctx context.Context, org string) ([]*Entity, error) {
+	out := []*Entity{}
+	err := rd.Each(ctx, org, func(e *Entity) error {
+		out = append(out, e)
+		return nil
+	})
+	return out, err
+}
+
+// Each is All one entity at a time: fn gets each entity as All would
+// return it, in subject order, and the reader holds only that entity, so
+// a caller that keeps less than the whole entity keeps memory small. An
+// error from fn ends the walk and is returned.
+func (rd *Reader) Each(ctx context.Context, org string, fn func(e *Entity) error) error {
 	cov, subjects, err := rd.coverage(ctx, org)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := make([]*Entity, 0, len(subjects))
 	for _, s := range subjects {
 		rows, err := rd.Store.EntityRows(ctx, org, s)
 		if err != nil {
-			return nil, fmt.Errorf("view: rows of %s: %w", s, err)
+			return fmt.Errorf("view: rows of %s: %w", s, err)
 		}
-		out = append(out, Build(org, s, rows, cov, rd.Rules, rd.Tel))
+		if err := fn(Build(org, s, rows, cov, rd.Rules, rd.Tel)); err != nil {
+			return err
+		}
 	}
-	return out, nil
+	return nil
 }
