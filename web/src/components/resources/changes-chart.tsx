@@ -1,4 +1,5 @@
 // Loaded lazily: Recharts stays out of the first page's bundle.
+import { memo } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { Summary } from "@/api/schemas";
 import { formatNumber } from "@/lib/format";
@@ -24,7 +25,7 @@ function ChartTip({ active, label, payload }: { active?: boolean; label?: string
   );
 }
 
-export default function ChangesChart({ summary }: { summary: Summary }) {
+function ChangesChart({ summary }: { summary: Summary }) {
   return (
     <div className="h-[220px] w-full" role="img" aria-label={`Changes per ${summary.bucket}, explained and unexplained`}>
       <ResponsiveContainer width="100%" height="100%">
@@ -53,3 +54,6 @@ export default function ChangesChart({ summary }: { summary: Summary }) {
     </div>
   );
 }
+
+// Memoised: a filter click re-renders the page, not the chart, until new data arrives.
+export default memo(ChangesChart);

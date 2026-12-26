@@ -276,7 +276,7 @@ func readSidecar(t *testing.T, fixture string) sidecar {
 	return sc
 }
 
-var servingRe = regexp.MustCompile(`serving http://([^/\s]+)/unexplained`)
+var servingRe = regexp.MustCompile(`serving http://([^/\s]+)/`)
 
 // TestBackfillAttributeServe is the milestone-1 flow with no AWS account:
 // fake AWS API, backfill into Postgres, attribution, API.

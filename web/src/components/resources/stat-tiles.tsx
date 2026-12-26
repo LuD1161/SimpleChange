@@ -3,7 +3,7 @@ import type { Summary } from "@/api/schemas";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn, formatNumber } from "@/lib/format";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 // StatTile: muted label, big number, one line of context. A clickable tile
 // opens the matching filtered list.
@@ -44,7 +44,7 @@ export function StatTile({
   );
 }
 
-export function StatTiles({
+export const StatTiles = memo(function StatTiles({
   summary,
   notListed,
   hrefs,
@@ -89,4 +89,4 @@ export function StatTiles({
       />
     </div>
   );
-}
+});

@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
+import { memo, useCallback } from "react";
 import { Link, useNavigate } from "react-router";
 import { resourceQuery, timelineQuery } from "@/api/queries";
 import type { Resource, SortKey } from "@/api/schemas";
@@ -64,11 +65,13 @@ export function ResourceTable({
   dimmed: boolean;
 }) {
   const qc = useQueryClient();
-  const navigate = useNavigate();
-  const prefetch = (id: string) => {
-    void qc.prefetchQuery(resourceQuery(id));
-    void qc.prefetchQuery(timelineQuery(id, {}));
-  };
+  const prefetch = useCallback(
+    (id: string) => {
+      void qc.prefetchQuery(resourceQuery(id));
+      void qc.prefetchQuery(timelineQuery(id, {}));
+    },
+    [qc],
+  );
   return (
     <div className="-mx-4 overflow-x-auto px-4">
       <table className={cn("w-full min-w-[720px] border-collapse text-sm transition-opacity duration-150", dimmed && "opacity-60")}>
@@ -97,9 +100,19 @@ export function ResourceTable({
                   ))}
                 </tr>
               ))
-            : items?.map((r) => (
+            : items?.map((r) => <ResourceRow key={r.id} r={r} prefetch={prefetch} />)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ResourceRow is memoised: while the next page or filter loads, the old rows
+// stay as they are instead of re-rendering on every state change.
+const ResourceRow = memo(function ResourceRow({ r, prefetch }: { r: Resource; prefetch: (id: string) => void }) {
+  const navigate = useNavigate();
+  return (
                 <tr
-                  key={r.id}
                   onMouseEnter={() => prefetch(r.id)}
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest("a,button")) return;
@@ -140,9 +153,5 @@ export function ResourceTable({
                     {formatNumber(r.unexplained)}
                   </td>
                 </tr>
-              ))}
-        </tbody>
-      </table>
-    </div>
   );
-}
+});
