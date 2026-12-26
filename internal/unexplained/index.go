@@ -90,17 +90,12 @@ func Build(ctx context.Context, st store.Timeline, rs *rules.Set, org string, at
 	if !ValidConfidence(minConfidence) || minConfidence == ConfidenceNone {
 		return nil, fmt.Errorf("unexplained: min confidence must be low, medium or high, not %q", minConfidence)
 	}
-	subjects, err := st.Subjects(ctx, org)
-	if err != nil {
-		return nil, fmt.Errorf("unexplained: %w", err)
-	}
 	ix := &Index{Org: org, MinConfidence: minConfidence, byEvent: map[string][]int{},
 		byIdentity: map[string][]int{}, byEntity: map[string][]int{}}
-	for _, s := range subjects {
-		rows, err := st.EntityRows(ctx, org, s)
-		if err != nil {
-			return nil, fmt.Errorf("unexplained: %w", err)
-		}
+	in := interner{}
+	// One walk over the store in event order: a page of rows at a time,
+	// not one query per subject.
+	err := st.EventRows(ctx, org, func(rows []timeline.Row) error {
 		for i := range rows {
 			r := &rows[i]
 			if !r.Succeeded() {
@@ -108,13 +103,19 @@ func Build(ctx context.Context, st store.Timeline, rs *rules.Set, org string, at
 			}
 			a, err := at.Attribute(ctx, r)
 			if err != nil {
-				return nil, fmt.Errorf("unexplained: attributing %s: %w", r.SourceEventID, err)
+				return fmt.Errorf("attributing %s: %w", r.SourceEventID, err)
 			}
-			ix.changes = append(ix.changes, newChange(r, &a, minConfidence, rs))
+			c := newChange(r, &a, minConfidence, rs)
+			in.change(&c)
+			ix.changes = append(ix.changes, c)
 			if r.Unredacted {
 				ix.unredacted++
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("unexplained: %w", err)
 	}
 	slices.SortFunc(ix.changes, func(a, b Change) int {
 		return cmp.Or(b.OccurredAt.Compare(a.OccurredAt), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Subject, b.Subject))
@@ -545,4 +546,45 @@ func (ix *Index) Changes(q ChangeQuery) (ChangePage, error) {
 		}
 	}
 	return page, nil
+}
+
+// interner shares the copies of a string that many changes repeat (an
+// account, a region, an actor, a sentence fragment): every row read from
+// the store brings its own copy, and the index keeps hundreds of
+// thousands of changes. Only the memory changes, never a value.
+type interner map[string]string
+
+func (in interner) s(p *string) {
+	if *p == "" {
+		return
+	}
+	if v, ok := in[*p]; ok {
+		*p = v
+		return
+	}
+	in[*p] = *p
+}
+
+func (in interner) all(v []string) {
+	for i := range v {
+		in.s(&v[i])
+	}
+}
+
+// change shares c's repeated strings. ID, times and the full sentence are
+// left alone: they are different for nearly every change.
+func (in interner) change(c *Change) {
+	for _, p := range []*string{&c.Subject, &c.ResourceARN, &c.EntityKey, &c.EntityType, &c.Account, &c.Region, &c.Action, &c.SourceAction, &c.Path,
+		&c.Actor.SourceIdentity, &c.Actor.Type, &c.Actor.AssertedIdentity, &c.Actor.IssuerARN, &c.Actor.InvokedBy, &c.Actor.AccountID,
+		&c.Actor.CallerARN, &c.Actor.RoleARN, &c.Actor.Identity, &c.Actor.IdentityKind,
+		&c.Attribution.ActorKind, &c.Attribution.ActorID, &c.Attribution.Ref, &c.Attribution.PersonKey, &c.Attribution.Confidence,
+		&c.Attribution.Rule, &c.Attribution.Path, &c.Attribution.InvokedBy, &c.Attribution.UnattributedReason,
+		&c.Attribution.ManagedInCode, &c.Attribution.PlannedInCode, &c.Attribution.CodeAddress,
+		&c.Text.Resource, &c.Text.Who, &c.Text.What, &c.Text.How} {
+		in.s(p)
+	}
+	in.all(c.Paths)
+	in.all(c.Attribution.Via)
+	in.all(c.Attribution.Evidence)
+	in.all(c.Text.Why)
 }

@@ -131,6 +131,8 @@ type Server struct {
 
 	mu    sync.Mutex
 	cache map[string]*cached
+	// builds holds each org's index build counts and times (telemetry).
+	builds map[string]*buildStats
 }
 
 type cached struct {
@@ -174,7 +176,7 @@ func New(opt Options) (*Server, error) {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{opt: opt, mux: http.NewServeMux(), cache: map[string]*cached{}}
+	s := &Server{opt: opt, mux: http.NewServeMux(), cache: map[string]*cached{}, builds: map[string]*buildStats{}}
 	s.handle("GET /sec/change/unexplained", routeAPIUnexplained, s.apiUnexplained)
 	s.handle("GET /sec/change/events/{id}", routeAPIEvent, s.apiEvent)
 	s.handle("GET /sec/change/events/{id}/raw", routeAPIEventRaw, s.apiEventRaw)
@@ -283,12 +285,65 @@ func (s *Server) scope(w http.ResponseWriter, r *http.Request) (string, bool) {
 // index returns the org's index for the current store generation, building it
 // once per generation.
 func (s *Server) index(ctx context.Context, org string) (*cached, error) {
-	st, gen := s.opt.Source.Current()
+	return s.indexFor(ctx, org, false)
+}
+
+// buildStats counts one org's index builds.
+type buildStats struct {
+	builds, ahead int
+	lastMS, maxMS int64
+}
+
+// BuildAhead builds org's index, and the web UI's index derived from it,
+// whenever the store moves to a new
+// generation, checking every interval until ctx ends, so a request finds
+// the index ready instead of waiting for the build: with hundreds of
+// thousands of changes a build takes seconds. A request that comes during
+// a build waits for that build and then gets the generation current at
+// that moment (one more build if the store moved meanwhile), never an
+// older one. Errors are logged; the next request
+// reports them.
+func (s *Server) BuildAhead(ctx context.Context, org string, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if _, gen := s.opt.Source.Current(); !s.ready(org, gen) {
+			c, err := s.indexFor(ctx, org, true)
+			if err != nil && ctx.Err() == nil && s.opt.Log != nil {
+				s.opt.Log.Warn("building the unexplained index ahead of requests", "org", org, "err", err)
+			}
+			if err == nil {
+				// The web UI's index (/api/v2) is derived from it: built
+				// now too, so the first page of the UI does not wait either.
+				c.webOnce.Do(func() { c.web = buildWebIndex(c.ix, s.opt.Rules) })
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// ready reports whether org's index for generation gen is built.
+func (s *Server) ready(org string, gen uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c, ok := s.cache[org]
+	return ok && c.gen == gen
+}
+
+func (s *Server) indexFor(ctx context.Context, org string, ahead bool) (*cached, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Read under the lock: a caller that waited for another build gets the
+	// generation current when its turn comes, not the one from before.
+	st, gen := s.opt.Source.Current()
 	if c, ok := s.cache[org]; ok && c.gen == gen {
 		return c, nil
 	}
+	start := time.Now()
 	at := s.opt.Attributor
 	if at == nil {
 		var err error
@@ -318,6 +373,17 @@ func (s *Server) index(ctx context.Context, org string) (*cached, error) {
 	}
 	c := &cached{gen: gen, ix: ix, bf: unexplained.Progress(cov, end, s.opt.BackfillDays), engine: engineName(at), dropped: dropped}
 	s.cache[org] = c
+	b := s.builds[org]
+	if b == nil {
+		b = &buildStats{}
+		s.builds[org] = b
+	}
+	b.builds++
+	if ahead {
+		b.ahead++
+	}
+	b.lastMS = time.Since(start).Milliseconds()
+	b.maxMS = max(b.maxMS, b.lastMS)
 	return c, nil
 }
 
@@ -433,8 +499,12 @@ func (s *Server) OrgSummaries() map[string]telemetry.OrgSummary {
 	out := map[string]telemetry.OrgSummary{}
 	for org, c := range s.cache {
 		n := c.ix.Counts()
-		out[org] = telemetry.OrgSummary{Changes: n.Changes, Unexplained: n.Unexplained,
+		o := telemetry.OrgSummary{Changes: n.Changes, Unexplained: n.Unexplained,
 			UnexplainedShare: n.UnexplainedShare, BackfillRead: c.bf.ReadShare, NoRule: n.NoRule, NotStored: c.dropped.Total}
+		if b := s.builds[org]; b != nil {
+			o.IndexBuilds, o.IndexBuildsAhead, o.IndexBuildMSLast, o.IndexBuildMSMax = b.builds, b.ahead, b.lastMS, b.maxMS
+		}
+		out[org] = o
 	}
 	return out
 }

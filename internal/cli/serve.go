@@ -150,6 +150,9 @@ func runServe(e *env, o any) (err error) {
 	if fileSrc != nil {
 		go fileSrc.Watch(ctx, opts.reload, e.log)
 	}
+	// The default org's Unexplained index is built at start and again
+	// whenever the store changes, not on the first request after.
+	go srv.BuildAhead(ctx, opts.org, opts.reload)
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()
 	url := "http://" + ln.Addr().String() + "/"

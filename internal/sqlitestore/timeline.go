@@ -548,8 +548,11 @@ func bit(b bool) int {
 
 // RawRecords implements store.Store.
 func (d *DB) RawRecords(ctx context.Context, org, eventID string) ([]store.RawRecord, error) {
+	// INDEXED BY: with no table statistics SQLite would serve the ORDER BY
+	// from the primary key and scan every record of the org per call (24 ms
+	// a call on 380,000 records, against 0.1 ms off the event index).
 	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary, unredacted
-FROM sc_raw_records WHERE org_id = ? AND source_event_id = ? ORDER BY source, source_tenant`, org, eventID)
+FROM sc_raw_records INDEXED BY sc_raw_records_event WHERE org_id = ? AND source_event_id = ? ORDER BY source, source_tenant`, org, eventID)
 	if err != nil {
 		return nil, d.wrap("raw records", err)
 	}

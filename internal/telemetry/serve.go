@@ -89,6 +89,14 @@ type OrgSummary struct {
 	BackfillRead     float64  `json:"backfill_read_share"`
 	NoRule           int      `json:"no_rule"`
 	NotStored        int      `json:"not_stored"`
+	// IndexBuilds counts Unexplained index builds (one per store
+	// generation), IndexBuildsAhead those started by serve itself before
+	// a request asked; IndexBuildMSLast and IndexBuildMSMax are their
+	// wall times.
+	IndexBuilds      int   `json:"index_builds"`
+	IndexBuildsAhead int   `json:"index_builds_ahead"`
+	IndexBuildMSLast int64 `json:"index_build_ms_last"`
+	IndexBuildMSMax  int64 `json:"index_build_ms_max"`
 }
 
 // ServeSummary is the serve part of a summary line.
