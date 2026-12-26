@@ -56,7 +56,7 @@ func TestDBMigrateNeedsURL(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}
 	s := readSummaries(t, tel)[0]
-	if s.Store["backend"] != "postgres" || s.Error == "" || s.Run.Command != "db migrate" {
+	if s.Store["backend"] != "none" || s.Error == "" || s.Run.Command != "db migrate" {
 		t.Errorf("summary %+v", s)
 	}
 }

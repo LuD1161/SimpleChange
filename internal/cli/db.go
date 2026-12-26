@@ -10,6 +10,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/config"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
+	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
 )
 
 // dbMigrateOpts are the flags of `db migrate`. It reads no timeline state,
@@ -22,14 +23,14 @@ type dbMigrateOpts struct {
 func dbMigrateCommand() *Command {
 	return &Command{
 		Name: "db migrate",
-		Summary: "Create or update SimpleChange's Postgres tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary. " +
-			"Applies only what is missing, so a re-run changes nothing. Run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md).",
+		Summary: "Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing). " +
+			"Applies only what is missing, so a re-run changes nothing. On Postgres, run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md, docs/sqlite.md).",
 		Example: pgstore.URLEnv + "=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate",
 		flags: func(fs *flag.FlagSet) any {
 			o := &dbMigrateOpts{}
 			fs.StringVar(&o.telemetry, "telemetry", DefaultTelemetry, "file the run's telemetry summary line is appended to; - for stderr, off to disable")
 			fs.StringVar(&o.cpuprofile, "cpuprofile", "", "write a pprof CPU profile to this file")
-			fs.StringVar(&o.db, "db", "", "Postgres URL; overrides "+pgstore.URLEnv+". Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+			fs.StringVar(&o.db, "db", "", "database URL (postgres://... or sqlite:///path.db); overrides "+pgstore.URLEnv+". Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
 			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): the database keys tune the connection and name the runtime role to grant. A missing default file means no config")
 			return o
 		},
@@ -39,7 +40,6 @@ func dbMigrateCommand() *Command {
 
 func runDBMigrate(e *env, o any) (err error) {
 	opts := o.(*dbMigrateOpts)
-	e.backend, e.pgTel = "postgres", &pgstore.Telemetry{}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, nil, err) }()
 	cfg, err := loadConfig(opts.config)
 	if err != nil {
@@ -47,15 +47,33 @@ func runDBMigrate(e *env, o any) (err error) {
 	}
 	raw, err := pgstore.ResolveURL(opts.db, os.Getenv)
 	if errors.Is(err, pgstore.ErrNoURL) {
+		e.backend = "none" // no database named: none was touched
 		return usageError{err.Error()}
 	}
-	connect, lockWait := cfg.Database.Timeouts()
-	d, err := pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: cfg.Database.Conns(), ConnectTimeout: connect, MigrateLockTimeout: lockWait, Tel: e.pgTel})
+	// db migrate always records its counters: they are what it did.
+	if strings.HasPrefix(strings.ToLower(raw), sqlitestore.Scheme+":") {
+		e.sqlTel = &sqlitestore.Telemetry{}
+	} else {
+		e.pgTel = &pgstore.Telemetry{}
+	}
+	_, lockWait := cfg.Database.Timeouts()
+	db, err := e.connect(cfg, opts.telemetry, raw, lockWait, true)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	res, err := d.Migrate(e.ctx, cfg.Database.RuntimeRole)
+	defer db.Close()
+	var res pgstore.MigrateResult
+	switch d := db.(type) {
+	case *sqlitestore.DB:
+		var r sqlitestore.MigrateResult
+		r, err = d.Migrate(e.ctx)
+		res.Version = r.Version
+		for _, m := range r.Applied {
+			res.Applied = append(res.Applied, pgstore.Migration(m))
+		}
+	case *pgstore.DB:
+		res, err = d.Migrate(e.ctx, cfg.Database.RuntimeRole)
+	}
 	for _, m := range res.Applied {
 		_, _ = fmt.Fprintf(e.stdout, "applied %s (%s)\n", m.File, m.Duration.Round(time.Millisecond))
 	}

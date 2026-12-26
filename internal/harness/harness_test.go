@@ -186,8 +186,8 @@ type Line struct {
 	// Explained counts the scorer's errors that known SimpleEvents truth
 	// defects account for (v0.2.0 truth only; nil otherwise).
 	Explained *explained `json:"explained_by_truth_defects,omitempty"`
-	// StoreBackend is the store the timeline was read from: jsonl or
-	// postgres (SIMPLE_CHANGE_DATABASE_URL set).
+	// StoreBackend is the store the timeline was read from: jsonl, or
+	// postgres or sqlite (SIMPLE_CHANGE_DATABASE_URL set, by its scheme).
 	StoreBackend string `json:"store_backend"`
 }
 

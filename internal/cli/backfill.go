@@ -102,9 +102,9 @@ func backfillCommand() *Command {
 			fs.Var(&o.trailAccounts, "trail-accounts", "trail reads: read only these 12-digit accounts' log files from the bucket (comma-separated or repeated). An organization trail's bucket holds every member account; without this flag all of them are read. Other accounts' directories are never listed")
 			fs.Var(&o.trailRegions, "trail-regions", "trail reads: read only these regions' log files (comma-separated or repeated); without this flag every region the trail holds is read. No file of another region is listed or downloaded")
 			fs.StringVar(&o.out, "out", "-", "output file for the raw JSONL records (pipe mode), - for stdout; ignored in store mode")
-			fs.StringVar(&o.db, "db", "", "Postgres URL of the timeline store; overrides "+pgstore.URLEnv+". With either set, backfill writes straight to Postgres (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run `simple-change db migrate` first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
-			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): its database keys tune the Postgres connection in store mode. A missing default file means no config")
-			fs.StringVar(&o.state, "state", DefaultState, "in store mode, only locates the fingerprint key (its directory); the timeline itself lives in Postgres")
+			fs.StringVar(&o.db, "db", "", "database URL of the timeline store (postgres://... or sqlite:///path.db); overrides "+pgstore.URLEnv+". With either set, backfill writes straight to the database (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run `simple-change db migrate` first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry")
+			fs.StringVar(&o.config, "config", config.Default, "config file (docs/config.md): its database keys tune the database connection in store mode. A missing default file means no config")
+			fs.StringVar(&o.state, "state", DefaultState, "in store mode, only locates the fingerprint key (its directory); the timeline itself lives in the database")
 			return o
 		},
 		run: runBackfill,
@@ -171,7 +171,7 @@ func runBackfill(e *env, o any) (err error) {
 	}
 
 	// Store mode (ADR-0008): a database URL makes backfill write straight to
-	// Postgres, saving each stream's read position in the batch transaction so
+	// the database (Postgres or SQLite), saving each stream's read position in the batch transaction so
 	// a rerun resumes. No URL keeps pipe mode (JSONL to --out), below.
 	db, err := e.openDB(&opts.common)
 	if err != nil {

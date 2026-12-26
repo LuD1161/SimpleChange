@@ -59,6 +59,15 @@ func migratedDB(t *testing.T) string {
 // store and on Postgres (ADR-0005), and a second ingest of the same inputs
 // is all deduplicated.
 func TestPostgresMatchesJSONL(t *testing.T) {
+	dbMatchesJSONL(t, "postgres", func(t *testing.T) { migratedDB(t) })
+}
+
+// The same on SQLite (ADR-0006).
+func TestSQLiteMatchesJSONL(t *testing.T) {
+	dbMatchesJSONL(t, "sqlite", func(t *testing.T) { migratedSQLite(t) })
+}
+
+func dbMatchesJSONL(t *testing.T, backend string, migrate func(t *testing.T)) {
 	in := fixtureInputs(t)
 	dir := t.TempDir()
 	state := filepath.Join(dir, "jsonl", "timeline.jsonl")
@@ -82,7 +91,7 @@ func TestPostgresMatchesJSONL(t *testing.T) {
 		t.Fatal(r.stderr)
 	}
 
-	migratedDB(t)
+	migrate(t)
 	tel := filepath.Join(dir, "tel.jsonl")
 	for pass := range 2 {
 		r := sc(t, args(ingest, pgState, append([]string{"--telemetry", tel, "--batch-size", "3"}, in...)...)...)
@@ -112,19 +121,28 @@ func TestPostgresMatchesJSONL(t *testing.T) {
 		t.Fatalf("%d summaries", len(s))
 	}
 	first, second, export := s[0], s[1], s[2]
-	if first.Store["backend"] != "postgres" || first.Store["batches"].(float64) < 2 || first.Store["default_partition_rows"] != float64(0) ||
-		first.Store["partitions_ensured"].(float64) < 1 || first.Run.PeakRSSBytes == 0 {
+	if first.Store["backend"] != backend || first.Store["batches"].(float64) < 2 || first.Run.PeakRSSBytes == 0 {
 		t.Errorf("first ingest store telemetry %v", first.Store)
+	}
+	switch backend {
+	case "postgres":
+		if first.Store["default_partition_rows"] != float64(0) || first.Store["partitions_ensured"].(float64) < 1 {
+			t.Errorf("first ingest Postgres telemetry %v", first.Store)
+		}
+	case "sqlite":
+		if first.Store["sqlite_write_txs"].(float64) < 2 || first.Store["sqlite_busy_retries"] != float64(0) || first.Store["sqlite_db_bytes"].(float64) == 0 {
+			t.Errorf("first ingest SQLite telemetry %v", first.Store)
+		}
 	}
 	if w := first.Ingest["rows_written"]; w == 0 || second.Ingest["rows_written"] != 0 || second.Ingest["rows_deduplicated"] < w {
 		t.Errorf("second ingest not deduplicated: first %v second %v", first.Ingest, second.Ingest)
 	}
-	if export.Store["backend"] != "postgres" || export.Store["entity_reads"].(float64) == 0 {
+	if export.Store["backend"] != backend || export.Store["entity_reads"].(float64) == 0 {
 		t.Errorf("export store telemetry %v", export.Store)
 	}
 	for _, line := range s {
 		for _, a := range line.Run.Args {
-			if strings.Contains(a, "postgres://") {
+			if strings.Contains(a, "postgres://") || strings.Contains(a, "sqlite:") {
 				t.Error("telemetry holds the URL")
 			}
 		}

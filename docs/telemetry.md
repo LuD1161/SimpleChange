@@ -156,17 +156,21 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `terraform_state.misses` | Lookups in an account a state covers that are not in state: not managed in code. |
 | `terraform_state.unknown` | Lookups in an account no loaded state covers, or of a subject that is not an ARN: managed in code stays unknown. |
 | `terraform_states[]` | One entry per state read: source (path or s3:// URI), serial, lineage, terraform_version, instances indexed, accounts covered and whether they were derived from the state's ARNs. Never any attribute value. |
-| `store.backend` | Where the command keeps its state: `jsonl` (the snapshot file) or `postgres`. Every summary line has it. |
-| `store.migrations_applied` | Postgres only: migrations `db migrate` applied in this run; 0 when the schema was already current. |
-| `store.schema_version` | Postgres only: the schema version after `db migrate`. |
+| `store.backend` | Where the command keeps its state: `jsonl` (the snapshot file), `postgres`, or `sqlite` (a sqlite: database URL, docs/sqlite.md); `none` when `db migrate` was given no database URL. Every summary line has it. |
+| `store.migrations_applied` | Postgres and SQLite: migrations `db migrate` applied in this run; 0 when the schema was already current. |
+| `store.schema_version` | Postgres and SQLite: the schema version after `db migrate`. |
 | `store.runtime_grants` | Postgres only: tables `db migrate` granted the runtime role (`database.runtime_role`) rights on. |
-| `store.account_upserts` | Postgres only: connected AWS accounts inserted or updated. |
-| `store.cursor_saves.<scope>` | Postgres only: ingest cursors saved, per stream (`<account>/<region>/<event class>`). The key includes the AWS account id. |
-| `store.cursor_save_errors` | Postgres only: cursor saves that failed. |
-| `store.generation_bumps` | Postgres only: increments of the organisation's store generation (one per write batch that changed the organisation's rows or sessions, one per new coverage interval, and one per organisation per applied `db prune`). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`. |
+| `store.account_upserts` | Postgres and SQLite: connected AWS accounts inserted or updated. |
+| `store.cursor_saves.<scope>` | Postgres and SQLite: ingest cursors saved, per stream (`<account>/<region>/<event class>`). The key includes the AWS account id. |
+| `store.cursor_save_errors` | Postgres and SQLite: cursor saves that failed. |
+| `store.generation_bumps` | Postgres and SQLite: increments of the organisation's store generation (one per write batch that changed the organisation's rows or sessions, one per new coverage interval, and one per organisation per applied `db prune`). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`. |
 | `store.tx_retries` | Postgres only: write-batch transactions run again after a serialization failure or a deadlock (at most 3 per batch). |
 | `store.partitions_ensured` | Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process. |
 | `store.default_partition_rows` | Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug. |
+| `store.sqlite_write_txs` | SQLite only: write transactions committed (one per write batch, cursor save, coverage interval, account upsert, generation bump and applied prune). |
+| `store.sqlite_busy_retries` | SQLite only: write transactions run again because another process held the database's write lock past the busy timeout (at most 3 per transaction). Writes inside one process queue and never count here. |
+| `store.sqlite_db_bytes` | SQLite only: size in bytes of the database file, plus its -wal file if one is left, when the command closed the store. |
+| `store.sqlite_vacuumed_pages` | SQLite only, `db prune --yes`: free pages `PRAGMA incremental_vacuum` returned to the file system after the prune. |
 
 ## What a line can reveal
 

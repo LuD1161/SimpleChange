@@ -6,34 +6,59 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/config"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/server"
+	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 )
 
-// openDB opens the Postgres timeline store when a database URL is set
+// dbStore is a database timeline store: Postgres or SQLite (ADR-0006).
+// Both implement the six store interfaces and the database-only calls
+// below with the same results; commands pick one by the URL's scheme.
+type dbStore interface {
+	store.Store
+	store.Cursors
+	store.Accounts
+	store.Generation
+	store.SessionPruner
+	// TotalGeneration sums every organisation's generation (serve's cache key).
+	TotalGeneration(ctx context.Context) (uint64, error)
+	// CheckSchema fails when `db migrate` has not run on the database.
+	CheckSchema(ctx context.Context) (int64, error)
+	// Prune applies retention to the whole database (db prune).
+	Prune(ctx context.Context, start time.Time, apply bool, lockWait time.Duration) (store.PruneResult, error)
+	Close()
+}
+
+var (
+	_ dbStore = (*pgstore.DB)(nil)
+	_ dbStore = (*sqlitestore.DB)(nil)
+)
+
+const (
+	telemetryBackendPostgres = "postgres"
+	telemetryBackendSQLite   = "sqlite"
+)
+
+// openDB opens the database timeline store when a database URL is set
 // (--db, else SIMPLE_CHANGE_DATABASE_URL), and returns nil when none is:
 // the command then keeps its timeline in the JSONL snapshot, as before.
-// The schema must be current: commands never migrate, so the role they run
-// as needs no DDL rights. The URL is never logged; errors come redacted.
-func (e *env) openDB(c *common) (*pgstore.DB, error) {
+// The URL's scheme picks the backend: sqlite: is the SQLite file it names,
+// anything else is Postgres (a postgres:// URL or a key=value string). The
+// schema must be current: commands never migrate, so the role they run as
+// needs no DDL rights. The URL is never logged; errors come redacted.
+func (e *env) openDB(c *common) (dbStore, error) {
 	raw, err := pgstore.ResolveURL(c.db, getenv)
 	if errors.Is(err, pgstore.ErrNoURL) {
 		return nil, nil
 	}
-	e.backend = telemetryBackendPostgres
-	if c.telemetry != "off" && e.pgTel == nil {
-		e.pgTel = &pgstore.Telemetry{}
-	}
-	// The database keys of the config file tune the pool here as they do
-	// for db migrate (docs/postgres.md).
 	cfg, err := loadConfig(c.config)
 	if err != nil {
 		return nil, err
 	}
-	connect, _ := cfg.Database.Timeouts()
-	d, err := pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: cfg.Database.Conns(), ConnectTimeout: connect, Tel: e.pgTel})
+	d, err := e.connect(cfg, c.telemetry, raw, 0, false)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +69,38 @@ func (e *env) openDB(c *common) (*pgstore.DB, error) {
 	return d, nil
 }
 
-const telemetryBackendPostgres = "postgres"
+// connect opens the store raw names, without checking its schema, and sets
+// the run's backend and store counters. The database keys of the config
+// file tune the pool (docs/postgres.md, docs/sqlite.md). migrateLock bounds
+// the wait for a concurrent Postgres `db migrate` (0: the default); create
+// lets a SQLite file be created (db migrate only).
+func (e *env) connect(cfg config.Config, telemetryFlag, raw string, migrateLock time.Duration, create bool) (dbStore, error) {
+	connect, _ := cfg.Database.Timeouts()
+	path, err := sqlitestore.ParseURL(raw)
+	switch {
+	case err == nil:
+		e.backend = telemetryBackendSQLite
+		if telemetryFlag != "off" && e.sqlTel == nil {
+			e.sqlTel = &sqlitestore.Telemetry{}
+		}
+		d, err := sqlitestore.Open(e.ctx, path, sqlitestore.Options{MaxConns: int(cfg.Database.Conns()), Tel: e.sqlTel, Create: create})
+		if err != nil { // never a typed nil in the interface
+			return nil, err
+		}
+		return d, nil
+	case !errors.Is(err, sqlitestore.ErrNotSQLite):
+		return nil, usageError{err.Error()}
+	}
+	e.backend = telemetryBackendPostgres
+	if telemetryFlag != "off" && e.pgTel == nil {
+		e.pgTel = &pgstore.Telemetry{}
+	}
+	d, err := pgstore.Open(e.ctx, raw, pgstore.Options{MaxConns: cfg.Database.Conns(), ConnectTimeout: connect, MigrateLockTimeout: migrateLock, Tel: e.pgTel})
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
 
 // openStore opens the timeline store a reading command uses: Postgres when
 // a database URL is set, else the snapshot at --state. Entity reads are
@@ -71,14 +127,14 @@ func (e *env) newStoreTel(c *common) {
 	}
 }
 
-// dbSource serves the Postgres store to `serve`. Its generation is the sum
+// dbSource serves the database store to `serve`. Its generation is the sum
 // of every organisation's store generation, which each committed write
 // batch and each new coverage interval bumps, so a cached page is rebuilt
 // once the data under it changed. It is read on every request: one indexed
 // query, cheap next to a page.
 type dbSource struct {
 	st   store.Store
-	db   *pgstore.DB
+	db   dbStore
 	last atomic.Uint64
 }
 
