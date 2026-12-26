@@ -145,3 +145,37 @@ func keptIDs(t *testing.T, s store.Store, all []timeline.Session) []string {
 	sort.Strings(ids)
 	return ids
 }
+
+// A session prune that frees most of the file gives the space back, so a
+// backfill's file does not stay at the size of every session it read.
+func TestSessionPruneShrinksFile(t *testing.T) {
+	tel := &Telemetry{}
+	d := migrated(t, tel)
+	old := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	var batch []store.EventBatch
+	for i := range 3000 {
+		id := fmt.Sprintf("e%05d", i)
+		batch = append(batch, store.EventBatch{Key: timeline.EventKey{Org: "o", Source: "aws_cloudtrail", Tenant: "111111111111", EventID: id}, SessionsOnly: true,
+			Sessions: []timeline.Session{{Tenant: "111111111111", EventID: id, Kind: timeline.SessionAssumeRole, AccessKeyID: "ASIA" + id, IssuedAt: old, Expires: old.Add(time.Hour),
+				RoleARN: "arn:aws:iam::111111111111:role/example", SessionName: id, SessionARN: "arn:aws:sts::111111111111:assumed-role/example/" + id}}})
+	}
+	last := batch[0]
+	last.Key.EventID = "newest"
+	s := last.Sessions[0]
+	s.EventID, s.AccessKeyID, s.IssuedAt, s.Expires = "newest", "ASIANEWEST", old.AddDate(0, 0, 5), old.AddDate(0, 0, 6)
+	last.Sessions = []timeline.Session{s}
+	if _, err := d.ReplaceEvents(ctx, append(batch, last)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	before := FileBytes(d.path)
+	st, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: time.Hour})
+	if err != nil || st.Pruned < 2900 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if after := FileBytes(d.path); after*2 > before || tel.VacuumedPages.Load() == 0 {
+		t.Errorf("file %d -> %d bytes, %d pages vacuumed", before, after, tel.VacuumedPages.Load())
+	}
+}

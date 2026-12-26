@@ -18,7 +18,7 @@ type Telemetry struct {
 	WriteTxs          atomic.Uint64 // write transactions committed
 	BusyRetries       atomic.Uint64 // write transactions run again after SQLITE_BUSY
 	DBBytes           atomic.Uint64 // database file (+ WAL) size when the store closed
-	VacuumedPages     atomic.Uint64 // pages db prune returned to the file system
+	VacuumedPages     atomic.Uint64 // pages the prunes returned to the file system
 
 	mu              sync.Mutex
 	cursorSaves     map[string]uint64 // scope -> successful saves
@@ -78,6 +78,6 @@ func TelemetryFields() [][2]string {
 		{"store.sqlite_write_txs", "SQLite only: write transactions committed (one per write batch, cursor save, coverage interval, account upsert, generation bump and applied prune)."},
 		{"store.sqlite_busy_retries", "SQLite only: write transactions run again because another process held the database's write lock past the busy timeout (at most 3 per transaction). Writes inside one process queue and never count here."},
 		{"store.sqlite_db_bytes", "SQLite only: size in bytes of the database file, plus its -wal file if one is left, when the command closed the store."},
-		{"store.sqlite_vacuumed_pages", "SQLite only, `db prune --yes`: free pages `PRAGMA incremental_vacuum` returned to the file system after the prune."},
+		{"store.sqlite_vacuumed_pages", "SQLite only: free pages `PRAGMA incremental_vacuum` returned to the file system after `db prune --yes`, or after an ingest whose session prune left a quarter of the file free."},
 	}
 }

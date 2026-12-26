@@ -143,6 +143,20 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, org, iv.Source, iv.Tenant, iv.Region, iv.Ev
 	return res, nil
 }
 
+// vacuumIfWorthIt runs vacuum when at least a quarter of the file is free,
+// as after a backfill whose sessions were nearly all pruned. Below that the
+// next ingest reuses the pages, which is cheaper than moving them.
+func (d *DB) vacuumIfWorthIt(ctx context.Context) error {
+	var free, pages int64
+	if err := d.db.QueryRowContext(ctx, `SELECT (SELECT freelist_count FROM pragma_freelist_count), (SELECT page_count FROM pragma_page_count)`).Scan(&free, &pages); err != nil {
+		return d.wrap("prune: free pages", err)
+	}
+	if free*4 < pages {
+		return nil
+	}
+	return d.vacuum(ctx)
+}
+
 // vacuum returns the free pages to the file system, outside any
 // transaction (incremental_vacuum cannot run inside one).
 func (d *DB) vacuum(ctx context.Context) error {

@@ -27,6 +27,7 @@ func scanSession(row pgx.CollectableRow) (timeline.Session, error) {
 		&s.SessionName, &s.SessionARN, &caller, &s.Provider, &s.Subject); err != nil {
 		return s, err
 	}
+	s.SessionName = store.SessionNameFrom(s.SessionName, s.SessionARN)
 	s.IssuedAt = s.IssuedAt.UTC()
 	if expires != nil {
 		s.Expires = expires.UTC()
@@ -93,13 +94,17 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 
 // SessionRoles implements store.Store. It lists the distinct roles (and
 // providers) the org's sessions of one kind assumed, sorted bytewise, off
-// the (org_id, kind, role_arn, provider) index.
+// the (org_id, role_arn, provider) index of web identity sessions.
 func (d *DB) SessionRoles(ctx context.Context, org, kind string) ([]store.SessionRole, error) {
+	kindSQL := `kind = $2`
+	if kind == timeline.SessionWebIdentity {
+		kindSQL += ` AND kind = 'web_identity'` // the partial index needs the literal
+	}
 	// ORDER BY a position takes no collation, and with DISTINCT the order
 	// must name output columns, hence the subquery.
 	rows, err := d.pool.Query(ctx, `SELECT role_arn, provider FROM (
   SELECT DISTINCT role_arn, coalesce(provider, '') AS provider FROM sc_sts_sessions
-  WHERE org_id = $1 AND kind = $2 AND role_arn <> '') r
+  WHERE org_id = $1 AND `+kindSQL+` AND role_arn <> '') r
 ORDER BY role_arn COLLATE "C", provider COLLATE "C"`, org, kind)
 	if err != nil {
 		return nil, d.wrap("session roles", err)

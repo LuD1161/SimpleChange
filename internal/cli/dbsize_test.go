@@ -19,7 +19,7 @@ import (
 const (
 	changeBudget  = 2000
 	copyBudget    = 2500 // with --raw copy
-	sessionBudget = 760
+	sessionBudget = 620
 )
 
 // writeHeavy is an account that mostly writes: workflow callbacks and starts,

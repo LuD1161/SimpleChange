@@ -158,6 +158,11 @@ AND NOT EXISTS (SELECT 1 FROM temp.sc_prune_keep k
 	if err != nil {
 		return store.SessionPruneStats{}, err
 	}
+	if st.Pruned > 0 && !o.DryRun {
+		if err := d.vacuumIfWorthIt(ctx); err != nil {
+			return st, err
+		}
+	}
 	return st, nil
 }
 

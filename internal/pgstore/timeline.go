@@ -143,7 +143,7 @@ func sessionArgs(org string, s *timeline.Session) ([]any, error) {
 		expires = s.Expires
 	}
 	return []any{org, s.Tenant, s.EventID, s.IssuedAt, s.Kind, s.AccessKeyID, expires, s.RoleARN,
-		s.SessionName, s.SessionARN, string(caller), s.Provider, s.Subject}, nil
+		store.SessionNameColumn(s.SessionName, s.SessionARN), s.SessionARN, string(caller), s.Provider, s.Subject}, nil
 }
 
 // stored is what a batch needs to know of a stored row.

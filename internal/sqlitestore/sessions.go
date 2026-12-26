@@ -30,6 +30,7 @@ func scanSessions(rows *sql.Rows) ([]timeline.Session, error) {
 			&s.SessionName, &s.SessionARN, &caller, &s.Provider, &s.Subject); err != nil {
 			return nil, err
 		}
+		s.SessionName = store.SessionNameFrom(s.SessionName, s.SessionARN)
 		s.IssuedAt = fromTS(issued)
 		if expires.Valid {
 			s.Expires = fromTS(expires.Int64)
@@ -79,11 +80,16 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 }
 
 // SessionRoles implements store.Store. It lists the distinct roles (and
-// providers) the org's sessions of one kind assumed, sorted bytewise, off
-// the (org_id, kind, role_arn, provider) index.
+// providers) the org's sessions of one kind assumed, sorted bytewise. The
+// (org_id, role_arn, provider) index serves web identity sessions, the only
+// kind attribution asks for.
 func (d *DB) SessionRoles(ctx context.Context, org, kind string) ([]store.SessionRole, error) {
+	kindSQL := `kind = ?`
+	if kind == timeline.SessionWebIdentity {
+		kindSQL += ` AND kind = 'web_identity'` // the partial index needs the literal
+	}
 	rows, err := d.db.QueryContext(ctx, `SELECT DISTINCT role_arn, coalesce(provider, '') AS p FROM sc_sts_sessions
-WHERE org_id = ? AND kind = ? AND role_arn <> '' ORDER BY role_arn COLLATE BINARY, p COLLATE BINARY`, org, kind)
+WHERE org_id = ? AND `+kindSQL+` AND role_arn <> '' ORDER BY role_arn COLLATE BINARY, p COLLATE BINARY`, org, kind)
 	if err != nil {
 		return nil, d.wrap("session roles", err)
 	}

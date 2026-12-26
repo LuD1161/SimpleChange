@@ -162,6 +162,22 @@ sessions). The attribution harness corpus (`simple-events generate -n 20000
 byte-identical `timeline attribute` output, both read in one run and read
 newest first in four runs; so do the fixtures and the 2,000-event corpus.
 
+### Size per session (2026-12-26)
+
+On SQLite one session takes about 595 bytes, indexes included, down from 733
+(`TestDatabaseSizeBudget`): `session_name` is left empty when the session ARN
+ends with it, and the roles index holds web identity sessions only, the one
+kind attribution lists roles for. After a prune that leaves at least a
+quarter of the file free, the free pages go back to the file system.
+
+The grace stays at 24 hours. A shorter default would store fewer sessions,
+but it is measured from the newest event, so reading two regions' or
+accounts' logs for one day in separate runs would drop the sessions the
+second run's changes need. Checked on 60,000 synthetic events (893 changes),
+read in one run, in four runs newest first, and on a database the earlier
+version wrote and this one upgraded: `timeline attribute` output is
+byte-identical.
+
 ## Consequences
 
 - The state file and the Postgres session table stop growing with read-only
