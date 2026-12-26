@@ -159,7 +159,7 @@ func (s *Server) pageUnexplained(w http.ResponseWriter, r *http.Request) {
 	if resp.NextCursor != "" {
 		q := r.URL.Query()
 		q.Set("cursor", resp.NextCursor)
-		d.NextURL = (&url.URL{Path: "/unexplained", RawQuery: q.Encode()}).String()
+		d.NextURL = (&url.URL{Path: "/classic/unexplained", RawQuery: q.Encode()}).String()
 	}
 	if s.render(w, r, org, pageTmpl, now, &d) {
 		s.noteShown(org, "page", c, len(resp.Groups))
@@ -226,7 +226,7 @@ func (s *Server) pageChanges(w http.ResponseWriter, r *http.Request) {
 	if resp.NextCursor != "" {
 		q := r.URL.Query()
 		q.Set("cursor", resp.NextCursor)
-		d.NextURL = (&url.URL{Path: "/changes", RawQuery: q.Encode()}).String()
+		d.NextURL = (&url.URL{Path: "/classic/changes", RawQuery: q.Encode()}).String()
 	}
 	s.render(w, r, org, changesTmpl, s.opt.Now(), &d)
 }

@@ -1,0 +1,440 @@
+{
+  "items": [
+    {
+      "id": "YXdzOmFybjphd3M6ZWMyOnVzLWVhc3QtMToxMTExMTExMTExMTE6c2VjdXJpdHktZ3JvdXAvc2ctMDExYTFiMmMzZDRlNWY2YTc",
+      "key": "aws:arn:aws:ec2:us-east-1:111111111111:security-group/sg-011a1b2c3d4e5f6a7",
+      "subject": "arn:aws:ec2:us-east-1:111111111111:security-group/sg-011a1b2c3d4e5f6a7",
+      "arn": "arn:aws:ec2:us-east-1:111111111111:security-group/sg-011a1b2c3d4e5f6a7",
+      "name": "sg-011a1b2c3d4e5f6a7",
+      "type": "ec2_security_group",
+      "type_label": "EC2 security group",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-28T10:14:23Z",
+      "last_changed": "2026-10-28T10:14:23Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "emily.carter@example.com",
+        "kind": "person",
+        "actor_id": "emily.carter@example.com",
+        "confidence": "high",
+        "rule": "sso_session"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 1,
+      "clickops": 1
+    },
+    {
+      "id": "YXdzOkFLSUFFWEFNUExFTVE0SkNQSlRI",
+      "key": "aws:AKIAEXAMPLEMQ4JCPJTH",
+      "subject": "AKIAEXAMPLEMQ4JCPJTH",
+      "arn": null,
+      "name": "AKIAEXAMPLEMQ4JCPJTH",
+      "type": "iam_access_key",
+      "type_label": "IAM access key",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-28T08:47:50Z",
+      "last_changed": "2026-10-28T08:47:50Z",
+      "last_action": "create",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 1,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6aWFtOjoxMTExMTExMTExMTE6dXNlci90ZW1wLWRkMjhjYg",
+      "key": "aws:arn:aws:iam::111111111111:user/temp-dd28cb",
+      "subject": "arn:aws:iam::111111111111:user/temp-dd28cb",
+      "arn": "arn:aws:iam::111111111111:user/temp-dd28cb",
+      "name": "temp-dd28cb",
+      "type": "iam_user",
+      "type_label": "IAM user",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-28T08:47:28Z",
+      "last_changed": "2026-10-28T08:47:28Z",
+      "last_action": "create",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 1,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6czM6OjpleGFtcGxlLXByb2Qtc2NyYXRjaA",
+      "key": "aws:arn:aws:s3:::example-prod-scratch",
+      "subject": "arn:aws:s3:::example-prod-scratch",
+      "arn": "arn:aws:s3:::example-prod-scratch",
+      "name": "example-prod-scratch",
+      "type": "s3_bucket",
+      "type_label": "S3 bucket",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-25T06:27:20Z",
+      "last_changed": "2026-10-27T09:16:37Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "fatima.alsayed@example.com",
+        "kind": "person",
+        "actor_id": "fatima.alsayed@example.com",
+        "confidence": "high",
+        "rule": "sso_session"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 4,
+      "unexplained": 1,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6bGFtYmRhOnVzLXdlc3QtMjoxMTExMTExMTExMTE6ZnVuY3Rpb246dGh1bWJuYWlsZXI",
+      "key": "aws:arn:aws:lambda:us-west-2:111111111111:function:thumbnailer",
+      "subject": "arn:aws:lambda:us-west-2:111111111111:function:thumbnailer",
+      "arn": "arn:aws:lambda:us-west-2:111111111111:function:thumbnailer",
+      "name": "thumbnailer",
+      "type": "lambda_function",
+      "type_label": "Lambda function",
+      "account": "111111111111",
+      "region": "us-west-2",
+      "first_seen": "2026-10-27T01:55:39Z",
+      "last_changed": "2026-10-27T01:55:39Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 1,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9kYi91cmw",
+      "key": "aws:arn:aws:ssm:us-east-1:111111111111:parameter/app/db/url",
+      "subject": "arn:aws:ssm:us-east-1:111111111111:parameter/app/db/url",
+      "arn": "arn:aws:ssm:us-east-1:111111111111:parameter/app/db/url",
+      "name": "app/db/url",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-26T19:54:03Z",
+      "last_changed": "2026-10-26T19:54:03Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 1,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9mZWF0dXJlLWZsYWdz",
+      "key": "aws:arn:aws:ssm:us-east-1:111111111111:parameter/app/feature-flags",
+      "subject": "arn:aws:ssm:us-east-1:111111111111:parameter/app/feature-flags",
+      "arn": "arn:aws:ssm:us-east-1:111111111111:parameter/app/feature-flags",
+      "name": "app/feature-flags",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-26T14:41:50Z",
+      "last_changed": "2026-10-26T14:41:50Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "arn:aws:iam::111111111111:role/github-actions-terraform",
+        "kind": "automation",
+        "actor_id": "arn:aws:iam::111111111111:role/github-actions-terraform",
+        "confidence": "medium",
+        "rule": "ci_role"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 0,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6bGFtYmRhOnVzLWVhc3QtMToxMTExMTExMTExMTE6ZnVuY3Rpb246b3JkZXJzLWFwaQ",
+      "key": "aws:arn:aws:lambda:us-east-1:111111111111:function:orders-api",
+      "subject": "arn:aws:lambda:us-east-1:111111111111:function:orders-api",
+      "arn": "arn:aws:lambda:us-east-1:111111111111:function:orders-api",
+      "name": "orders-api",
+      "type": "lambda_function",
+      "type_label": "Lambda function",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-26T02:39:53Z",
+      "last_changed": "2026-10-26T13:18:58Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 2,
+      "unexplained": 1,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6aWFtOjoxMTExMTExMTExMTE6cm9sZS9hcHAtYXBpLXJvbGU",
+      "key": "aws:arn:aws:iam::111111111111:role/app-api-role",
+      "subject": "arn:aws:iam::111111111111:role/app-api-role",
+      "arn": "arn:aws:iam::111111111111:role/app-api-role",
+      "name": "app-api-role",
+      "type": "iam_role",
+      "type_label": "IAM role",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-26T02:39:40Z",
+      "last_changed": "2026-10-26T02:39:40Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "example-org/infra@refs/heads/main",
+        "kind": "repo",
+        "actor_id": "example-org/infra",
+        "confidence": "high",
+        "rule": "github_oidc"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 0,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6Y2xvdWR0cmFpbDp1cy1lYXN0LTE6MjIyMjIyMjIyMjIyOnRyYWlsL29yZy10cmFpbA",
+      "key": "aws:arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
+      "subject": "arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
+      "arn": "arn:aws:cloudtrail:us-east-1:222222222222:trail/org-trail",
+      "name": "org-trail",
+      "type": "cloudtrail_trail",
+      "type_label": "CloudTrail trail",
+      "account": "222222222222",
+      "region": "us-east-1",
+      "first_seen": "2026-10-25T11:51:50Z",
+      "last_changed": "2026-10-25T11:51:50Z",
+      "last_action": "delete",
+      "last_who": {
+        "label": "kwame.mensah@example.com",
+        "kind": "person",
+        "actor_id": "kwame.mensah@example.com",
+        "confidence": "high",
+        "rule": "sso_session"
+      },
+      "deleted": true,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 0,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6ZWMyOnVzLWVhc3QtMToxMTExMTExMTExMTE6aW5zdGFuY2UvaS1kNjAyYjI2MGEyOTYxNzBkYw",
+      "key": "aws:arn:aws:ec2:us-east-1:111111111111:instance/i-d602b260a296170dc",
+      "subject": "arn:aws:ec2:us-east-1:111111111111:instance/i-d602b260a296170dc",
+      "arn": "arn:aws:ec2:us-east-1:111111111111:instance/i-d602b260a296170dc",
+      "name": "i-d602b260a296170dc",
+      "type": "ec2_instance",
+      "type_label": "EC2 instance",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-25T03:07:03Z",
+      "last_changed": "2026-10-25T03:07:03Z",
+      "last_action": "create",
+      "last_who": {
+        "label": "autoscaling.amazonaws.com",
+        "kind": "automation",
+        "actor_id": "autoscaling.amazonaws.com",
+        "confidence": "high",
+        "rule": "aws_service"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 0,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "key": "aws:arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+      "subject": "arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+      "arn": "arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+      "name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-20T09:00:00Z",
+      "last_changed": "2026-10-20T20:00:00Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 12,
+      "unexplained": 12,
+      "clickops": 0
+    },
+    {
+      "id": "YXdzOmFybjphd3M6ZXhhbXBsZTp1cy1lYXN0LTE6MTExMTExMTExMTExOndpZGdldC93LTE",
+      "key": "aws:arn:aws:example:us-east-1:111111111111:widget/w-1",
+      "subject": "arn:aws:example:us-east-1:111111111111:widget/w-1",
+      "arn": "arn:aws:example:us-east-1:111111111111:widget/w-1",
+      "name": "w-1",
+      "type": "no_rule:example:widget",
+      "type_label": "example widget (no detailed rule)",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "first_seen": "2026-10-20T09:00:00Z",
+      "last_changed": "2026-10-20T09:00:00Z",
+      "last_action": "update",
+      "last_who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "deleted": false,
+      "listed": true,
+      "changes": 1,
+      "unexplained": 1,
+      "clickops": 0
+    }
+  ],
+  "total": 13,
+  "page": 1,
+  "page_size": 50,
+  "sort": "last",
+  "dir": "desc",
+  "facets": {
+    "types": [
+      {
+        "value": "ssm_parameter",
+        "label": "SSM Parameter Store parameter",
+        "count": 3
+      },
+      {
+        "value": "lambda_function",
+        "label": "Lambda function",
+        "count": 2
+      },
+      {
+        "value": "cloudtrail_trail",
+        "label": "CloudTrail trail",
+        "count": 1
+      },
+      {
+        "value": "ec2_instance",
+        "label": "EC2 instance",
+        "count": 1
+      },
+      {
+        "value": "ec2_security_group",
+        "label": "EC2 security group",
+        "count": 1
+      },
+      {
+        "value": "iam_access_key",
+        "label": "IAM access key",
+        "count": 1
+      },
+      {
+        "value": "iam_role",
+        "label": "IAM role",
+        "count": 1
+      },
+      {
+        "value": "iam_user",
+        "label": "IAM user",
+        "count": 1
+      },
+      {
+        "value": "s3_bucket",
+        "label": "S3 bucket",
+        "count": 1
+      },
+      {
+        "value": "no_rule:example:widget",
+        "label": "example widget (no detailed rule)",
+        "count": 1
+      }
+    ],
+    "accounts": [
+      {
+        "value": "111111111111",
+        "label": "111111111111",
+        "count": 12
+      },
+      {
+        "value": "222222222222",
+        "label": "222222222222",
+        "count": 1
+      }
+    ],
+    "who": [
+      {
+        "value": "person",
+        "label": "Person",
+        "count": 3
+      },
+      {
+        "value": "automation",
+        "label": "Automation",
+        "count": 2
+      },
+      {
+        "value": "repo",
+        "label": "Repository",
+        "count": 2
+      },
+      {
+        "value": "nobody",
+        "label": "Nobody linked",
+        "count": 8
+      }
+    ],
+    "console": 1
+  },
+  "not_listed": {
+    "calls": 1,
+    "changes": 2
+  }
+}

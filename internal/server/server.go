@@ -41,6 +41,9 @@ var routeNames = []string{
 	"page_root", "page_unexplained", "static", "not_found",
 	"api_changes", "page_changes",
 	"api_event_raw", "page_event_raw",
+	"web_app", "web_asset",
+	"api_v2_meta", "api_v2_summary", "api_v2_resources", "api_v2_resource",
+	"api_v2_timeline", "api_v2_graph", "api_v2_search", "api_v2_unexplained",
 }
 
 const (
@@ -56,6 +59,16 @@ const (
 	routePageChanges
 	routeAPIEventRaw
 	routePageEventRaw
+	routeWebApp
+	routeWebAsset
+	routeAPIV2Meta
+	routeAPIV2Summary
+	routeAPIV2Resources
+	routeAPIV2Resource
+	routeAPIV2Timeline
+	routeAPIV2Graph
+	routeAPIV2Search
+	routeAPIV2Unexplained
 )
 
 // RouteNames returns the route names telemetry counts.
@@ -122,6 +135,9 @@ type cached struct {
 	bf      unexplained.Backfill
 	engine  string
 	dropped store.DroppedSummary
+	// web is the web UI's index, built on first use (webOnce).
+	webOnce sync.Once
+	web     *webIndex
 }
 
 // DefaultAttributor is the attribution engine over the org's stored STS
@@ -161,12 +177,24 @@ func New(opt Options) (*Server, error) {
 	s.handle("GET /sec/change/changes", routeAPIChanges, s.apiChanges)
 	s.handle("GET /sec/change/progress", routeAPIProgress, s.apiProgress)
 	s.handle("GET /sec/change/openapi.json", routeAPIOpenAPI, s.apiOpenAPI)
-	s.handle("GET /{$}", routePageRoot, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/unexplained", http.StatusFound)
+	// The web UI's API (v2.go) and the app itself (webui.go).
+	v2 := []http.HandlerFunc{s.apiV2Meta, s.apiV2Summary, s.apiV2Resources, s.apiV2Resource,
+		s.apiV2Timeline, s.apiV2Graph, s.apiV2Search, s.apiV2Unexplained}
+	for i, pattern := range V2Routes {
+		s.handle(pattern, routeAPIV2Meta+i, v2[i])
+	}
+	for _, pattern := range SPARoutes {
+		s.handle(pattern, routeWebApp, serveSPA)
+	}
+	s.handle("GET /assets/", routeWebAsset, serveWebAsset)
+	s.handle("GET /icon.svg", routeWebAsset, serveWebAsset)
+	// The pages without JavaScript, kept under /classic/ (ADR-0018).
+	s.handle("GET /classic/{$}", routePageRoot, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/classic/unexplained", http.StatusFound)
 	})
-	s.handle("GET /unexplained", routePageUnexplained, s.pageUnexplained)
-	s.handle("GET /changes", routePageChanges, s.pageChanges)
-	s.handle("GET /events/{id}/raw", routePageEventRaw, s.pageEventRaw)
+	s.handle("GET /classic/unexplained", routePageUnexplained, s.pageUnexplained)
+	s.handle("GET /classic/changes", routePageChanges, s.pageChanges)
+	s.handle("GET /classic/events/{id}/raw", routePageEventRaw, s.pageEventRaw)
 	s.handle("GET /static/{file}", routeStatic, serveStatic)
 	// GET only: another method on a known path is answered 405 by the mux.
 	s.handle("GET /", routeNotFound, func(w http.ResponseWriter, r *http.Request) {
@@ -175,12 +203,18 @@ func New(opt Options) (*Server, error) {
 	return s, nil
 }
 
+// CSP is the Content-Security-Policy of every response: scripts, styles,
+// fonts and API calls come from this server only, and no inline script or
+// style element runs.
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; " +
+	"form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", CSP)
 	s.mux.ServeHTTP(w, r)
 }
 

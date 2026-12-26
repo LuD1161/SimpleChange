@@ -47,7 +47,7 @@ func TestRawRecord(t *testing.T) {
 	}
 
 	// The page shows the same record, escaped, and where it was read.
-	p := get(t, s, tokenA, "/events/"+id+"/raw")
+	p := get(t, s, tokenA, "/classic/events/"+id+"/raw")
 	if p.code != http.StatusOK || !strings.HasPrefix(p.hdr.Get("Content-Type"), "text/html") {
 		t.Fatalf("page: %d %s", p.code, p.body)
 	}
@@ -62,9 +62,9 @@ func TestRawRecord(t *testing.T) {
 	}
 
 	// Every change on the Unexplained and changes pages links to its record.
-	for _, target := range []string{"/unexplained", "/changes"} {
+	for _, target := range []string{"/classic/unexplained", "/classic/changes"} {
 		b := string(get(t, s, tokenA, target).body)
-		if !strings.Contains(b, `<a href="/events/`+id+`/raw">View raw CloudTrail record</a>`) {
+		if !strings.Contains(b, `<a href="/classic/events/`+id+`/raw">View raw CloudTrail record</a>`) {
 			t.Errorf("%s does not link %s's raw record", target, id)
 		}
 	}
@@ -88,7 +88,7 @@ func TestRawRecord(t *testing.T) {
 		}
 		conforms(t, r, "Error")
 	}
-	for _, target := range []string{"/events/" + idB + "/raw", "/events/nope/raw"} {
+	for _, target := range []string{"/classic/events/" + idB + "/raw", "/classic/events/nope/raw"} {
 		if r := get(t, s, tokenA, target); r.code != http.StatusNotFound || strings.Contains(string(r.body), "eventID") {
 			t.Errorf("%s: %d %s", target, r.code, r.body)
 		}
@@ -96,7 +96,7 @@ func TestRawRecord(t *testing.T) {
 	if r := get(t, s, "", "/sec/change/events/"+id+"/raw"); r.code != http.StatusUnauthorized {
 		t.Errorf("no token: %d", r.code)
 	}
-	if r := get(t, s, "", "/events/"+id+"/raw"); r.code != http.StatusUnauthorized {
+	if r := get(t, s, "", "/classic/events/"+id+"/raw"); r.code != http.StatusUnauthorized {
 		t.Errorf("page without a token: %d", r.code)
 	}
 }
@@ -110,7 +110,7 @@ func (rawBrokenStore) RawRecords(context.Context, string, string) ([]store.RawRe
 func TestRawRecordStoreError(t *testing.T) {
 	var logs bytes.Buffer
 	s := newServer(t, rawBrokenStore{store.NewMemory()}, func(o *Options) { o.Log = slogText(&logs) })
-	for _, target := range []string{"/sec/change/events/x/raw", "/events/x/raw"} {
+	for _, target := range []string{"/sec/change/events/x/raw", "/classic/events/x/raw"} {
 		r := get(t, s, tokenA, target)
 		if r.code != http.StatusInternalServerError || strings.Contains(string(r.body), "raw store down") {
 			t.Errorf("%s: %d %s", target, r.code, r.body)
@@ -127,7 +127,7 @@ func TestRawPageShowsUnparsableAsStored(t *testing.T) {
 	m := store.NewMemory()
 	st := rawFixedStore{Store: m, recs: []store.RawRecord{{Record: json.RawMessage(`{"a":1`), Bytes: 6, Truncated: true}}}
 	s := newServer(t, st, nil)
-	p := get(t, s, tokenA, "/events/x/raw")
+	p := get(t, s, tokenA, "/classic/events/x/raw")
 	if p.code != http.StatusOK || !strings.Contains(string(p.body), "{&#34;a&#34;:1") || !strings.Contains(string(p.body), "longer than the stored limit") ||
 		!strings.Contains(string(p.body), "not recorded") {
 		t.Errorf("page: %d %s", p.code, p.body)

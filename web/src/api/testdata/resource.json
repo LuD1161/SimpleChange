@@ -1,0 +1,27 @@
+{
+  "id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+  "key": "aws:arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+  "subject": "arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+  "arn": "arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+  "name": "app/many-hands",
+  "type": "ssm_parameter",
+  "type_label": "SSM Parameter Store parameter",
+  "account": "111111111111",
+  "region": "us-east-1",
+  "first_seen": "2026-10-20T09:00:00Z",
+  "last_changed": "2026-10-20T20:00:00Z",
+  "last_action": "update",
+  "last_who": {
+    "label": "Nobody linked",
+    "kind": "nobody",
+    "actor_id": null,
+    "confidence": "none",
+    "rule": "unattributed"
+  },
+  "deleted": false,
+  "listed": true,
+  "changes": 12,
+  "unexplained": 12,
+  "clickops": 0,
+  "covered_from": "2026-10-13T09:00:00Z"
+}

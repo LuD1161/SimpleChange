@@ -90,7 +90,7 @@
   </div>
 </section>
 
-<form class="filters" method="get" action="/unexplained">
+<form class="filters" method="get" action="/classic/unexplained">
   <label>Account <input name="account" value="{{$r.Filters.Account}}" placeholder="111111111111" inputmode="numeric"></label>
   <label>Resource <input name="resource" value="{{$r.Filters.Resource}}" placeholder="arn:aws:s3:::example-bucket"></label>
   <label>From <input type="date" name="from" value="{{.FromDate}}"></label>
@@ -101,7 +101,7 @@
     {{- end}}
     <label class="check"><input type="checkbox" name="managed_in_code" value="no"{{if .NotInCode}} checked{{end}}> Not managed in code</label>
   </fieldset>
-  <button type="submit">Apply</button> <a href="/unexplained">Clear</a>
+  <button type="submit">Apply</button> <a href="/classic/unexplained">Clear</a>
 </form>
 
 <dl class="legend">
@@ -128,12 +128,12 @@
 {{- range $r.Groups}}
 <section class="group" aria-label="{{.Title}}">
   <h2>{{.Title}}</h2>
-  <p class="meta">Account <code>{{.Account}}</code>{{if .Region}} · {{.Region}}{{end}} · {{.Count}} unexplained change{{if ne .Count 1}}s{{end}} · <a href="/changes?resource={{.EntityKey}}">every change to this resource</a> · <code class="arn">{{.Subject}}</code></p>
+  <p class="meta">Account <code>{{.Account}}</code>{{if .Region}} · {{.Region}}{{end}} · {{.Count}} unexplained change{{if ne .Count 1}}s{{end}} · <a href="/classic/changes?resource={{.EntityKey}}">every change to this resource</a> · <code class="arn">{{.Subject}}</code></p>
   <ol class="changes">
   {{- range .Changes}}{{template "change" .}}
   {{- end}}
   </ol>
-  {{- if .Truncated}}<p class="more"><a href="/unexplained?resource={{.Subject}}&amp;per_group=500">See all {{.Count}} changes to this resource</a></p>{{end}}
+  {{- if .Truncated}}<p class="more"><a href="/classic/unexplained?resource={{.Subject}}&amp;per_group=500">See all {{.Count}} changes to this resource</a></p>{{end}}
 </section>
 {{- end}}
 

@@ -1,0 +1,553 @@
+{
+  "items": [
+    {
+      "event_id": "da758ae9-34f4-4f4b-a00a-4dfe23a6a97a",
+      "resource_id": "YXdzOmFybjphd3M6ZWMyOnVzLWVhc3QtMToxMTExMTExMTExMTE6c2VjdXJpdHktZ3JvdXAvc2ctMDExYTFiMmMzZDRlNWY2YTc",
+      "resource_name": "sg-011a1b2c3d4e5f6a7",
+      "type": "ec2_security_group",
+      "type_label": "EC2 security group",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-28T10:14:23Z",
+      "action": "update",
+      "call": "AuthorizeSecurityGroupIngress",
+      "who": {
+        "label": "emily.carter@example.com",
+        "kind": "person",
+        "actor_id": "emily.carter@example.com",
+        "confidence": "high",
+        "rule": "sso_session"
+      },
+      "reasons": [
+        "clickops"
+      ],
+      "why": [
+        "Made by hand in the AWS console, not through code."
+      ],
+      "sentence": "On 2026-10-28 10:14:23 UTC, emily.carter@example.com (high confidence, acting as role AWSReservedSSO_AdministratorAccess_0a1b2c3d4e5f6a7b) changed EC2 security group sg-011a1b2c3d4e5f6a7 (ipPermissions) with the AuthorizeSecurityGroupIngress call, by hand in the AWS console.",
+      "listed": true
+    },
+    {
+      "event_id": "ccd2b478-36dc-47ef-ad72-a2f7c8efbbe3",
+      "resource_id": "YXdzOkFLSUFFWEFNUExFTVE0SkNQSlRI",
+      "resource_name": "AKIAEXAMPLEMQ4JCPJTH",
+      "type": "iam_access_key",
+      "type_label": "IAM access key",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-28T08:47:50Z",
+      "action": "create",
+      "call": "CreateAccessKey",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-28 08:47:50 UTC, IAM user deploy-legacy created IAM access key AKIAEXAMPLEMQ4JCPJTH with the CreateAccessKey call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "e115c0e8-fb9c-48d2-8b91-cce19173dc5c",
+      "resource_id": "YXdzOmFybjphd3M6aWFtOjoxMTExMTExMTExMTE6dXNlci90ZW1wLWRkMjhjYg",
+      "resource_name": "temp-dd28cb",
+      "type": "iam_user",
+      "type_label": "IAM user",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-28T08:47:28Z",
+      "action": "create",
+      "call": "CreateUser",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-28 08:47:28 UTC, IAM user deploy-legacy created IAM user temp-dd28cb (tags) with the CreateUser call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "c7dfba8a-85f2-4dcb-9b05-1d8ca4431622",
+      "resource_id": "YXdzOmFybjphd3M6bGFtYmRhOnVzLXdlc3QtMjoxMTExMTExMTExMTE6ZnVuY3Rpb246dGh1bWJuYWlsZXI",
+      "resource_name": "thumbnailer",
+      "type": "lambda_function",
+      "type_label": "Lambda function",
+      "account": "111111111111",
+      "region": "us-west-2",
+      "occurred_at": "2026-10-27T01:55:39Z",
+      "action": "update",
+      "call": "UpdateFunctionCode20150331v2",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: the only name on the session is one the caller chose."
+      ],
+      "sentence": "On 2026-10-27 01:55:39 UTC, a session of role ops-deploy-role named chained-deploy changed Lambda function thumbnailer (code) with the UpdateFunctionCode20150331v2 call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "51f16ba4-2aad-4a2b-a930-4bb3508ff614",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9kYi91cmw",
+      "resource_name": "app/db/url",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-26T19:54:03Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-26 19:54:03 UTC, IAM user svc-reporting changed SSM Parameter Store parameter app/db/url (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "6c6ccb1a-85da-423b-90a7-b164dade9784",
+      "resource_id": "YXdzOmFybjphd3M6bGFtYmRhOnVzLWVhc3QtMToxMTExMTExMTExMTE6ZnVuY3Rpb246b3JkZXJzLWFwaQ",
+      "resource_name": "orders-api",
+      "type": "lambda_function",
+      "type_label": "Lambda function",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-26T13:18:58Z",
+      "action": "update",
+      "call": "UpdateFunctionCode20150331v2",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: the only name on the session is one the caller chose."
+      ],
+      "sentence": "On 2026-10-26 13:18:58 UTC, a session of role support-ops named priya.sharma changed Lambda function orders-api (code) with the UpdateFunctionCode20150331v2 call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "1d84fba4-3c0e-4584-8523-449e835909e9",
+      "resource_id": "YXdzOmFybjphd3M6czM6OjpleGFtcGxlLXByb2Qtc2NyYXRjaA",
+      "resource_name": "example-prod-scratch",
+      "type": "s3_bucket",
+      "type_label": "S3 bucket",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-25T06:27:20Z",
+      "action": "update",
+      "call": "PutBucketPublicAccessBlock",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: the only name on the session is one the caller chose."
+      ],
+      "sentence": "On 2026-10-25 06:27:20 UTC, a session of role remediation-bot named remediation-bot changed S3 bucket example-prod-scratch (PublicAccessBlockConfiguration) with the PutBucketPublicAccessBlock call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-11",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T20:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 20:00:00 UTC, IAM user user-11 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-10",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T19:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 19:00:00 UTC, IAM user user-10 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-09",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T18:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 18:00:00 UTC, IAM user user-09 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-08",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T17:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 17:00:00 UTC, IAM user user-08 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-07",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T16:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 16:00:00 UTC, IAM user user-07 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-06",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T15:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 15:00:00 UTC, IAM user user-06 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-05",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T14:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 14:00:00 UTC, IAM user user-05 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-04",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T13:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 13:00:00 UTC, IAM user user-04 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-03",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T12:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 12:00:00 UTC, IAM user user-03 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-02",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T11:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 11:00:00 UTC, IAM user user-02 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-01",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T10:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 10:00:00 UTC, IAM user user-01 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "mh-00",
+      "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
+      "resource_name": "app/many-hands",
+      "type": "ssm_parameter",
+      "type_label": "SSM Parameter Store parameter",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T09:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 09:00:00 UTC, IAM user user-00 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    },
+    {
+      "event_id": "nr-res",
+      "resource_id": "YXdzOmFybjphd3M6ZXhhbXBsZTp1cy1lYXN0LTE6MTExMTExMTExMTExOndpZGdldC93LTE",
+      "resource_name": "w-1",
+      "type": "no_rule:example:widget",
+      "type_label": "example widget (no detailed rule)",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T09:00:00Z",
+      "action": "update",
+      "call": "TuneWidget",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 09:00:00 UTC, IAM user alice changed example widget/w-1 with the TuneWidget call (SimpleChange has no detailed rule for it, so what changed is not known), through the AWS API (a CLI, SDK or script).",
+      "listed": true
+    }
+  ],
+  "total": 20,
+  "page": 1,
+  "page_size": 50,
+  "reasons": {
+    "clickops": 1,
+    "low_confidence": 0,
+    "unattributed": 19
+  },
+  "not_listed": 2
+}

@@ -4,7 +4,7 @@
 GOLANGCI_LINT ?= golangci-lint
 SIMPLE_EVENTS_BIN ?=
 
-.PHONY: check fmt vet lint test e2e generate-check harness harness-attribution harness-crosscheck harness-sweep harness-all bench
+.PHONY: check fmt vet lint test e2e generate-check web web-check harness harness-attribution harness-crosscheck harness-sweep harness-all bench
 
 check: fmt vet lint test generate-check
 
@@ -28,6 +28,19 @@ e2e:
 generate-check:
 	go generate ./...
 	git diff --exit-code -- docs
+
+# The web UI (web/, ADR-0018): builds it into internal/server/webui/dist,
+# which the binary embeds and which is checked in, so `go install` needs no
+# bun. Run after changing anything under web/, and commit the build.
+web:
+	cd web && bun install --frozen-lockfile && bun run build
+
+# What CI checks for the web UI: lint, the API/schema contract, and a build
+# equal to the checked-in one.
+web-check: web
+	cd web && bun run lint && bun run check-schemas
+	go test -count=1 -run 'TestV2MatchesSchemas|TestWebApp' ./internal/server
+	git diff --exit-code -- internal/server/webui/dist
 
 # Scores the timeline against SimpleEvents' planted ground truth and appends
 # one line to out/timeline-score.jsonl. Needs a simple-events binary with

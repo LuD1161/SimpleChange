@@ -82,7 +82,7 @@ func TestServe(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || page.Org != "org-a" || page.Matched == 0 {
 		t.Fatalf("GET: %d %v %+v", resp.StatusCode, err, page)
 	}
-	if resp, err := http.Get("http://" + addr + "/unexplained"); err != nil || resp.StatusCode != http.StatusOK {
+	if resp, err := http.Get("http://" + addr + "/classic/unexplained"); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("page: %v", err)
 	} else {
 		_ = resp.Body.Close()

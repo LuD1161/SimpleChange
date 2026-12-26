@@ -302,9 +302,9 @@ func Commands() []*Command {
 		},
 		{
 			Name: "serve",
-			Summary: "Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. " +
+			Summary: "Serve the web UI (at /; the pages without JavaScript under /classic/) and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. " +
 				"Without " + server.TokensEnv + " it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.",
-			Example: "simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained",
+			Example: "simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/",
 			flags: func(fs *flag.FlagSet) any {
 				o := &serveOpts{}
 				o.register(fs)

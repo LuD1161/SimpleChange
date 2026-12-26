@@ -1,0 +1,678 @@
+{
+  "entries": [
+    {
+      "event_id": "mh-11",
+      "occurred_at": "2026-10-20T20:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 20:00:00 UTC, IAM user user-11 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-11",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-11",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-11",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-11",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-11 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v11",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v10",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-11/raw"
+    },
+    {
+      "event_id": "mh-10",
+      "occurred_at": "2026-10-20T19:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 19:00:00 UTC, IAM user user-10 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-10",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-10",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-10",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-10",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-10 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v10",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v9",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-10/raw"
+    },
+    {
+      "event_id": "mh-09",
+      "occurred_at": "2026-10-20T18:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 18:00:00 UTC, IAM user user-09 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-09",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-09",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-09",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-09",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-09 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v9",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v8",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-09/raw"
+    },
+    {
+      "event_id": "mh-08",
+      "occurred_at": "2026-10-20T17:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 17:00:00 UTC, IAM user user-08 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-08",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-08",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-08",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-08",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-08 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v8",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v7",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-08/raw"
+    },
+    {
+      "event_id": "mh-07",
+      "occurred_at": "2026-10-20T16:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 16:00:00 UTC, IAM user user-07 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-07",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-07",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-07",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-07",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-07 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v7",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v6",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-07/raw"
+    },
+    {
+      "event_id": "mh-06",
+      "occurred_at": "2026-10-20T15:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 15:00:00 UTC, IAM user user-06 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-06",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-06",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-06",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-06",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-06 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v6",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v5",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-06/raw"
+    },
+    {
+      "event_id": "mh-05",
+      "occurred_at": "2026-10-20T14:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 14:00:00 UTC, IAM user user-05 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-05",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-05",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-05",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-05",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-05 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v5",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v4",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-05/raw"
+    },
+    {
+      "event_id": "mh-04",
+      "occurred_at": "2026-10-20T13:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 13:00:00 UTC, IAM user user-04 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-04",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-04",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-04",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-04",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-04 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v4",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v3",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-04/raw"
+    },
+    {
+      "event_id": "mh-03",
+      "occurred_at": "2026-10-20T12:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 12:00:00 UTC, IAM user user-03 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-03",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-03",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-03",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-03",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-03 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v3",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v2",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-03/raw"
+    },
+    {
+      "event_id": "mh-02",
+      "occurred_at": "2026-10-20T11:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 11:00:00 UTC, IAM user user-02 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-02",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-02",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-02",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-02",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-02 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v2",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v1",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-02/raw"
+    },
+    {
+      "event_id": "mh-01",
+      "occurred_at": "2026-10-20T10:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 10:00:00 UTC, IAM user user-01 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-01",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-01",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-01",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-01",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-01 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v1",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "known",
+            "value": "v0",
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-01/raw"
+    },
+    {
+      "event_id": "mh-00",
+      "occurred_at": "2026-10-20T09:00:00Z",
+      "action": "update",
+      "call": "PutParameter",
+      "sentence": "On 2026-10-20 09:00:00 UTC, IAM user user-00 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
+      "what": "changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "identity": {
+        "text": "IAM user user-00",
+        "kind": "iam_user",
+        "key": "aws:arn:aws:iam::111111111111:user/user-00",
+        "caller_arn": "arn:aws:iam::111111111111:user/user-00",
+        "role_arn": null,
+        "source_identity": "arn:aws:iam::111111111111:user/user-00",
+        "invoked_by": null
+      },
+      "path": "api",
+      "clickops": false,
+      "clickops_confidence": null,
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "evidence": [
+        "IAM user arn:aws:iam::111111111111:user/user-00 has no owner or email tag that names a person"
+      ],
+      "via": [],
+      "values": [
+        {
+          "path": "value",
+          "op": "set",
+          "after": "v0",
+          "after_known": true,
+          "secret": false,
+          "before": {
+            "state": "lifetime_start",
+            "value": null,
+            "default": null
+          }
+        }
+      ],
+      "flags": [],
+      "managed_in_code": "unknown",
+      "planned_in_code": "no",
+      "code_address": null,
+      "raw_url": "/sec/change/events/mh-00/raw"
+    }
+  ],
+  "total": 12,
+  "matched": 12
+}

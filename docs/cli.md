@@ -12,7 +12,7 @@ Usage:
   simple-change timeline attribute Say who made each stored change, through which path, and whether it was planned in code: one JSON line per event with the actor, an explicit confidence, the evidence in plain sentences, and the ClickOps and planned-in-code flags.
   simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change timeline raw     Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3).
-  simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
+  simple-change serve            Serve the web UI (at /; the pages without JavaScript under /classic/) and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
   simple-change db migrate       Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing).
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
   simple-change db import        Copy a JSONL timeline snapshot (timeline.jsonl, the store of earlier versions) into the timeline store: its rows, raw records, dropped writes, STS sessions and coverage, a batch per transaction, coverage last.
@@ -219,10 +219,10 @@ simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
 
 ## simple-change serve
 
-Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
+Serve the web UI (at /; the pages without JavaScript under /classic/) and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading. Without SIMPLE_CHANGE_API_TOKENS it serves --org to everyone and listens on loopback only; with it (org=token,...), every request needs a bearer token and sees only its own org.
 
 ```bash
-simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/unexplained
+simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/
 ```
 
 ```text

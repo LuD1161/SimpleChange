@@ -152,7 +152,7 @@ func runServe(e *env, o any) (err error) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()
-	url := "http://" + ln.Addr().String() + "/unexplained"
+	url := "http://" + ln.Addr().String() + "/"
 	_, _ = fmt.Fprintf(e.stderr, "simple-change: serving %s (org %s); Ctrl-C stops\n", url, describeAuth(auth, opts.org))
 	serveReady(ln.Addr().String())
 	select {

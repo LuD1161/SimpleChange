@@ -1,0 +1,123 @@
+@import "tailwindcss" source("./");
+@source not "./api/testdata";
+
+/* Fonts are bundled (Latin subset, SIL Open Font License 1.1); nothing is
+   loaded from the internet. */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: oklch(0.985 0.002 250);
+  --card: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --muted-foreground: oklch(0.45 0 0);
+  --muted: oklch(0.97 0 0);
+  --border: oklch(0.922 0 0);
+  --brand: #2443ff;
+  --brand-foreground: oklch(1 0 0);
+  --brand-soft: color-mix(in oklch, var(--brand) 10%, transparent);
+  --amber: oklch(0.666 0.179 58.318);
+  --amber-soft: color-mix(in oklch, var(--amber) 14%, transparent);
+  --danger: oklch(0.577 0.245 27.325);
+  --danger-soft: color-mix(in oklch, var(--danger) 12%, transparent);
+  --created: oklch(0.627 0.194 149.214);
+  --created-soft: color-mix(in oklch, var(--created) 12%, transparent);
+  --ring: var(--brand);
+  --shadow: 0 1px 2px oklch(0 0 0 / 4%);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --card: oklch(0.205 0 0);
+  --foreground: oklch(0.985 0 0);
+  --muted-foreground: oklch(0.75 0 0);
+  --muted: oklch(0.269 0 0);
+  --border: oklch(1 0 0 / 10%);
+  /* A lighter step of the brand blue, readable on the dark card. */
+  --brand: oklch(0.68 0.17 268);
+  --brand-foreground: oklch(0.145 0 0);
+  --brand-soft: color-mix(in oklch, var(--brand) 16%, transparent);
+  --amber: oklch(0.795 0.184 86.047);
+  --amber-soft: color-mix(in oklch, var(--amber) 14%, transparent);
+  --danger: oklch(0.704 0.191 22.216);
+  --danger-soft: color-mix(in oklch, var(--danger) 16%, transparent);
+  --created: oklch(0.765 0.177 163.223);
+  --created-soft: color-mix(in oklch, var(--created) 14%, transparent);
+  --shadow: 0 1px 2px oklch(0 0 0 / 30%);
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-amber: var(--amber);
+  --color-amber-soft: var(--amber-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-created: var(--created);
+  --color-created-soft: var(--created-soft);
+  --color-ring: var(--ring);
+  --radius-base: 10px;
+  --radius-card: 14px;
+  --shadow-card: var(--shadow);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@keyframes page-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.page-in {
+  animation: page-in 300ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

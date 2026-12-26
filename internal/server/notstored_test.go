@@ -70,7 +70,7 @@ func TestNotStoredShown(t *testing.T) {
 	}
 
 	page := newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-a") })
-	html := string(get(t, page, "", "/unexplained").body)
+	html := string(get(t, page, "", "/classic/unexplained").body)
 	for _, want := range []string{
 		"Not in this count: 3 records read from CloudTrail that may be writes but recorded no change",
 		"2 failed, so they changed nothing",
@@ -83,7 +83,7 @@ func TestNotStoredShown(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	html = string(get(t, newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-b") }), "", "/unexplained").body)
+	html = string(get(t, newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-b") }), "", "/classic/unexplained").body)
 	if !strings.Contains(html, "No record read from CloudTrail was left out of this count") || strings.Contains(html, "no detailed rule for") {
 		t.Error("org-b page")
 	}
@@ -101,7 +101,7 @@ func TestNotStoredUnknownReason(t *testing.T) {
 		Dropped: &store.Dropped{EventSource: "a.amazonaws.com", EventName: "B", Reason: "future_reason", OccurredAt: now}}}); err != nil {
 		t.Fatal(err)
 	}
-	html := string(get(t, newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-a") }), "", "/unexplained").body)
+	html := string(get(t, newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-a") }), "", "/classic/unexplained").body)
 	if !strings.Contains(html, "1 made no change (future_reason)") {
 		t.Error("unlabelled reason not shown")
 	}

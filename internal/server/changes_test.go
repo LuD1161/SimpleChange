@@ -115,13 +115,13 @@ func TestChangesLinkEscapesQueryDelimiters(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-a") })
-	html := string(get(t, s, "", "/changes").body)
-	const link = `href="/changes?resource=aws%3aarn%3aaws%3assm%3aus-east-1%3a111111111111%3aparameter%2fa%26identity%3db%23c%20d%2be"`
+	html := string(get(t, s, "", "/classic/changes").body)
+	const link = `href="/classic/changes?resource=aws%3aarn%3aaws%3assm%3aus-east-1%3a111111111111%3aparameter%2fa%26identity%3db%23c%20d%2be"`
 	if !strings.Contains(html, link) {
 		t.Fatalf("link not percent-encoded; page:\n%s", html)
 	}
 	target := strings.TrimSuffix(strings.TrimPrefix(link, `href="`), `"`)
-	p := decode[ChangesResponse](t, get(t, s, "", "/sec/change"+target))
+	p := decode[ChangesResponse](t, get(t, s, "", "/sec/change"+strings.TrimPrefix(target, "/classic")))
 	if p.Matched != 1 || p.Filters.Identity != "" || p.Filters.Resource != "aws:"+subject {
 		t.Fatalf("following the link: %+v", p.Filters)
 	}
@@ -130,7 +130,7 @@ func TestChangesLinkEscapesQueryDelimiters(t *testing.T) {
 func TestChangesPage(t *testing.T) {
 	s := newServer(t, identityStore(t), func(o *Options) { o.Auth = SingleOrg("org-a") })
 	role := "arn:aws:iam::111111111111:role/deploy"
-	r := get(t, s, "", "/changes?identity="+url.QueryEscape(role))
+	r := get(t, s, "", "/classic/changes?identity="+url.QueryEscape(role))
 	if r.code != http.StatusOK || !strings.HasPrefix(r.hdr.Get("Content-Type"), "text/html") {
 		t.Fatalf("page %d %s", r.code, r.hdr.Get("Content-Type"))
 	}
@@ -138,10 +138,10 @@ func TestChangesPage(t *testing.T) {
 	for _, want := range []string{
 		"Changes by " + role, "2 changes",
 		// The ARNs the record states, linked to their activity and timeline.
-		`<a href="/changes?identity=arn%3aaws%3asts%3a%3a111111111111%3aassumed-role%2fdeploy%2frun-1"><code class="arn">arn:aws:sts::111111111111:assumed-role/deploy/run-1</code></a>`,
+		`<a href="/classic/changes?identity=arn%3aaws%3asts%3a%3a111111111111%3aassumed-role%2fdeploy%2frun-1"><code class="arn">arn:aws:sts::111111111111:assumed-role/deploy/run-1</code></a>`,
 		`<code class="arn">arn:aws:iam::111111111111:role/pipelines/deploy</code></a>: every session of this role`,
 		"(its path is not in the record)",
-		`<a href="/changes?resource=aws%3aarn%3aaws%3as3%3a%3a%3aexample-bucket"><code class="arn">arn:aws:s3:::example-bucket</code></a>`,
+		`<a href="/classic/changes?resource=aws%3aarn%3aaws%3as3%3a%3a%3aexample-bucket"><code class="arn">arn:aws:s3:::example-bucket</code></a>`,
 		"Attribution: who we think started it",
 		"a session of an IAM role",
 	} {
@@ -157,7 +157,7 @@ func TestChangesPage(t *testing.T) {
 		t.Error("ARNs must come before attribution")
 	}
 
-	r = get(t, s, "", "/changes?resource=arn:aws:s3:::example-bucket&limit=1&from=2026-10-30&to=2026-10-30")
+	r = get(t, s, "", "/classic/changes?resource=arn:aws:s3:::example-bucket&limit=1&from=2026-10-30&to=2026-10-30")
 	html = string(r.body)
 	for _, want := range []string{"Changes to arn:aws:s3:::example-bucket", "Older changes", "cursor=", `value="2026-10-30"`,
 		"account <code>222222222222</code>", "an AWS account, whose own CloudTrail shows who acted",
@@ -166,22 +166,22 @@ func TestChangesPage(t *testing.T) {
 			t.Errorf("resource page lacks %q", want)
 		}
 	}
-	if html := string(get(t, s, "", "/changes?identity="+url.QueryEscape(role)+"&resource=arn:aws:s3:::example-logs").body); !strings.Contains(html, "Changes by "+role+" to arn:aws:s3:::example-logs") {
+	if html := string(get(t, s, "", "/classic/changes?identity="+url.QueryEscape(role)+"&resource=arn:aws:s3:::example-logs").body); !strings.Contains(html, "Changes by "+role+" to arn:aws:s3:::example-logs") {
 		t.Error("identity and resource title")
 	}
-	if html := string(get(t, s, "", "/changes").body); !strings.Contains(html, "All changes") || !strings.Contains(html, "4 changes") {
+	if html := string(get(t, s, "", "/classic/changes").body); !strings.Contains(html, "All changes") || !strings.Contains(html, "4 changes") {
 		t.Error("all changes page")
 	}
-	if html := string(get(t, s, "", "/changes?identity=nobody").body); !strings.Contains(html, "No changes match") {
+	if html := string(get(t, s, "", "/classic/changes?identity=nobody").body); !strings.Contains(html, "No changes match") {
 		t.Error("empty page")
 	}
-	if r := get(t, s, "", "/changes?limit=0"); r.code != http.StatusBadRequest || !strings.Contains(string(r.body), "limit") {
+	if r := get(t, s, "", "/classic/changes?limit=0"); r.code != http.StatusBadRequest || !strings.Contains(string(r.body), "limit") {
 		t.Errorf("bad request: %d %s", r.code, r.body)
 	}
 
 	// The unexplained page shows the same ARNs first and links to them.
-	html = string(get(t, s, "", "/unexplained").body)
-	for _, want := range []string{`<dl class="ids">`, "every change to this resource", `href="/changes?identity=`, "Attribution: who we think started it"} {
+	html = string(get(t, s, "", "/classic/unexplained").body)
+	for _, want := range []string{`<dl class="ids">`, "every change to this resource", `href="/classic/changes?identity=`, "Attribution: who we think started it"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("unexplained page lacks %q", want)
 		}

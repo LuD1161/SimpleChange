@@ -1,0 +1,306 @@
+{
+  "columns": [
+    "who",
+    "identity",
+    "call",
+    "resource"
+  ],
+  "nodes": [
+    {
+      "id": "who:Nobody linked",
+      "column": "who",
+      "label": "Nobody linked",
+      "kind": "nobody",
+      "count": 12,
+      "unexplained": 12,
+      "filter": {
+        "param": "who",
+        "value": "Nobody linked"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-00",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-00",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-00"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-01",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-01",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-01"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-02",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-02",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-02"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-03",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-03",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-03"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-04",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-04",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-04"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-05",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-05",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-05"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-06",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-06",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-06"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-07",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-07",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-07"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-08",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-08",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-08"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:aws:arn:aws:iam::111111111111:user/user-09",
+      "column": "identity",
+      "label": "aws:arn:aws:iam::111111111111:user/user-09",
+      "kind": "iam_user",
+      "count": 1,
+      "unexplained": 1,
+      "filter": {
+        "param": "identity",
+        "value": "aws:arn:aws:iam::111111111111:user/user-09"
+      },
+      "hidden": []
+    },
+    {
+      "id": "identity:+more",
+      "column": "identity",
+      "label": "+2 more",
+      "kind": "more",
+      "count": 2,
+      "unexplained": 2,
+      "filter": null,
+      "hidden": [
+        "aws:arn:aws:iam::111111111111:user/user-10",
+        "aws:arn:aws:iam::111111111111:user/user-11"
+      ]
+    },
+    {
+      "id": "call:PutParameter",
+      "column": "call",
+      "label": "PutParameter",
+      "kind": "update",
+      "count": 12,
+      "unexplained": 12,
+      "filter": {
+        "param": "call",
+        "value": "PutParameter"
+      },
+      "hidden": []
+    },
+    {
+      "id": "resource:aws:arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+      "column": "resource",
+      "label": "app/many-hands",
+      "kind": "ssm_parameter",
+      "count": 12,
+      "unexplained": 12,
+      "filter": null,
+      "hidden": []
+    }
+  ],
+  "edges": [
+    {
+      "source": "call:PutParameter",
+      "target": "resource:aws:arn:aws:ssm:us-east-1:111111111111:parameter/app/many-hands",
+      "count": 12
+    },
+    {
+      "source": "identity:+more",
+      "target": "call:PutParameter",
+      "count": 2
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-00",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-01",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-02",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-03",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-04",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-05",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-06",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-07",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-08",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "identity:aws:arn:aws:iam::111111111111:user/user-09",
+      "target": "call:PutParameter",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:+more",
+      "count": 2
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-00",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-01",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-02",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-03",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-04",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-05",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-06",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-07",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-08",
+      "count": 1
+    },
+    {
+      "source": "who:Nobody linked",
+      "target": "identity:aws:arn:aws:iam::111111111111:user/user-09",
+      "count": 1
+    }
+  ]
+}

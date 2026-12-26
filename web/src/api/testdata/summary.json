@@ -1,0 +1,54 @@
+{
+  "resources": 13,
+  "changes": 28,
+  "unexplained": 20,
+  "clickops": 1,
+  "bucket": "day",
+  "series": [
+    {
+      "start": "2026-10-20",
+      "explained": 0,
+      "unexplained": 13
+    },
+    {
+      "start": "2026-10-21",
+      "explained": 0,
+      "unexplained": 0
+    },
+    {
+      "start": "2026-10-22",
+      "explained": 0,
+      "unexplained": 0
+    },
+    {
+      "start": "2026-10-23",
+      "explained": 0,
+      "unexplained": 0
+    },
+    {
+      "start": "2026-10-24",
+      "explained": 0,
+      "unexplained": 0
+    },
+    {
+      "start": "2026-10-25",
+      "explained": 4,
+      "unexplained": 1
+    },
+    {
+      "start": "2026-10-26",
+      "explained": 3,
+      "unexplained": 2
+    },
+    {
+      "start": "2026-10-27",
+      "explained": 1,
+      "unexplained": 1
+    },
+    {
+      "start": "2026-10-28",
+      "explained": 0,
+      "unexplained": 3
+    }
+  ]
+}

@@ -103,7 +103,7 @@ simple-change timeline attribute --out attribution.jsonl            # one JSON l
 **3. Open the Unexplained changes page.**
 
 ```bash
-simple-change serve    # then open http://127.0.0.1:8080/unexplained
+simple-change serve    # then open http://127.0.0.1:8080/
 ```
 
 It listens on loopback by default and re-reads the state as a running ingest saves, so results show while a backfill is still reading. The API is under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). Every change shows the resource ARN and the caller ARN the CloudTrail record gives before anything SimpleChange infers, and links to `/changes`, which lists everything one identity changed (every session of a role together) or everything that happened to one resource, explained or not. To say which resources are managed in Terraform, list your states in `.simple-change/config.json` ([docs/config.md](docs/config.md)). Every command and flag: [docs/cli.md](docs/cli.md).
@@ -212,7 +212,7 @@ Runs as one binary: `simple-change timeline ingest` writes the timeline into a S
 |---|---|---|
 | ⬅️ In | Files or stdin | CloudTrail as JSON lines, a JSON document (a CloudTrail log file or a LookupEvents response) or EventBridge events, plain or gzip (`--in path`, `--in -`) |
 | ⬅️ In | Terraform state (read-only) | Which resources are managed in code: local files or `s3://` (GetObject only), listed in `.simple-change/config.json` ([docs/config.md](docs/config.md)) |
-| ➡️ Out | Unexplained changes page and API | `simple-change serve`: the page at `/unexplained`, the API under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). Grouped by resource: what, who, how sure, when, why it is unexplained |
+| ➡️ Out | Web UI and API | `simple-change serve`: the web UI at `/` (changed resources, their timelines, and the unexplained changes; [ADR-0018](docs/adr/0018-web-ui-uses-javascript.md)), the pages without JavaScript under `/classic/`, the API under `/sec/change/` ([docs/openapi.json](docs/openapi.json)). What, who, how sure, when, why it is unexplained |
 | ➡️ Out | JSON lines | `timeline attribute` (who, path, confidence, evidence, ClickOps and planned-in-code flags per event), `timeline export` (SimpleEvents predictions format) |
 
 <a id="scope"></a>

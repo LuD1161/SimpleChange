@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted (owner, 2026-12-14)
+accepted (owner, 2026-12-14). The "no JavaScript" part is superseded by [ADR-0018](0018-web-ui-uses-javascript.md): the web UI is now a single-page app embedded in the binary, and the pages described here moved to `/classic/`.
 
 ## Context
 

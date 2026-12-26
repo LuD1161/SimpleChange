@@ -1,0 +1,24 @@
+{
+  "org_id": "org-a",
+  "generated_at": "2026-11-02T00:00:00Z",
+  "partial": true,
+  "read_share": 0.03888888888888889,
+  "window_from": "2026-08-04T00:00:00Z",
+  "window_to": "2026-11-02T00:00:00Z",
+  "oldest_change_at": "2026-10-20T09:00:00Z",
+  "newest_change_at": "2026-10-28T10:14:23Z",
+  "resources": 13,
+  "changes": 30,
+  "unexplained": 22,
+  "unexplained_by_reason": {
+    "clickops": 1,
+    "low_confidence": 0,
+    "unattributed": 21
+  },
+  "not_listed": {
+    "calls": 1,
+    "changes": 2
+  },
+  "attribution_engine": "attrib",
+  "rules_version": "aws.cloudtrail/v17+a3346f28e42a"
+}

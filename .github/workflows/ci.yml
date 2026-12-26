@@ -91,6 +91,32 @@ jobs:
           git add -A
           git diff --cached --exit-code
 
+  # The web UI (web/, ADR-0018): type check, lint, the contract between the
+  # API and the app's Zod schemas, and a rebuild that must equal the
+  # checked-in build the Go binary embeds (internal/server/webui/dist).
+  # bun is pinned here and in web/package.json's packageManager field.
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Install (from the lockfile only)
+        run: bun install --frozen-lockfile
+      - name: Lint
+        run: bun run lint
+      - name: API answers match the Zod schemas
+        run: bun run check-schemas
+      - name: Build (includes tsc strict) and compare with the checked-in build
+        run: |
+          bun run build
+          git add -A ../internal/server/webui/dist
+          git diff --cached --exit-code -- ../internal/server/webui/dist
+
   # Ground-truth harness (ADR-0004): generate synthetic CloudTrail with a
   # pinned SimpleEvents build, ingest it (forward and reverse), and score it.
   # `make harness` scores the timeline and actor links (fails on any wrong

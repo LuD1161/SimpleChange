@@ -330,7 +330,7 @@ func TestBadRequests(t *testing.T) {
 		}
 		conforms(t, r, "Error")
 	}
-	if r := get(t, s, tokenA, "/unexplained?limit=0"); r.code != http.StatusBadRequest || !strings.Contains(string(r.body), "limit") {
+	if r := get(t, s, tokenA, "/classic/unexplained?limit=0"); r.code != http.StatusBadRequest || !strings.Contains(string(r.body), "limit") {
 		t.Errorf("page bad request: %d %s", r.code, r.body)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/sec/change/unexplained", nil)
@@ -387,7 +387,7 @@ func TestPage(t *testing.T) {
 	rs := mustRules(t)
 	st := loadFixtures(t, rs)
 	s := newServer(t, st, func(o *Options) { o.Auth = SingleOrg("org-a") })
-	r := get(t, s, "", "/unexplained")
+	r := get(t, s, "", "/classic/unexplained")
 	if r.code != http.StatusOK || !strings.HasPrefix(r.hdr.Get("Content-Type"), "text/html") {
 		t.Fatalf("page %d %s", r.code, r.hdr.Get("Content-Type"))
 	}
@@ -418,14 +418,14 @@ func TestPage(t *testing.T) {
 	}
 
 	// Filters and the pager link keep the query.
-	r = get(t, s, "", "/unexplained?limit=1&reason=unattributed&managed_in_code=no&from=2026-10-01&to=2026-10-31")
+	r = get(t, s, "", "/classic/unexplained?limit=1&reason=unattributed&managed_in_code=no&from=2026-10-01&to=2026-10-31")
 	html = string(r.body)
 	for _, want := range []string{`value="2026-10-01"`, `value="2026-10-31"`, `value="unattributed" checked`, `value="no" checked`, "Nothing unexplained"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("filtered page lacks %q", want)
 		}
 	}
-	r = get(t, s, "", "/unexplained?limit=1&per_group=1")
+	r = get(t, s, "", "/classic/unexplained?limit=1&per_group=1")
 	if !strings.Contains(string(r.body), "Older resources") || !strings.Contains(string(r.body), "cursor=") {
 		t.Error("pager link missing")
 	}
@@ -433,13 +433,13 @@ func TestPage(t *testing.T) {
 	for _, g := range decode[UnexplainedResponse](t, get(t, s, "", "/sec/change/unexplained?per_group=1")).Groups {
 		truncated = truncated || g.Truncated
 	}
-	if got := strings.Contains(string(get(t, s, "", "/unexplained?per_group=1").body), "See all"); got != truncated {
+	if got := strings.Contains(string(get(t, s, "", "/classic/unexplained?per_group=1").body), "See all"); got != truncated {
 		t.Errorf("See all link shown %v, a group truncated %v", got, truncated)
 	}
 
 	// Empty states.
 	empty := newServer(t, store.NewMemory(), func(o *Options) { o.Auth = SingleOrg("org-a") })
-	if html := string(get(t, empty, "", "/unexplained").body); !strings.Contains(html, "No changes read yet") || !strings.Contains(html, "Nothing has been read yet") {
+	if html := string(get(t, empty, "", "/classic/unexplained").body); !strings.Contains(html, "No changes read yet") || !strings.Contains(html, "Nothing has been read yet") {
 		t.Error("empty state")
 	}
 	full := store.NewMemory()
@@ -449,13 +449,13 @@ func TestPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := newServer(t, full, func(o *Options) { o.Auth = SingleOrg("org-a") })
-	html = string(get(t, done, "", "/unexplained").body)
+	html = string(get(t, done, "", "/classic/unexplained").body)
 	if !strings.Contains(html, "History read.") || strings.Contains(html, "http-equiv=\"refresh\"") || !strings.Contains(html, "Nothing unexplained") {
 		t.Errorf("complete state:\n%s", html)
 	}
 
-	if r := get(t, s, "", "/"); r.code != http.StatusFound || r.hdr.Get("Location") != "/unexplained" {
-		t.Errorf("root: %d %s", r.code, r.hdr.Get("Location"))
+	if r := get(t, s, "", "/classic/"); r.code != http.StatusFound || r.hdr.Get("Location") != "/classic/unexplained" {
+		t.Errorf("classic root: %d %s", r.code, r.hdr.Get("Location"))
 	}
 }
 
@@ -505,10 +505,10 @@ func TestTimeToFirstInsight(t *testing.T) {
 		o.Log = slogText(&logs)
 	})
 	// A page with nothing to show does not count.
-	if r := get(t, s, "", "/unexplained?account=999999999999"); r.code != http.StatusOK || ob.Shown("org-a") != nil {
+	if r := get(t, s, "", "/classic/unexplained?account=999999999999"); r.code != http.StatusOK || ob.Shown("org-a") != nil {
 		t.Fatal("an empty page must not count as shown")
 	}
-	get(t, s, "", "/unexplained")
+	get(t, s, "", "/classic/unexplained")
 	get(t, s, "", "/sec/change/unexplained")
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -533,7 +533,7 @@ func TestTimeToFirstInsight(t *testing.T) {
 	if p.Onboarding.ConnectedAt == nil || p.Onboarding.TimeToFirstInsightMS == nil || p.Onboarding.TargetMS != 30*60*1000 {
 		t.Errorf("onboarding %+v", p.Onboarding)
 	}
-	html := string(get(t, s, "", "/unexplained").body)
+	html := string(get(t, s, "", "/classic/unexplained").body)
 	if !strings.Contains(html, "First unexplained change shown 5m0s after connecting, within the 30-minute target") ||
 		!strings.Contains(html, "Account connected 5 minutes ago") {
 		t.Errorf("page lacks the onboarding line")
@@ -551,7 +551,7 @@ func TestTimeToFirstInsight(t *testing.T) {
 	if l := ob2.Shown("org-a"); l == nil || l.Via != "api" || l.TimeToFirstInsightMS != nil {
 		t.Errorf("no-connect line %+v", l)
 	}
-	html = string(get(t, s2, "", "/unexplained").body)
+	html = string(get(t, s2, "", "/classic/unexplained").body)
 	if !strings.Contains(html, "No connect time recorded") {
 		t.Error("page must say when no connect time is known")
 	}
@@ -625,7 +625,7 @@ func TestInternalErrors(t *testing.T) {
 	st := loadFixtures(t, mustRules(t))
 	var logs bytes.Buffer
 	s := newServer(t, st, func(o *Options) { o.Attributor, o.Log = failing{}, slogText(&logs) })
-	for _, target := range []string{"/sec/change/unexplained", "/sec/change/events/x", "/sec/change/progress", "/unexplained"} {
+	for _, target := range []string{"/sec/change/unexplained", "/sec/change/events/x", "/sec/change/progress", "/classic/unexplained"} {
 		r := get(t, s, tokenA, target)
 		if r.code != http.StatusInternalServerError || strings.Contains(string(r.body), "engine down") {
 			t.Errorf("%s: %d %s", target, r.code, r.body)
@@ -855,7 +855,7 @@ func TestGitHubIDs(t *testing.T) {
 		}
 		o.Attributor, o.Auth = lowered{at}, SingleOrg("org-a")
 	})
-	html := string(get(t, low, "", "/unexplained").body)
+	html := string(get(t, low, "", "/classic/unexplained").body)
 	if !strings.Contains(html, plainWrite) || !strings.Contains(html, immutableWrite) {
 		t.Fatal("both repository writes must be listed when reported at low confidence")
 	}

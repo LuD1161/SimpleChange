@@ -1,15 +1,15 @@
 {{- define "ids"}}
       <dl class="ids">
-        <dt>Resource</dt><dd><a href="/changes?resource={{.EntityKey}}"><code class="arn">{{or .ResourceARN .Subject}}</code></a>{{if not .ResourceARN}} (no AWS ARN){{end}}</dd>
+        <dt>Resource</dt><dd><a href="/classic/changes?resource={{.EntityKey}}"><code class="arn">{{or .ResourceARN .Subject}}</code></a>{{if not .ResourceARN}} (no AWS ARN){{end}}</dd>
         {{- with .Actor}}
         <dt>Caller</dt><dd>
-          {{- if .CallerARN}}<a href="/changes?identity={{.CallerARN}}"><code class="arn">{{.CallerARN}}</code></a>
-          {{- else if eq .IdentityKind "aws_account"}}{{if .Identity}}<a href="/changes?identity={{.Identity}}">account <code>{{or .AccountID .SourceIdentity}}</code></a>{{else}}an AWS account{{end}}
-          {{- else if .Identity}}<a href="/changes?identity={{.Identity}}"><code>{{.SourceIdentity}}</code></a>
+          {{- if .CallerARN}}<a href="/classic/changes?identity={{.CallerARN}}"><code class="arn">{{.CallerARN}}</code></a>
+          {{- else if eq .IdentityKind "aws_account"}}{{if .Identity}}<a href="/classic/changes?identity={{.Identity}}">account <code>{{or .AccountID .SourceIdentity}}</code></a>{{else}}an AWS account{{end}}
+          {{- else if .Identity}}<a href="/classic/changes?identity={{.Identity}}"><code>{{.SourceIdentity}}</code></a>
           {{- else}}not named in the record{{end}}
           {{- with kind .IdentityKind}} ({{.}}){{end}}</dd>
         {{- if .RoleARN}}
-        <dt>Role</dt><dd><a href="/changes?identity={{.Identity}}"><code class="arn">{{.RoleARN}}</code></a>{{if .RolePathUnknown}} (its path is not in the record){{end}}: every session of this role</dd>
+        <dt>Role</dt><dd><a href="/classic/changes?identity={{.Identity}}"><code class="arn">{{.RoleARN}}</code></a>{{if .RolePathUnknown}} (its path is not in the record){{end}}: every session of this role</dd>
         {{- end}}
         {{- if .InvokedBy}}
         <dt>Through</dt><dd><code>{{.InvokedBy}}</code>, the AWS service that made the call</dd>
@@ -36,7 +36,7 @@
     <li class="change">
       {{- template "ids" .}}
       <p class="sentence">{{.Text.Sentence}}</p>
-      <p class="raw-link"><a href="/events/{{.ID}}/raw">View raw CloudTrail record</a></p>
+      <p class="raw-link"><a href="/classic/events/{{.ID}}/raw">View raw CloudTrail record</a></p>
       <p class="tags">{{range .Reasons}}<span class="tag {{.}}">{{reason .}}</span>{{end}}<span class="when" title="{{.Text.When}}">{{ago .OccurredAt}}</span></p>
       {{- if .Text.Why}}
       <ul class="why">{{range .Text.Why}}<li>{{.}}</li>{{end}}</ul>
@@ -57,7 +57,7 @@
           <dt>Identity in the record</dt><dd><code>{{.Actor.SourceIdentity}}</code>{{if .Actor.Type}} ({{.Actor.Type}}){{end}}</dd>
           <dt>API call</dt><dd><code>{{.SourceAction}}</code></dd>
           <dt>Managed in code</dt><dd>{{if eq .Attribution.ManagedInCode "yes"}}yes{{else if eq .Attribution.ManagedInCode "no"}}no{{else}}not known yet (no Terraform state read){{end}}</dd>
-          <dt>CloudTrail event</dt><dd><a href="/events/{{.ID}}/raw"><code>{{.ID}}</code></a>, the record as CloudTrail logged it with secrets replaced (<a href="/sec/change/events/{{.ID}}">changes as JSON</a>)</dd>
+          <dt>CloudTrail event</dt><dd><a href="/classic/events/{{.ID}}/raw"><code>{{.ID}}</code></a>, the record as CloudTrail logged it with secrets replaced (<a href="/sec/change/events/{{.ID}}">changes as JSON</a>)</dd>
         </dl>
       </details>
     </li>

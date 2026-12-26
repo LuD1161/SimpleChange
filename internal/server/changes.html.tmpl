@@ -19,19 +19,19 @@
 </header>
 
 <main>
-<p><a href="/unexplained">Unexplained changes</a></p>
+<p><a href="/classic/unexplained">Unexplained changes</a></p>
 <h1>{{.Title}}</h1>
 <p class="lede">Every change read so far, explained or not, newest first.
 {{- if $r.Filters.Identity}} An identity is followed by the ARN the CloudTrail record gives, so this list holds even when no person or repository is linked to it: every session of a role shares the role's identity, and a session ARN selects that one session.{{end}}
 {{- if $r.Filters.Resource}} A resource is followed by its ARN across every lifetime of that name.{{end}}</p>
 
-<form class="filters" method="get" action="/changes">
+<form class="filters" method="get" action="/classic/changes">
   <label>Identity <input name="identity" value="{{$r.Filters.Identity}}" placeholder="arn:aws:iam::111111111111:role/example"></label>
   <label>Resource <input name="resource" value="{{$r.Filters.Resource}}" placeholder="arn:aws:s3:::example-bucket"></label>
   <label>Account <input name="account" value="{{$r.Filters.Account}}" placeholder="111111111111" inputmode="numeric"></label>
   <label>From <input type="date" name="from" value="{{.FromDate}}"></label>
   <label>Through <input type="date" name="to" value="{{.ToDate}}"></label>
-  <button type="submit">Apply</button> <a href="/changes">Clear</a>
+  <button type="submit">Apply</button> <a href="/classic/changes">Clear</a>
 </form>
 
 <p class="summary-line">{{$r.Matched}} change{{if ne $r.Matched 1}}s{{end}}{{if $r.Partial}}, from the history read so far{{end}}.</p>

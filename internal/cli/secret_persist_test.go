@@ -93,7 +93,7 @@ func rawOutputs(t *testing.T, st store.Store, ids []string, stateArgs ...string)
 			}
 			outs = append(outs, r.stdout, r.stderr)
 		}
-		for _, target := range []string{"/sec/change/events/" + id + "/raw", "/events/" + id + "/raw"} {
+		for _, target := range []string{"/sec/change/events/" + id + "/raw", "/classic/events/" + id + "/raw"} {
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), id) {

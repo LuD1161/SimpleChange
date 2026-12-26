@@ -1,0 +1,11 @@
+{
+  "query": "bucket",
+  "resources": [],
+  "types": [
+    {
+      "value": "s3_bucket",
+      "label": "S3 bucket",
+      "count": 1
+    }
+  ]
+}
