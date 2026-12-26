@@ -94,6 +94,12 @@ func who(c *Change) string {
 			repo += "@" + a.Ref
 		}
 		return "the repository " + repo + " (" + a.Confidence + " confidence, acting as " + id + ")"
+	case a.ActorKind == ActorAutomation && len(a.Via) > 0 && strings.HasSuffix(a.ActorID, ".amazonaws.com"):
+		names := make([]string, len(a.Via))
+		for i, v := range a.Via {
+			names[i] = roleName(v)
+		}
+		return "the AWS service " + a.ActorID + " (acting as role " + strings.Join(names, ", then ") + ")"
 	case a.ActorKind == ActorAutomation:
 		return "the AWS service " + a.ActorID
 	case a.ActorKind == ActorPlatform:
@@ -234,7 +240,7 @@ var unattributedWords = map[string]string{
 	attrib.ReasonChainUnattributed:   "the chain of role sessions leads back to a caller nobody is linked to",
 	attrib.ReasonChainTooDeep:        "the chain of role sessions is longer than attribution follows",
 	attrib.ReasonNoIdentity:          "the record carries no usable identity",
-	attrib.ReasonAmbiguousSessionARN: "no record of the session's own key was read, and several sessions share its name, so it is linked to none of them",
+	attrib.ReasonAmbiguousSessionARN: "no record of the session's own key was read, and several sessions share its name without leading to the same actor, so it is linked to none of them",
 	attrib.ReasonNoRule:              "no attribution rule covers this kind of identity",
 }
 

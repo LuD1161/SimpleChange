@@ -135,7 +135,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `attribution.totals.chain_hops` | Session hops walked back to an earlier caller (AssumeRole, GetFederationToken). |
 | `attribution.totals.session_arn_lookups` | Fallback lookups by session ARN (store.SessionsByARN): made for a role session whose access key no stored session issued, when no other rule named an actor. |
 | `attribution.totals.session_arn_joins` | Of those, calls joined to the only session with their exact ARN valid at their time (rule session_arn_match, at most low). |
-| `attribution.totals.session_arn_ambiguous` | Calls left unattributed because more than one session with their ARN could have been valid (reason ambiguous_session_arn). |
+| `attribution.totals.session_arn_agreed` | Calls more than one session with their exact ARN could have signed, all attributed to the same actor: named under rule session_arn_agree, at most low. |
+| `attribution.totals.session_arn_ambiguous` | Calls left unattributed because more than one session with their ARN could have been valid and they do not all lead to the same actor (reason ambiguous_session_arn). |
 | `attribution.totals.session_lookups` | Session lookups by access key and issue-time window (store.SessionsByKey): sessions are read per access key as events are attributed, never loaded whole. Includes one lookup per Identity Center session for its management-account sign-in. |
 | `attribution.totals.session_lookup_rows` | Sessions those lookups returned (STS access key ids are unique, so about one per lookup that finds its session). |
 | `attribution.totals.session_lookups_unbounded` | Of session_lookups, second lookups with no lower time bound, made when no session issued within 36 hours before the call was found (to join an expired session, or to confirm a miss). |

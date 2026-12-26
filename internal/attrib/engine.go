@@ -210,6 +210,17 @@ func (e *Engine) Attribute(in Input) Result {
 	viaService(&r, &in.Actor)
 	si := e.ssoSignIn(&in.Actor)
 	e.flags(&r, &in, &si)
+	if e.tel != nil {
+		// Only the walk behind the answer: candidates agreeingSessions
+		// resolved and set aside are not counted.
+		w := r.walk
+		e.tel.ChainHops.Add(uint64(w.hops))
+		e.tel.SessionJoins.Add(uint64(w.joins))
+		e.tel.SessionMisses.Add(uint64(w.misses))
+		e.tel.SessionARNJoins.Add(uint64(w.arnJoins))
+		e.tel.SessionARNAgreed.Add(uint64(w.arnAgreed))
+		e.tel.SessionARNAmbiguous.Add(uint64(w.arnAmbiguous))
+	}
 	e.tel.count(&r)
 	return r
 }
@@ -315,12 +326,16 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 	}
 	if s, ok := e.session(a.AccessKeyID, at); ok {
 		r := e.fromSession(a, s, depth)
+		r.walk.joins++
 		if n := lateNote(&s, at); n != "" {
 			r.Evidence = append(r.Evidence, n)
 		}
 		return r
 	}
 	r := e.noSession(a)
+	if a.AccessKeyID != "" {
+		r.walk.misses++
+	}
 	if !r.Attributed() && a.Type == "AssumedRole" && strings.Contains(a.SourceIdentity, ":assumed-role/") {
 		return e.sessionByARN(a, at, depth, r)
 	}
@@ -541,13 +556,6 @@ func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 			best, found = cands[i], true
 		}
 	}
-	if e.tel != nil {
-		if found {
-			e.tel.SessionJoins.Add(1)
-		} else {
-			e.tel.SessionMisses.Add(1)
-		}
-	}
 	return best, found
 }
 
@@ -593,10 +601,9 @@ func (e *Engine) sessionByARN(a *timeline.Actor, at time.Time, depth int, withou
 	switch {
 	case len(live) == 1 && len(unknown) == 0:
 		s := live[0]
-		if e.tel != nil {
-			e.tel.SessionARNJoins.Add(1)
-		}
 		r := e.fromSession(a, s, depth)
+		r.walk.add(without.walk)
+		r.walk.arnJoins++
 		weak := fmt.Sprintf("no session that issued access key %s was read; the call was joined instead to the only session with its exact ARN %s that was valid at its time: event %s, issued %s, expiring %s, access key %s. "+
 			"A role session name can be reused, so this match is weaker than an access key join",
 			firstNonEmpty(a.AccessKeyID, "(none in the record)"), a.SourceIdentity, s.EventID, s.IssuedAt.UTC().Format(time.RFC3339), s.Expires.UTC().Format(time.RFC3339), s.AccessKeyID)
@@ -608,14 +615,7 @@ func (e *Engine) sessionByARN(a *timeline.Actor, at time.Time, depth int, withou
 		}
 		return r
 	case len(live)+len(unknown) > 1:
-		if e.tel != nil {
-			e.tel.SessionARNAmbiguous.Add(1)
-		}
-		r := without
-		r.Unattributed = ReasonAmbiguousSessionARN
-		r.Evidence = append(slices.Clone(r.Evidence), fmt.Sprintf("%d sessions with the call's exact ARN %s could have been valid at its time; a role session name can be reused, so the call is linked to none of them",
-			len(live)+len(unknown), a.SourceIdentity))
-		return r
+		return e.agreeingSessions(a, append(live, unknown...), depth, without)
 	case len(unknown) == 1:
 		r := without
 		r.Evidence = append(slices.Clone(r.Evidence), "one session with the call's exact ARN "+a.SourceIdentity+" was read (event "+unknown[0].EventID+
@@ -623,6 +623,79 @@ func (e *Engine) sessionByARN(a *timeline.Actor, at time.Time, depth int, withou
 		return r
 	}
 	return without
+}
+
+// agreeingSessions decides a call that more than one session with its
+// exact ARN could have signed. A role session name can be reused, so the
+// call cannot be joined to one of them. But when every candidate is
+// attributed to the same actor (the same identity kind and id, and for a
+// repo the same ref and ids), the call came from that actor whichever
+// session signed it: a pod that renewed its web identity session, for
+// example, holds two valid sessions with one ARN, both from one service
+// account. The call is then attributed under session_arn_agree, capped at
+// low, and the evidence names the sessions. If any candidate leads
+// elsewhere or to no actor, the call stays unattributed
+// (ambiguous_session_arn) and the evidence lists what each could be.
+func (e *Engine) agreeingSessions(a *timeline.Actor, cands []timeline.Session, depth int, without Result) Result {
+	slices.SortStableFunc(cands, func(x, y timeline.Session) int { return y.IssuedAt.Compare(x.IssuedAt) })
+	results := make([]Result, len(cands))
+	agree := true
+	for i := range cands {
+		results[i] = e.fromSession(a, cands[i], depth)
+		if !results[i].Attributed() || !sameActor(&results[0], &results[i]) {
+			agree = false
+		}
+	}
+	events := make([]string, len(cands))
+	for i := range cands {
+		events[i] = cands[i].EventID
+	}
+	if agree {
+		r := results[0]
+		r.walk.add(without.walk)
+		r.walk.arnAgreed++
+		r.Evidence = append([]string{fmt.Sprintf("no session that issued access key %s was read; %d sessions with the call's exact ARN %s could have been valid at its time (events %s), "+
+			"and every one of them leads to the same actor, %s, so the call came from that actor whichever session signed it. The newest session's chain is shown",
+			firstNonEmpty(a.AccessKeyID, "(none in the record)"), len(cands), a.SourceIdentity, strings.Join(events, ", "), r.Actor())}, r.Evidence...)
+		r.Rule = RuleSessionARNAgree
+		r.Confidence = capAt(r.Confidence, Low)
+		r.Evidence = append(r.Evidence, fmt.Sprintf("found through %d sessions that share one session ARN and agree on the actor, not by access key, so at most low", len(cands)))
+		return r
+	}
+	r := without
+	r.walk.arnAmbiguous++
+	r.Unattributed = ReasonAmbiguousSessionARN
+	r.Evidence = append(slices.Clone(r.Evidence), fmt.Sprintf("%d sessions with the call's exact ARN %s could have been valid at its time; a role session name can be reused, and they do not all lead to the same actor, so the call is linked to none of them",
+		len(cands), a.SourceIdentity))
+	r.Evidence = append(r.Evidence, "the sessions could lead to: "+candidateActors(cands, results))
+	return r
+}
+
+// maxCandidatesListed caps the possible actors an ambiguous result lists.
+const maxCandidatesListed = 5
+
+// candidateActors says, for the evidence, which actor each candidate
+// session leads to.
+func candidateActors(cands []timeline.Session, results []Result) string {
+	parts := make([]string, 0, min(len(cands), maxCandidatesListed)+1)
+	for i := range cands {
+		if i == maxCandidatesListed {
+			parts = append(parts, fmt.Sprintf("and %d more", len(cands)-maxCandidatesListed))
+			break
+		}
+		who := "no actor (" + results[i].Unattributed + ")"
+		if results[i].Attributed() {
+			who = string(results[i].ActorKind) + " " + results[i].Actor()
+		}
+		parts = append(parts, "event "+cands[i].EventID+": "+who)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// sameActor reports whether two attributed results name the same actor.
+func sameActor(x, y *Result) bool {
+	return x.ActorKind == y.ActorKind && x.ActorID == y.ActorID && x.Ref == y.Ref && x.OwnerID == y.OwnerID &&
+		x.RepoID == y.RepoID && x.PersonKey == y.PersonKey && x.ActorIsPlatform == y.ActorIsPlatform
 }
 
 // lookupByARN runs one session lookup by session ARN, counted with the
@@ -666,10 +739,8 @@ func (e *Engine) fromSession(a *timeline.Actor, s timeline.Session, depth int) R
 	if depth >= maxHops {
 		return unattributed(ReasonChainTooDeep, issued, fmt.Sprintf("the chain is longer than %d sessions", maxHops))
 	}
-	if e.tel != nil {
-		e.tel.ChainHops.Add(1)
-	}
 	inner := e.actor(&s.Caller, s.IssuedAt, depth+1)
+	inner.walk.hops++
 	hop := firstNonEmpty(s.RoleARN, s.SessionARN, a.IssuerARN)
 	if !inner.Attributed() {
 		if inner.Unattributed != ReasonChainTooDeep {
@@ -680,6 +751,10 @@ func (e *Engine) fromSession(a *timeline.Actor, s timeline.Session, depth int) R
 	}
 	inner.Via = append(inner.Via, hop)
 	inner.Evidence = append(inner.Evidence, issued+", called by "+firstNonEmpty(s.Caller.SourceIdentity, s.Caller.Type))
+	if inner.Rule == RuleAWSService && len(inner.Via) == 1 {
+		inner.Evidence = append(inner.Evidence, "the AWS service "+inner.ActorID+" made the call as role "+hop+
+			" (a role it assumed, such as a function's execution role): the role says which workload acted, and the service stays the actor")
+	}
 	if inner.Rule != RuleIAMUserOwnerTag || s.Kind == timeline.SessionAssumeRole {
 		inner.Rule = RuleRoleChain
 		inner.Confidence = capAt(inner.Confidence, Medium)

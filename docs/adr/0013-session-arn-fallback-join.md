@@ -74,3 +74,31 @@ one by key.
   change carries its access key or its session ARN within its lifetime.
 - Telemetry: `attribution.totals.session_arn_lookups`, `session_arn_joins`
   and `session_arn_ambiguous`.
+
+## Addendum: candidates that agree
+
+A workload that renews its credentials keeps the same role session name, so
+two of its web identity sessions can share one ARN and both be valid when a
+call is made. Under the rule above such a call is `ambiguous_session_arn`,
+although both sessions come from the same service account.
+
+The reason for refusing a pick is that a reused name may hide a different
+caller. When no candidate is a different caller, that reason does not apply.
+So with two or more candidates the engine now attributes every one, walking
+its chain as for a key join:
+
+- If every candidate is attributed to the same actor (same kind and id; for
+  a repo the same ref and GitHub ids; for a person the same person key), the
+  call is attributed to that actor under the new rule `session_arn_agree`,
+  capped at **low**, like `session_arn_match`. The evidence names the
+  candidate events, says they all lead to that actor, and shows the newest
+  candidate's chain. The actor is the same whichever session signed the
+  call; which session did is still not known.
+- If any candidate leads to another actor, or to no actor, the call stays
+  unattributed with `ambiguous_session_arn`, and the evidence lists what each
+  candidate leads to (up to five, then a count).
+
+Candidates without a recorded expiry still count, and must agree too.
+Telemetry gains `attribution.totals.session_arn_agreed`;
+`session_arn_ambiguous` now counts only the calls left unattributed because
+the candidates disagree.

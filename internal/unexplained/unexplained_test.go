@@ -313,6 +313,8 @@ func TestDescribe(t *testing.T) {
 			[]string{"the repository example-org/infra@main (high confidence, acting as a session of role ops named bo@example.com)", "from a CI pipeline"}},
 		{Attribution{ActorKind: ActorAutomation, ActorID: "autoscaling.amazonaws.com", Confidence: ConfidenceHigh}, service,
 			[]string{"the AWS service autoscaling.amazonaws.com", "by an AWS service acting for the account"}},
+		{Attribution{ActorKind: ActorAutomation, ActorID: "lambda.amazonaws.com", Confidence: ConfidenceMedium, Via: []string{"arn:aws:iam::111111111111:role/orders-fn-exec"}}, service,
+			[]string{"the AWS service lambda.amazonaws.com (acting as role orders-fn-exec) created"}},
 		{Attribution{ActorKind: ActorRoot, Confidence: ConfidenceNone}, root, []string{"the root user of account 111111111111 (shared"}},
 		{Attribution{ActorKind: ActorUnknown, Confidence: ConfidenceNone, Path: PathAWSService, InvokedBy: "cloudformation.amazonaws.com",
 			UnattributedReason: attrib.ReasonSelfAssertedSession}, selfAsserted,
