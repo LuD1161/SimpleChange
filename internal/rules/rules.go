@@ -513,8 +513,9 @@ func (s *Set) notSecret(path string) error {
 	for _, seg := range strings.FieldsFunc(path, func(r rune) bool {
 		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
+		ns := normKey(seg)
 		for _, f := range s.SecretFields {
-			if strings.EqualFold(seg, f) {
+			if ns == normKey(f) {
 				return fmt.Errorf("%q names the secret field %q: a condition may not test a secret", path, f)
 			}
 		}

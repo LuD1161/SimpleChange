@@ -24,6 +24,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.raw_records_truncated` | Of raw_records_kept, copies longer than the rule set's raw_record.max_bytes that kept only their small top-level fields. |
 | `ingest.raw_record_bytes` | The kept copies' sizes in bytes, after redaction and any truncation. |
 | `ingest.raw_records_failed` | Records whose copy could not be redacted (not one JSON value): no copy was kept; the event's rows still were. |
+| `ingest.raw_values_scrubbed` | String values in the kept copies replaced or cut because of what they hold, not their field's name: a value shaped like a secret (NAME=value with a secret-like NAME, a password in a URL, a private key block, a known API token or a JSON Web Token), or a secret inside a string that holds JSON. Counted per value, as each record is read. |
 | `ingest.events_dropped` | Writes that produced no row (failed calls, records without a readOnly flag, AWS service events, calls no row could be built from), each stored once per event as a dropped write, with its reason, so the Unexplained page can show them beside its headline. Data events and ignored calls are not among them. Counted as each record is read, before the store write: a re-read counts again, and a failed store write is still counted. |
 | `ingest.events_unclassified_readonly_unknown` | Of events_unclassified, records with no readOnly flag and no read name prefix: probably writes, but the record does not say. |
 | `ingest.events_classified` | Calls the rule set lists as changes. |

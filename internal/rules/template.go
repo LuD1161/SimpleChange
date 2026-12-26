@@ -511,6 +511,16 @@ func (r *Row) changesOf(rec *cloudtrail.Record, s *Set, h *secret.Hinter, lenien
 				switch {
 				case c.secret:
 					b = hint(b, p, h)
+				case s.pathNamesSecret(ch.Path) && !isBool(b):
+					// Only a string or a number is hinted; an object or
+					// list is not recorded (a hint of its JSON could show
+					// a nested secret's edges).
+					ch.Secret = true
+					if b[0] == '{' || b[0] == '[' {
+						b = nil
+					} else {
+						b = hint(b, p, h)
+					}
 				case s.holdsSecret(v):
 					// An object or list value with a secret field at
 					// any depth (a response's
@@ -518,6 +528,12 @@ func (r *Row) changesOf(rec *cloudtrail.Record, s *Set, h *secret.Hinter, lenien
 					// recorded at all: a hint of its JSON could show
 					// the secret's edges.
 					ch.Secret, b = true, nil
+				default:
+					// The same redaction a record's stored copy gets:
+					// fields named like secrets, name/value pairs with a
+					// secret name (a tag named db_password), JSON inside
+					// strings, and values shaped like secrets.
+					b, _ = s.RedactValue(b, h)
 				}
 				ch.After, ch.AfterKnown = b, b != nil
 			}
@@ -525,6 +541,24 @@ func (r *Row) changesOf(rec *cloudtrail.Record, s *Set, h *secret.Hinter, lenien
 		out = append(out, ch)
 	}
 	return out, nil
+}
+
+// isBool reports whether a JSON value is true or false: a flag such as
+// passwordResetRequired is not a secret, whatever its name holds.
+func isBool(b []byte) bool { return string(b) == "true" || string(b) == "false" }
+
+// pathNamesSecret reports whether a change's path, as filled from the
+// record, ends in a field the record redaction treats as secret (a path
+// filled with a tag's key, tags.db_password).
+func (s *Set) pathNamesSecret(path string) bool {
+	if path == "" {
+		return false
+	}
+	last := path
+	if i := strings.LastIndexByte(path, '.'); i >= 0 {
+		last = path[i+1:]
+	}
+	return s.keyKind(last) != keepField
 }
 
 // holdsSecret reports whether a value read from a record is an object, or a

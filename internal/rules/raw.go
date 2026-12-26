@@ -29,13 +29,15 @@ type RawRecordPolicy struct {
 	// MaxBytes caps the redacted copy; a longer one keeps only its small
 	// top-level fields (RawCopy.Truncated). 0 means DefaultRawMaxBytes.
 	MaxBytes int `json:"max_bytes,omitempty"`
-	// RedactFields are field names (any depth, any letter case) whose
+	// RedactFields are field names (any depth, any letter case, "_" and
+	// "-" ignored) whose
 	// values are replaced by a marker whatever they hold: they may carry
 	// credentials under names that do not look secret (Lambda environment
 	// variables, EC2 user data).
 	RedactFields []string `json:"redact_fields,omitempty"`
 	// RedactKeyContains makes a field a secret field when its name contains
-	// one of these, in any letter case (dbPassword).
+	// one of these, in any letter case and with "_" and "-" ignored in both
+	// (dbPassword, db_password, client-secret).
 	RedactKeyContains []string `json:"redact_key_contains,omitempty"`
 	// PairNameKeys and PairValueKeys describe name/value pairs, such as a
 	// stack parameter {"parameterKey": "DbPassword", "parameterValue": ...}:
@@ -49,6 +51,9 @@ type RawRecordPolicy struct {
 	Why         string           `json:"why,omitempty"`
 
 	byEvent             map[[2]string][][]string
+	replaceByEvent      map[[2]string][][]string
+	redactFields        []string // normalized (normKey)
+	redactContains      []string // normalized (normKey)
 	pairName, pairValue [][]byte
 	kinds               *kindCache
 }
@@ -60,7 +65,11 @@ type RawEventFields struct {
 	EventSource string   `json:"event_source"`
 	EventName   string   `json:"event_name"`
 	Fields      []string `json:"fields"`
-	Why         string   `json:"why,omitempty"`
+	// Replace stores the fields as RedactedMarker whatever they hold,
+	// instead of a hint: for a field that holds a whole document or script
+	// (a workflow's input, a command's parameters).
+	Replace bool   `json:"replace,omitempty"`
+	Why     string `json:"why,omitempty"`
 }
 
 func (p *RawRecordPolicy) validate() error {
@@ -81,6 +90,13 @@ func (p *RawRecordPolicy) validate() error {
 		return errors.New("raw_record: give both pair_name_keys and pair_value_keys, or neither")
 	}
 	p.kinds = &kindCache{m: map[string]redactField{}}
+	p.redactFields, p.redactContains = nil, nil
+	for _, f := range p.RedactFields {
+		p.redactFields = append(p.redactFields, normKey(f))
+	}
+	for _, f := range p.RedactKeyContains {
+		p.redactContains = append(p.redactContains, normKey(f))
+	}
 	p.pairName, p.pairValue = nil, nil
 	for _, k := range p.PairNameKeys {
 		p.pairName = append(p.pairName, []byte(k))
@@ -89,6 +105,7 @@ func (p *RawRecordPolicy) validate() error {
 		p.pairValue = append(p.pairValue, []byte(k))
 	}
 	p.byEvent = map[[2]string][][]string{}
+	p.replaceByEvent = map[[2]string][][]string{}
 	for _, e := range p.EventFields {
 		if e.EventSource == "" || e.EventName == "" || len(e.Fields) == 0 {
 			return errors.New("raw_record.event_fields: each entry needs event_source, event_name and fields")
@@ -98,7 +115,11 @@ func (p *RawRecordPolicy) validate() error {
 			if _, err := ParsePath(f); err != nil {
 				return fmt.Errorf("raw_record.event_fields %s %s: %w", e.EventSource, e.EventName, err)
 			}
-			p.byEvent[k] = append(p.byEvent[k], pathKeys(f))
+			if e.Replace {
+				p.replaceByEvent[k] = append(p.replaceByEvent[k], pathKeys(f))
+			} else {
+				p.byEvent[k] = append(p.byEvent[k], pathKeys(f))
+			}
 		}
 	}
 	return nil
@@ -125,6 +146,10 @@ type RawCopy struct {
 	Bytes int
 	// Truncated marks a copy that kept only its small top-level fields.
 	Truncated bool
+	// Scrubbed counts string values redacted by what they hold rather than
+	// by their field's name: a secret found by the value scan, or a secret
+	// inside a string that holds JSON.
+	Scrubbed int
 }
 
 // RawRecord returns the copy of a record's JSON that may be stored: every
@@ -145,14 +170,18 @@ func (s *Set) RawRecord(raw []byte, eventSource, eventName string, h *secret.Hin
 	out.Grow(len(raw))
 	paths := s.Lookup(eventSource, eventName).secretPaths()
 	paths = append(paths, s.RawPolicy.byEvent[[2]string{eventSource, eventName}]...)
-	w := redactor{set: s, h: h, secretPaths: paths, data: raw, out: &out}
+	markers := s.RawPolicy.replaceByEvent[[2]string{eventSource, eventName}]
+	w := redactor{set: s, h: h, secretPaths: paths, markerPaths: markers, data: raw, out: &out}
+	if len(markers) > 0 && w.secretPaths == nil {
+		w.secretPaths = [][]string{} // track the key stack for the marker paths
+	}
 	if err := w.value(); err != nil {
 		return RawCopy{}, fmt.Errorf("rules: raw record: %w", err)
 	}
 	if w.ws(); w.pos != len(raw) {
 		return RawCopy{}, errors.New("rules: raw record: more than one JSON value")
 	}
-	c := RawCopy{Record: out.Bytes(), Bytes: out.Len()}
+	c := RawCopy{Record: out.Bytes(), Bytes: out.Len(), Scrubbed: w.scrubbed}
 	if c.Bytes > s.RawPolicy.MaxBytes {
 		c.Record, c.Truncated = truncateRaw(c.Record, s.RawPolicy.MaxBytes), true
 	}
@@ -188,17 +217,23 @@ const (
 
 // keyKind is how a field name alone is treated, wherever it is.
 func (s *Set) keyKind(key string) redactField {
-	for _, f := range s.RawPolicy.RedactFields {
-		if strings.EqualFold(key, f) {
+	if s.RawPolicy == nil { // a set not loaded through validate
+		if s.NamesSecret(key) {
+			return secretField
+		}
+		return keepField
+	}
+	nk := normKey(key)
+	for _, f := range s.RawPolicy.redactFields {
+		if nk == f {
 			return markerField
 		}
 	}
 	if s.NamesSecret(key) {
 		return secretField
 	}
-	lk := strings.ToLower(key)
-	for _, f := range s.RawPolicy.RedactKeyContains {
-		if strings.Contains(lk, strings.ToLower(f)) {
+	for _, f := range s.RawPolicy.redactContains {
+		if strings.Contains(nk, f) {
 			return secretField
 		}
 	}
@@ -249,10 +284,16 @@ type redactor struct {
 	set         *Set
 	h           *secret.Hinter
 	secretPaths [][]string
+	markerPaths [][]string
 	stack       []string
 	data        []byte
 	pos         int
 	out         *bytes.Buffer
+	// nest is how many strings-holding-JSON deep this copy is.
+	nest int
+	// redacted counts the values replaced; scrubbed those of them found
+	// by what they hold (RawCopy.Scrubbed).
+	redacted, scrubbed int
 }
 
 var errSyntax = errors.New("not valid JSON")
@@ -263,6 +304,11 @@ func (w *redactor) fieldKind(key []byte, pairSecret bool) redactField {
 	}
 	if pairSecret && foldIn(w.set.RawPolicy.pairValue, key) {
 		return secretField
+	}
+	for _, p := range w.markerPaths {
+		if len(p) == len(w.stack)+1 && p[len(p)-1] == string(key) && slices.Equal(p[:len(w.stack)], w.stack) {
+			return markerField
+		}
 	}
 	for _, p := range w.secretPaths {
 		if len(p) == len(w.stack)+1 && p[len(p)-1] == string(key) && slices.Equal(p[:len(w.stack)], w.stack) {
@@ -509,11 +555,11 @@ func (w *redactor) value() error {
 			}
 		}
 	case '"':
-		raw, safe, _, err := w.str()
+		raw, safe, escaped, err := w.str()
 		if err != nil {
 			return err
 		}
-		return w.writeStr(raw, safe)
+		return w.valueStr(raw, safe, escaped)
 	default:
 		return w.literal(true)
 	}
@@ -594,6 +640,7 @@ func (w *redactor) object(pair bool) error {
 			if err != nil {
 				return err
 			}
+			w.redacted++
 			w.out.Write(w.set.replacement(v, kind == markerField, w.h))
 		}
 		w.ws()

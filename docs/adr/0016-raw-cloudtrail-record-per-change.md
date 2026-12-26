@@ -163,3 +163,28 @@ redacted keeps no copy; its rows are still stored), and
   A newly known secret-bearing field needs a rule-set change (a
   `secret_fields` entry, an `event_fields` entry or a word), which bumps the
   rule-set version, and the next re-read replaces the stored copies.
+
+## Addendum: one redaction for copies and rows, values found by shape
+
+Rule set version 16 widens the redaction and makes it the only one:
+
+- **Rows use it too.** A change's value read from the record (a tag set, for
+  example) goes through the same redactor as the copy before it is stored, so
+  a name/value pair whose name is secret (a tag key `db_password`) is hinted
+  in the row as it already was in the copy. A change whose filled path ends in
+  a secret-looking name stores a hint, except a `true` or `false` value.
+- **Names are compared loosely:** any letter case, `_` and `-` ignored, so
+  `client_secret` matches the word `clientSecret`.
+- **`environmentVariables`** joins the `redact_fields`, and an `event_fields`
+  entry may say `"replace": true` to store the marker whatever the field
+  holds: Step Functions `StartExecution`/`StartSyncExecution` `input` and SSM
+  `SendCommand` `parameters`.
+- **A string that holds JSON** is parsed and redacted inside, up to 4 levels.
+- **A value scan** replaces, in any string, the part that is shaped like a
+  secret: `NAME=value` with a secret-like NAME, a password in a URL, a PEM
+  private key block, GitHub, Slack, Stripe live and Google API tokens, and
+  JSON Web Tokens. A one-pass check for the patterns' markers keeps the scan
+  off most strings. New telemetry: `ingest.raw_values_scrubbed`.
+
+A newly known secret-bearing field still needs a rule-set change, but free
+text and generic maps no longer depend on a field name being listed.

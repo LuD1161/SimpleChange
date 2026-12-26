@@ -592,6 +592,9 @@ func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *stor
 	if tel != nil {
 		tel.RawRecordsKept.Add(1)
 		tel.RawRecordBytes.Add(uint64(len(c.Record)))
+		if c.Scrubbed > 0 {
+			tel.RawValuesScrubbed.Add(uint64(c.Scrubbed))
+		}
 		if c.Truncated {
 			tel.RawRecordsTruncated.Add(1)
 		}
