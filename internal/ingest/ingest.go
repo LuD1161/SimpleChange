@@ -32,8 +32,11 @@ import (
 type Options struct {
 	Normalizer *normalize.Normalizer
 	Store      store.Store
-	Now        func() time.Time // observed_at clock; time.Now when nil
-	Log        *slog.Logger     // nil discards
+	// Now is the observed_at clock; time.Now when nil. It is also read on
+	// the goroutine that writes a batch, so it must be safe to call from two
+	// goroutines (time.Now and a fixed test clock are).
+	Now func() time.Time
+	Log *slog.Logger // nil discards
 	// WindowFrom and WindowTo, when set, are the span the input covers. When
 	// zero, the span is taken from the earliest and latest eventTime read.
 	WindowFrom, WindowTo time.Time
@@ -80,6 +83,23 @@ type Run struct {
 	// claim ever covers rows that are not stored.
 	pending     []store.EventBatch
 	pendingRows int
+	// inflight is the batch being written while the next one is read
+	// (flushAsync), nil when none is. At most one batch is in flight, so
+	// batches still reach the store in read order, and it is waited for
+	// before anything else touches the store.
+	inflight *inflight
+}
+
+// inflight is one ReplaceEvents call running beside the read.
+type inflight struct {
+	batch []store.EventBatch
+	rows  int
+	done  chan struct{}
+	// Set by the writing goroutine before done is closed.
+	results []store.Result
+	err     error
+	took    time.Duration
+	stored  time.Time // r.opt.Now() once ReplaceEvents returned
 }
 
 // ErrInterrupted is returned by Stream when Checkpoints.Stop fires. What was
@@ -309,8 +329,13 @@ func (r *Run) endInput(ctx context.Context, readErr error) error {
 	r.spans, r.times = map[timeline.Stream][2]time.Time{}, map[string]*seconds{}
 	if readErr != nil {
 		// As before batching, the events of an input that failed part-way
-		// and are not stored yet are dropped with it.
+		// and are not stored yet are dropped with it. A batch already in
+		// flight is waited for, so nothing writes after the run returns;
+		// its own error comes first, as it would have stopped the read.
 		r.pending, r.pendingRows = nil, 0
+		if err := r.wait(); err != nil {
+			return err
+		}
 		return readErr
 	}
 	if err := r.flush(ctx); err != nil {
@@ -502,7 +527,7 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 	r.pending = append(r.pending, b)
 	r.pendingRows += len(rows)
 	if len(r.pending) >= r.opt.BatchSize {
-		return r.flush(ctx)
+		return r.flushAsync(ctx)
 	}
 	return nil
 }
@@ -565,26 +590,63 @@ func rawOf(n *normalize.Normalizer, rec *cloudtrail.Record, rawRef string) *stor
 	return &store.RawRecord{OccurredAt: rec.EventTime.UTC(), RawRef: rawRef, Record: c.Record, Bytes: c.Bytes, Truncated: c.Truncated}
 }
 
-// flush sends the pending events to the store as one batch and counts what
-// it did. A failed batch stores nothing (Store.ReplaceEvents) and its error
-// names the event that failed.
+// flush sends the pending events to the store as one batch, waits until
+// it and any batch already in flight are written, and counts what they did.
+// A failed batch stores nothing (Store.ReplaceEvents) and its error names
+// the event that failed.
 func (r *Run) flush(ctx context.Context) error {
+	if err := r.flushAsync(ctx); err != nil {
+		return err
+	}
+	return r.wait()
+}
+
+// flushAsync sends the pending events to the store as one batch without
+// waiting for it, so the next batch is read and normalized while this one
+// is written: on a database the write and the parse then overlap instead of
+// adding up. A batch already in flight is waited for first, and its error,
+// if any, is returned before anything more is sent: after a failed batch
+// nothing more is written, as when every flush waited.
+func (r *Run) flushAsync(ctx context.Context) error {
+	if err := r.wait(); err != nil {
+		return err
+	}
 	if len(r.pending) == 0 {
 		return nil
 	}
-	batch, rows := r.pending, r.pendingRows
+	f := &inflight{batch: r.pending, rows: r.pendingRows, done: make(chan struct{})}
 	r.pending, r.pendingRows = r.pending[:0:0], 0
-	start := time.Now()
-	results, err := r.opt.Store.ReplaceEvents(ctx, batch)
-	r.opt.StoreTel.Batch(rows, time.Since(start))
-	if err != nil {
-		return fmt.Errorf("ingest: %w", err)
+	r.inflight = f
+	st, clock := r.opt.Store, r.opt.Now
+	go func() {
+		defer close(f.done)
+		start := time.Now()
+		f.results, f.err = st.ReplaceEvents(ctx, f.batch)
+		f.took = time.Since(start)
+		f.stored = clock()
+	}()
+	return nil
+}
+
+// wait waits for the batch in flight, if any, and counts what it did. Its
+// counters and log lines are written here, on the reading goroutine, so
+// nothing but the store call itself runs beside the read.
+func (r *Run) wait() error {
+	f := r.inflight
+	if f == nil {
+		return nil
 	}
-	tel, now := r.tel, r.opt.Now()
-	for i, got := range results {
+	<-f.done
+	r.inflight = nil
+	r.opt.StoreTel.Batch(f.rows, f.took)
+	if f.err != nil {
+		return fmt.Errorf("ingest: %w", f.err)
+	}
+	tel, now := r.tel, f.stored
+	for i, got := range f.results {
 		if got.SkippedOlder > 0 {
 			if r.older++; r.older <= maxLoggedBad {
-				r.opt.Log.Warn("event left as stored: a newer rule set wrote it", "event_id", batch[i].Key.EventID, "this_version", batch[i].Version)
+				r.opt.Log.Warn("event left as stored: a newer rule set wrote it", "event_id", f.batch[i].Key.EventID, "this_version", f.batch[i].Version)
 			}
 		}
 		if tel != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -94,5 +95,37 @@ func TestDBSourceGenerationSQLite(t *testing.T) {
 	}
 	if _, g := src.Current(); g <= g0 {
 		t.Errorf("generation did not move after a write: %d then %d", g0, g)
+	}
+}
+
+// An ingest into a database raises the collector's target (ingestGCPercent)
+// for the run, says so in telemetry, and restores the previous target after;
+// a GOGC variable wins and nothing is set.
+func TestIngestGCPercent(t *testing.T) {
+	migratedSQLite(t)
+	dir := t.TempDir()
+	tel := filepath.Join(dir, "tel.jsonl")
+	ingest := func() telemetry.Summary {
+		t.Helper()
+		_ = os.Remove(tel)
+		args := append([]string{"timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", tel}, fixtureInputs(t)...)
+		if r := sc(t, args...); r.code != 0 {
+			t.Fatalf("ingest: %d %s", r.code, r.stderr)
+		}
+		return readSummaries(t, tel)[0]
+	}
+	before := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(before)
+	t.Setenv("GOGC", "")
+	s := ingest()
+	if s.Store["gc_percent"] != float64(ingestGCPercent) || s.Store["gc_cycles"] == nil {
+		t.Errorf("store telemetry %v", s.Store)
+	}
+	if got := debug.SetGCPercent(100); got != 100 {
+		t.Errorf("GC target left at %d after the run", got)
+	}
+	t.Setenv("GOGC", "150")
+	if s := ingest(); s.Store["gc_percent"] != nil {
+		t.Errorf("GOGC set, yet gc_percent %v", s.Store["gc_percent"])
 	}
 }

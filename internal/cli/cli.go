@@ -15,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"runtime/pprof"
 	"strings"
 	"sync"
@@ -667,6 +668,7 @@ func runIngest(e *env, o any) (err error) {
 	if db != nil {
 		defer db.Close()
 		st = db
+		defer e.tuneIngestGC()()
 	} else {
 		unlock, err := lockState(e.ctx, opts.state)
 		if err != nil {
@@ -1008,4 +1010,24 @@ func runFind(e *env, o any) (err error) {
 	}
 	_, _ = fmt.Fprintf(e.stderr, "simple-change: %d changes with fingerprint %s\n", found, want)
 	return nil
+}
+
+// ingestGCPercent is the garbage collector target of an ingest into a
+// database. Such a run keeps only a batch or two in memory, so with the Go
+// default (100) its small heap is collected about five times as often as
+// the JSONL store's, and the collector's work slowed the parse by about a
+// third (1M events: 519 collections against 104). 400 brings the parse back
+// to the JSONL store's speed for about 20 MiB more peak memory
+// (docs/sqlite.md has the numbers).
+const ingestGCPercent = 400
+
+// tuneIngestGC sets ingestGCPercent unless the GOGC variable is set, which
+// then wins, and returns the function that restores the previous target.
+func (e *env) tuneIngestGC() func() {
+	if os.Getenv("GOGC") != "" {
+		return func() {}
+	}
+	prev := debug.SetGCPercent(ingestGCPercent)
+	e.storeTel.SetGCPercent(ingestGCPercent)
+	return func() { debug.SetGCPercent(prev) }
 }
