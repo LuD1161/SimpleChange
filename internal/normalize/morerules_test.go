@@ -161,14 +161,23 @@ func TestRuleSet18Ignored(t *testing.T) {
 		{"config.amazonaws.com", "PutEvaluations"},
 		{"ssm.amazonaws.com", "PutConfigurePackageResult"},
 		{"logs.amazonaws.com", "CreateLogStream"},
-		{"logs.amazonaws.com", "DeleteLogStream"},
 	} {
 		if rows, r := n.Normalize(parse(t, writeRec(t, c[0], c[1], `"requestParameters":{"logGroupName":"/app","logStreamName":"s-1"}`)), "ref", observed); r != Ignored || len(rows) != 0 {
 			t.Errorf("%s: result %d, %d rows", c[1], r, len(rows))
 		}
 	}
-	if tel.EventsIgnored.Load() != 4 || tel.EventsNoRule.Load() != 0 {
+	if tel.EventsIgnored.Load() != 3 || tel.EventsNoRule.Load() != 0 {
 		t.Errorf("ignored %d, no rule %d", tel.EventsIgnored.Load(), tel.EventsNoRule.Load())
+	}
+}
+
+// Deleting a log stream deletes its events, so the call is stored with its
+// caller (rule set 20).
+func TestDeleteLogStreamStored(t *testing.T) {
+	n := newN(nil)
+	rows, r := n.Normalize(parse(t, writeRec(t, "logs.amazonaws.com", "DeleteLogStream", `"requestParameters":{"logGroupName":"/app","logStreamName":"s-1"}`)), "ref", observed)
+	if r != NoRule || len(rows) != 1 || rows[0].SourceAction != "DeleteLogStream" || rows[0].Actor.SourceIdentity == "" {
+		t.Errorf("result %d, rows %+v, want one row that names the caller", r, rows)
 	}
 }
 

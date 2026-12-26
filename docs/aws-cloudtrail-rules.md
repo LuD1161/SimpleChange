@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 19. Rows carry `normalizer_version` = `aws.cloudtrail/v19+d933c29558bd`.
+Source `aws.cloudtrail`, version 20. Rows carry `normalizer_version` = `aws.cloudtrail/v20+157af59d55bb`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -16,7 +16,7 @@ These writes are known noise: counted as ignored, never written, not even as a n
 | `ssm.amazonaws.com` | `UpdateInstanceAssociationStatus` | The SSM Agent reporting the result of running an association on its instance. The association itself is changed by CreateAssociation and UpdateAssociation, which are not ignored. |
 | `ssm.amazonaws.com` | `PutInventory` | The SSM Agent reporting the instance's software and configuration inventory on a schedule. A report of state, not a change to it. |
 | `ssm.amazonaws.com` | `PutComplianceItems` | Patch and association compliance results reported for an instance on a schedule. A report of state, not a change to it. |
-| `states.amazonaws.com` | `SendTaskSuccess` | A Step Functions worker reporting that one task of a running execution succeeded. Part of running a workflow, at the volume of its task traffic; it changes no state machine or other configuration. |
+| `states.amazonaws.com` | `SendTaskSuccess` | A Step Functions worker reporting that one task of a running execution succeeded. Part of running a workflow, at the volume of its task traffic; it changes no state machine or other configuration. Some workflows wait for a person to approve a step with this call, so the run summary says how to keep it. |
 | `states.amazonaws.com` | `SendTaskFailure` | A Step Functions worker reporting that one task of a running execution failed. Part of running a workflow; it changes no configuration. |
 | `states.amazonaws.com` | `SendTaskHeartbeat` | A Step Functions worker telling the service that a long task is still running. A keep-alive; it changes no configuration. |
 | `ecr.amazonaws.com` | `InitiateLayerUpload` | The first step of pushing one image layer to ECR. Layer uploads come in volume with every image push; the image a push publishes is recorded by PutImage, which is not ignored. |
@@ -24,8 +24,7 @@ These writes are known noise: counted as ignored, never written, not even as a n
 | `ecr.amazonaws.com` | `CompleteLayerUpload` | The last step of pushing one image layer to ECR. The image a push publishes is recorded by PutImage, which is not ignored. |
 | `ssm.amazonaws.com` | `PutConfigurePackageResult` | The SSM Agent reporting the result of installing or removing a Distributor package on its instance. The command that asked for it (SendCommand) is recorded; this is its outcome report. |
 | `config.amazonaws.com` | `PutEvaluations` | An AWS Config rule (often a custom rule's Lambda function) reporting compliance results for the resources it checked. A report of state, not a change to it; the rule itself is changed by PutConfigRule. |
-| `logs.amazonaws.com` | `CreateLogStream` | Services and agents open a log stream for each writer (a Lambda execution environment, a container) before sending log events. It changes no log group setting; those are changed by calls such as PutRetentionPolicy and DeleteLogGroup, which are not ignored. |
-| `logs.amazonaws.com` | `DeleteLogStream` | Removes one log stream and its events, usually by retention or cleanup tooling that runs all day. It changes no log group setting. Like every ignored call it is still counted by name in the run summary, so an unusual burst stays visible. |
+| `logs.amazonaws.com` | `CreateLogStream` | Services and agents open a log stream for each writer (a Lambda execution environment, a container) before sending log events. It changes no log group setting; those are changed by calls such as PutRetentionPolicy. DeleteLogStream and DeleteLogGroup, which delete log events, are not ignored. |
 
 Calls of lambda.amazonaws.com may carry an API version after the name (pattern `[0-9]{6,8}(v[0-9]+)?`): a rule listed by the base name matches them.
 

@@ -1,6 +1,6 @@
 {
   "source": "aws.cloudtrail",
-  "version": 19,
+  "version": 20,
   "event_name_version_suffix": {"sources": ["lambda.amazonaws.com"], "pattern": "[0-9]{6,8}(v[0-9]+)?"},
   "read_only_name_prefixes": ["Describe", "Get", "List", "Head", "Lookup", "BatchGet"],
   "read_name_prefixes": ["Describe", "List"],
@@ -9,7 +9,7 @@
     {"event_source": "ssm.amazonaws.com", "event_name": "UpdateInstanceAssociationStatus", "why": "The SSM Agent reporting the result of running an association on its instance. The association itself is changed by CreateAssociation and UpdateAssociation, which are not ignored."},
     {"event_source": "ssm.amazonaws.com", "event_name": "PutInventory", "why": "The SSM Agent reporting the instance's software and configuration inventory on a schedule. A report of state, not a change to it."},
     {"event_source": "ssm.amazonaws.com", "event_name": "PutComplianceItems", "why": "Patch and association compliance results reported for an instance on a schedule. A report of state, not a change to it."},
-    {"event_source": "states.amazonaws.com", "event_name": "SendTaskSuccess", "why": "A Step Functions worker reporting that one task of a running execution succeeded. Part of running a workflow, at the volume of its task traffic; it changes no state machine or other configuration."},
+    {"event_source": "states.amazonaws.com", "event_name": "SendTaskSuccess", "why": "A Step Functions worker reporting that one task of a running execution succeeded. Part of running a workflow, at the volume of its task traffic; it changes no state machine or other configuration. Some workflows wait for a person to approve a step with this call, so the run summary says how to keep it."},
     {"event_source": "states.amazonaws.com", "event_name": "SendTaskFailure", "why": "A Step Functions worker reporting that one task of a running execution failed. Part of running a workflow; it changes no configuration."},
     {"event_source": "states.amazonaws.com", "event_name": "SendTaskHeartbeat", "why": "A Step Functions worker telling the service that a long task is still running. A keep-alive; it changes no configuration."},
     {"event_source": "ecr.amazonaws.com", "event_name": "InitiateLayerUpload", "why": "The first step of pushing one image layer to ECR. Layer uploads come in volume with every image push; the image a push publishes is recorded by PutImage, which is not ignored."},
@@ -17,8 +17,7 @@
     {"event_source": "ecr.amazonaws.com", "event_name": "CompleteLayerUpload", "why": "The last step of pushing one image layer to ECR. The image a push publishes is recorded by PutImage, which is not ignored."},
     {"event_source": "ssm.amazonaws.com", "event_name": "PutConfigurePackageResult", "why": "The SSM Agent reporting the result of installing or removing a Distributor package on its instance. The command that asked for it (SendCommand) is recorded; this is its outcome report."},
     {"event_source": "config.amazonaws.com", "event_name": "PutEvaluations", "why": "An AWS Config rule (often a custom rule's Lambda function) reporting compliance results for the resources it checked. A report of state, not a change to it; the rule itself is changed by PutConfigRule."},
-    {"event_source": "logs.amazonaws.com", "event_name": "CreateLogStream", "why": "Services and agents open a log stream for each writer (a Lambda execution environment, a container) before sending log events. It changes no log group setting; those are changed by calls such as PutRetentionPolicy and DeleteLogGroup, which are not ignored."},
-    {"event_source": "logs.amazonaws.com", "event_name": "DeleteLogStream", "why": "Removes one log stream and its events, usually by retention or cleanup tooling that runs all day. It changes no log group setting. Like every ignored call it is still counted by name in the run summary, so an unusual burst stays visible."}
+    {"event_source": "logs.amazonaws.com", "event_name": "CreateLogStream", "why": "Services and agents open a log stream for each writer (a Lambda execution environment, a container) before sending log events. It changes no log group setting; those are changed by calls such as PutRetentionPolicy. DeleteLogStream and DeleteLogGroup, which delete log events, are not ignored."}
   ],
   "secret_fields": ["password", "newPassword", "oldPassword", "keyMaterial", "privateKey", "secretAccessKey", "sessionToken", "base32StringSeed", "qRCodePNG", "authenticationCode1", "authenticationCode2", "secretString", "secretBinary", "masterUserPassword"],
   "secret_hint": {"edges_min_len": 20, "last_only_min_len": 12, "chars": 4, "not_in_log_markers": ["HIDDEN_DUE_TO_SECURITY_REASONS"]},

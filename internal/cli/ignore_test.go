@@ -63,7 +63,8 @@ func TestIgnoredCallsAndConfig(t *testing.T) {
 		t.Fatalf("ingest: %s", r.stderr)
 	}
 	if !strings.Contains(r.stderr, "4 ignored as noise") ||
-		!strings.Contains(r.stderr, "ignored as noise, by call: states.amazonaws.com/SendTaskSuccess 3, ecr.amazonaws.com/UploadLayerPart 1 (") {
+		!strings.Contains(r.stderr, "ignored as noise, by call: states.amazonaws.com/SendTaskSuccess 3, ecr.amazonaws.com/UploadLayerPart 1 (") ||
+		!strings.Contains(r.stderr, "to store who sent the 3 ignored here, add") {
 		t.Errorf("summary:\n%s", r.stderr)
 	}
 	s := readSummaries(t, tel)

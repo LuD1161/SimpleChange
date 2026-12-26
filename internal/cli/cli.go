@@ -810,6 +810,10 @@ func runIngest(e *env, o any) (err error) {
 	return nil
 }
 
+// taskSuccess is the one ignored call that can be a person's decision: the
+// approval a Step Functions workflow waits for.
+const taskSuccess = "states.amazonaws.com/SendTaskSuccess"
+
 // printIgnored lists the ignored calls by name after the run's summary
 // line, so what the ignore list left out stays visible.
 func printIgnored(w io.Writer, tel *telemetry.Ingest) {
@@ -818,10 +822,17 @@ func printIgnored(w io.Writer, tel *telemetry.Ingest) {
 		return
 	}
 	parts := make([]string, len(counts))
+	approvals := uint64(0)
 	for i, c := range counts {
+		if c.Name == taskSuccess {
+			approvals = c.Count
+		}
 		parts[i] = fmt.Sprintf("%s %d", c.Name, c.Count)
 	}
 	_, _ = fmt.Fprintf(w, "simple-change: ignored as noise, by call: %s (change the list with ignored_calls in the config file)\n", strings.Join(parts, ", "))
+	if approvals > 0 {
+		_, _ = fmt.Fprintf(w, "simple-change: some workflows use SendTaskSuccess for a person's approval of a step; to store who sent the %d ignored here, add {\"event_source\": \"states.amazonaws.com\", \"event_name\": \"SendTaskSuccess\"} to ignored_calls.keep in the config file and ingest these logs again\n", approvals)
+	}
 }
 
 // ingestAll reads every input of src, then finishes the run. With the
