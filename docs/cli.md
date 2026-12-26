@@ -15,6 +15,7 @@ Usage:
   simple-change serve            Serve the Unexplained changes page and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
   simple-change db migrate       Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing).
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
+  simple-change db import        Copy a JSONL timeline snapshot (timeline.jsonl, the store of earlier versions) into the timeline store: its rows, raw records, dropped writes, STS sessions and coverage, a batch per transaction, coverage last.
   simple-change backfill         Pull the last 90 days of CloudTrail into the timeline, newest first.
   simple-change version          print the build version and rule-set version
 
@@ -41,7 +42,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -in value
     	input file, directory (read recursively: .json, .jsonl, optionally .gz; CloudTrail-Digest skipped), or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
   -late-grace duration
@@ -53,7 +54,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
   -session-grace duration
     	how long an STS session that no stored change uses is kept after it expired, counted back from the newest event in the store; at the end of the run every other unused session is deleted (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired stays unattributed, its caller ARN still shown. 0 takes retention.session_grace from the config file (default 24h)
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -stdin-format string
     	shape of --in - : jsonl (one record per line) or json (one document, such as a CloudTrail log file) (default "jsonl")
   -telemetry string
@@ -82,7 +83,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -entity string
     	subject as the source names it, for example an ARN (required)
   -event string
@@ -96,7 +97,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
   -platform-role value
     	ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -v	short for --verbose
@@ -118,13 +119,13 @@ simple-change timeline export --out pred.jsonl
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
   -out string
     	output file, - for stdout (default "-")
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
@@ -143,7 +144,7 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
   -out string
@@ -153,7 +154,7 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
   -platform-role value
     	ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
@@ -172,13 +173,13 @@ simple-change timeline find --fp fp:3f9c
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -fp string
     	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
   -org string
     	org id the rows belong to (default "local")
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
@@ -197,7 +198,7 @@ simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -event string
     	CloudTrail eventID, as timeline show --verbose or the change page prints it (required)
   -json
@@ -205,7 +206,7 @@ simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
   -org string
     	org id the rows belong to (default "local")
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
@@ -228,7 +229,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db simple-change db migrate
-    	database URL of the timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk; overrides SIMPLE_CHANGE_DATABASE_URL. With either set, the timeline lives in that database (run simple-change db migrate first) and --state only locates the fingerprint key and onboarding log. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -min-confidence string
     	lowest attribution confidence that counts as explained: low, medium or high (default "medium")
   -org string
@@ -240,14 +241,14 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/un
   -reload duration
     	how often to check the state file for new rows (default 2s)
   -state string
-    	timeline snapshot file (JSONL) that keeps rows and coverage between runs; ingest locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
 
 ## simple-change db migrate
 
-Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing). Applies only what is missing, so a re-run changes nothing. On Postgres, run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md, docs/sqlite.md).
+Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing). With no database URL it migrates the default store, .simple-change/simplechange.db (ingest and serve also create and migrate that file on their own). Applies only what is missing, so a re-run changes nothing. On Postgres, run it as the migrate role; no other command changes the schema, so the role they run as needs no DDL rights (docs/postgres.md, docs/sqlite.md).
 
 ```bash
 SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db migrate
@@ -259,14 +260,14 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db string
-    	database URL (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the default store .simple-change/simplechange.db. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
 
 ## simple-change db prune
 
-Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. On SQLite (sqlite:///path.db) it deletes the same rows by time in one transaction, then runs PRAGMA incremental_vacuum so the file shrinks. Without a database URL it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.
+Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005). Prints what it would drop and changes nothing unless given --yes. On Postgres it drops monthly partitions (never the DEFAULT ones, never row by row) in one transaction, for every org in the database, and must run as the migrate role, since DROP TABLE is DDL. On SQLite (sqlite:///path.db) it deletes the same rows by time in one transaction, then runs PRAGMA incremental_vacuum so the file shrinks. Without a database URL it prunes the default SQLite store, simplechange.db in the directory of --state; with --db jsonl it prunes the JSONL snapshot at --state the same way. Meant for a nightly schedule.
 
 ```bash
 SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simplechange simple-change db prune --yes
@@ -278,15 +279,38 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
   -cpuprofile string
     	write a pprof CPU profile to this file
   -db string
-    	database URL (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With either set, that database is pruned and --state is not read. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+    	database URL (postgres://... or sqlite:///path.db), or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the default SQLite store is pruned. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -months int
     	retention window in whole months for this run, overriding retention.months; 0 prunes nothing (default -1)
   -state string
-    	timeline snapshot file (JSONL) pruned when no database URL is set; --yes locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+    	state file: with no database URL the default store simplechange.db in its directory is pruned; with --db jsonl this JSONL snapshot is, and --yes locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
   -yes
     	drop: without it the command only prints what it would drop
+```
+
+## simple-change db import
+
+Copy a JSONL timeline snapshot (timeline.jsonl, the store of earlier versions) into the timeline store: its rows, raw records, dropped writes, STS sessions and coverage, a batch per transaction, coverage last. Run it once after upgrading. A re-run changes nothing: rows already stored with the same content are counted as unchanged, and sessions and coverage merge. The snapshot is only read; keep it as a backup or delete it once the import is checked. Without a database URL it writes the default store, simplechange.db in the snapshot's directory, creating it; a database named by URL must be migrated first.
+
+```bash
+simple-change db import --from .simple-change/timeline.jsonl
+```
+
+```text
+  -batch-size int
+    	entries written per transaction (an event with its rows, a dropped write, or up to this many sessions) (default 1000)
+  -config string
+    	config file (docs/config.md): the database keys tune the connection. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	store to write: postgres://... or sqlite:///path.db; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the default SQLite store beside --from. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -from string
+    	the JSONL timeline snapshot to read; the default store written is simplechange.db in its directory (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```
 
 ## simple-change backfill

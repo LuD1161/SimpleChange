@@ -122,7 +122,8 @@ func TestSecretHintsNeverLeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{state, tel, out} {
+	// The timeline is in the default SQLite store beside the state file.
+	for _, p := range []string{defaultDBPath(state), tel, out} {
 		b, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)

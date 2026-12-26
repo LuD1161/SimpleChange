@@ -159,7 +159,7 @@ func TestServeUsage(t *testing.T) {
 	if err := os.WriteFile(state, []byte("{\"schema\":\"other\"}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := sc(t, "serve", "--state", state, "--telemetry", filepath.Join(dir, "tel.jsonl")); r.code != 1 || !strings.Contains(r.stderr, "schema") {
+	if r := sc(t, "serve", "--db", "jsonl", "--state", state, "--telemetry", filepath.Join(dir, "tel.jsonl")); r.code != 1 || !strings.Contains(r.stderr, "schema") {
 		t.Errorf("damaged state: %d %q", r.code, r.stderr)
 	}
 	if r := sc(t, "serve", "--state", state, "--telemetry", filepath.Join(dir, "tel.jsonl"), "--org", "x", "extra"); r.code != 2 {

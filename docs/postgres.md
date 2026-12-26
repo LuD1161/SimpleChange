@@ -1,6 +1,6 @@
 # Postgres store
 
-SimpleChange can keep its state in Postgres ([ADR-0005](adr/0005-postgres-store.md)): connected AWS accounts, per-stream ingest cursors, the per-organisation store generation, and the timeline itself (rows, STS sessions and coverage). When a database URL is set, `timeline ingest`, `show`, `export`, `attribute`, `find` and `serve` read and write the timeline in Postgres; without one they use the JSONL snapshot (`.simple-change/timeline.jsonl`) as before. Both give the same results for the same inputs: the store tests run against both, and a test checks that exports and attribution are byte-identical. Postgres 15 or later is expected. A single-file alternative with the same tables and results is the [SQLite store](sqlite.md), selected by a `sqlite:` URL.
+SimpleChange can keep its state in Postgres ([ADR-0005](adr/0005-postgres-store.md)): connected AWS accounts, per-stream ingest cursors, the per-organisation store generation, and the timeline itself (rows, STS sessions and coverage). When a database URL is set, `timeline ingest`, `show`, `export`, `attribute`, `find` and `serve` read and write the timeline in Postgres; without one they use the default store, a SQLite file (`.simple-change/simplechange.db`, [docs/sqlite.md](sqlite.md)), and `--db jsonl` selects the JSONL snapshot (`.simple-change/timeline.jsonl`) of earlier versions. Both give the same results for the same inputs: the store tests run against both, and a test checks that exports and attribution are byte-identical. Postgres 15 or later is expected. A single-file alternative with the same tables and results is the [SQLite store](sqlite.md), selected by a `sqlite:` URL.
 
 ## The database URL
 
@@ -118,7 +118,7 @@ A later write to a dropped month creates its partition again. A process that ran
 
 Apart from `db prune`, every `timeline ingest` and store-mode `backfill` that finishes deletes, for its organisation, the rows of `sc_sts_sessions` that no stored change can use and that expired more than `--session-grace` (default 24h, config `retention.session_grace`) before the organisation's newest event. It runs in one transaction under the organisation's writer lock, as the runtime role (`DELETE` by primary key, in batches of 5,000), and bumps the generation when it deleted anything. Which sessions are kept, and why, is in [ADR-0015](adr/0015-prune-unused-sessions.md); the counts are in telemetry under `store.session_prune`. The sessions are derived from the trail, so reading the same files again restores them.
 
-Without a database URL, `db prune` applies the same retention to the JSONL snapshot at `--state` (same window, same session lag, same coverage trim), under the state lock.
+Without a database URL, `db prune` applies the same retention to the default SQLite store ([docs/sqlite.md](sqlite.md#retention)); with `--db jsonl`, to the JSONL snapshot at `--state` (same window, same session lag, same coverage trim), under the state lock.
 
 The run's telemetry line has a `prune` object: whether it applied, the window, row and session months dropped, rows, sessions, dropped writes and raw records removed, coverage intervals before and after with how many were merged, cut and dropped, and its duration ([telemetry.md](telemetry.md)).
 

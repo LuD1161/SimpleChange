@@ -145,7 +145,7 @@ func TestAttribute(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("not json\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := sc(t, "timeline", "attribute", "--state", bad, "--telemetry", "off"); r.code == 0 {
+	if r := sc(t, "timeline", "attribute", "--db", "jsonl", "--state", bad, "--telemetry", "off"); r.code == 0 {
 		t.Error("bad state accepted")
 	}
 	if r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--out", filepath.Join(owners, "x")); r.code == 0 {

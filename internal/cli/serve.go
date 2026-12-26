@@ -99,7 +99,7 @@ func runServe(e *env, o any) (err error) {
 		e.writeTelemetry(&opts.common, "", nil, nil, err)
 	}()
 	e.newStoreTel(&opts.common)
-	db, err := e.openDB(&opts.common)
+	db, err := e.openDB(&opts.common, openWrite)
 	if err != nil {
 		return err
 	}
