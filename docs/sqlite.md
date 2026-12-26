@@ -75,10 +75,38 @@ The same synthetic CloudTrail input ingested, attributed and exported on each st
 Input: `simple-events generate -n N --seed 6002 --start 2025-12-01T00:00:00Z --end 2026-12-01T00:00:00Z --sources aws=1 --per-scenario 3` with the 25 AWS scenarios of the attribution harness (1M: 149.6 MB gzip, sha256 `cc72fa8cce9077e4…`; 10M: 1.46 GB, `9495aef8db4c788c…`), then `timeline ingest`, `timeline attribute` and `timeline export` on each store, one after another on one machine (16 CPUs, 28 GiB, Linux 6.1). CPU and peak RSS are the `simple-change` process's own; Postgres's server CPU is not counted, and the server was a local test container with `fsync=off`. The JSONL snapshot and the SQLite file were on a local NVMe disk. Store size is the snapshot file, the SQLite file (WAL checkpointed at close), or `pg_database_size`. Binary: commit d2ae015 plus this change (binary sha256 `be8a29be18afb1f9`); the URL and file-mode checks added after the runs do not touch these paths.
 
 - **Memory stays flat on SQLite**: ingest peak 51 MiB at 1M and 61 MiB at 10M, against 173 and 710 MiB for the JSONL snapshot, which holds everything in memory.
-- **Ingest is slower than JSONL**: 43% at 1M, 26% at 10M, about the same as Postgres.
+- **Ingest was slower than JSONL** in these runs: 43% at 1M, 26% at 10M, about the same as Postgres. The change below removed the gap; see [Ingest speed](#ingest-speed).
 - **The file is larger than the snapshot**: indexes, and pages kept as free space for the next writes. Sessions are pruned at the end of each run, as on the other stores (330,728 of 334,773 at 10M, in 5.8 s).
 - **Telemetry costs nothing measurable**: six 1M SQLite ingests with telemetry on and six with it off had the same median wall time, 17.38 s against 17.39 s.
 - **On a slow disk a checkpoint can stall**: on a loaded spinning disk one WAL checkpoint `fsync` held a 1M ingest for minutes. Keep the file on a local SSD.
+
+## Ingest speed
+
+A CPU profile of a 1M SQLite ingest showed where the extra time went, against the same ingest on the JSONL store:
+
+- **Store writes ran on the reading goroutine**: about 2.4 s of a 16.7 s run, of which 0.8 s was commits (0.4 s of it WAL checkpoints), 1.2 s statements, and 0.6 s the session prune at the end. Reading and normalizing waited for every batch.
+- **The garbage collector ran five times as often**: 519 collections against 104. A database-backed ingest keeps a batch or two in memory, so its heap is small and the Go default (`GOGC=100`) collects it often; the JSONL store holds the whole timeline in memory, so its heap is large and collected rarely. The collector's work slowed the parse itself by about a third (JSON decoding 9.8 s against 7.3 s).
+
+Two changes, on every database store:
+
+- **One batch is written while the next is read.** At most one batch is in flight, so batches reach the store in read order. It is waited for before anything else touches the store (coverage, checkpoints, the end of each input, the end of the run) and before a failed read returns, and after a failed batch nothing more is written.
+- **A database-backed ingest sets the collector target to 400** for the run, unless the `GOGC` variable is set, which then wins. The run's telemetry records it as `store.gc_percent`, with the run's collections as `store.gc_cycles`.
+
+On the same machine and input, the 1M runs alternating the step-2 binary ("before") and this one ("after"), three times each:
+
+| Ingest | Before, median wall | After, median wall | Before, peak RSS | After, peak RSS |
+|---|---|---|---|---|
+| SQLite, 1M (3 runs each) | 17.08 s | **10.59 s** | 48 MiB | 70 MiB |
+| JSONL, 1M (3 runs each) | 10.55 s | 10.31 s | 173 MiB | 177 MiB |
+| SQLite, 10M (1 run each) | 144.9 s | **96.2 s** | 59 MiB | 103 MiB |
+| JSONL, 10M (1 run, after) | | 107.3 s | | 710 MiB |
+| Postgres, 10M (1 run each) | 129.6 s | 92.1 s | 48 MiB | 86 MiB |
+
+- SQLite ingest is now as fast as JSONL at 1M (10.59 s against 10.31 s) and 10% faster at 10M (96.2 s against 107.3 s). Peak memory stays far below the JSONL store's, but grows by about 20 MiB at 1M and 40 MiB at 10M for the less frequent collections.
+- Each change alone, one 1M SQLite run each: the overlapped write gave 13.0 s, the collector target alone 13.5 s, both together 10.5 s.
+- Postgres gains from the same two changes. Its "before" figure is from the step-2 run on an earlier day, and its test container runs with `fsync=off`.
+- Attribution and export outputs stay byte-identical on all three stores at 1M and 10M, with the same sha256 as before the change (1M `b8644aa1…` and `4fe32db8…`, 10M `c85f1305…` and `cdaa1982…`).
+- The before and after runs used one input (seed 6002 as above). The machine was slower that day than for the table above: the step-2 binary took 17.1 s at 1M, not 14.2 s. Binaries: step 2 at 7d98340 (sha256 `d170b3bb8c6d2601`) and this change (`7c6ac42e57410185`). The two review fixes made after the runs only change when the first-row time and `gc_cycles` are read.
 
 ## Tests
 

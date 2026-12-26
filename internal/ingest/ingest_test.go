@@ -13,7 +13,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/normalize"
@@ -659,4 +662,116 @@ type namedFail struct{ *store.Memory }
 
 func (namedFail) ReplaceEvents(_ context.Context, b []store.EventBatch) ([]store.Result, error) {
 	return nil, &store.EventError{EventID: b[0].Key.EventID, Err: errors.New("down")}
+}
+
+// orderStore records every ReplaceEvents call, checks that no two overlap,
+// and fails call failAt (1-based; 0 never fails).
+type orderStore struct {
+	*store.Memory
+	mu      sync.Mutex
+	active  atomic.Int32
+	calls   int
+	failAt  int
+	keys    []string
+	overlap bool
+}
+
+func (s *orderStore) ReplaceEvents(ctx context.Context, b []store.EventBatch) ([]store.Result, error) {
+	if s.active.Add(1) != 1 {
+		s.overlap = true
+	}
+	defer s.active.Add(-1)
+	s.mu.Lock()
+	s.calls++
+	n := s.calls
+	s.mu.Unlock()
+	if n == s.failAt {
+		return nil, errors.New("down")
+	}
+	for i := range b {
+		s.keys = append(s.keys, b[i].Key.EventID)
+	}
+	return s.Memory.ReplaceEvents(ctx, b)
+}
+
+// A batch is written while the next is read (flushAsync), but batches still
+// reach the store one at a time and in read order, and after a failed batch
+// nothing more is written: the read stops at the next full batch with the
+// store's error, as when every flush waited.
+func TestFlushOverlapKeepsOrderAndStopsOnError(t *testing.T) {
+	data := corpusT(t)
+	n := &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill}
+	run := func(size, failAt int) (*orderStore, error) {
+		s := &orderStore{Memory: store.NewMemory(), failAt: failAt}
+		r := New(Options{Normalizer: n, Store: s, Now: func() time.Time { return now }, BatchSize: size})
+		err := r.JSONL(ctx, bytes.NewReader(data), "corpus")
+		if err == nil {
+			err = r.Finish(ctx)
+		}
+		return s, err
+	}
+	whole, err := run(1<<30, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	small, err := run(3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if small.overlap {
+		t.Error("two ReplaceEvents calls ran at once")
+	}
+	if small.calls < 10 || !slices.Equal(small.keys, whole.keys) {
+		t.Errorf("batches of 3: %d calls, events in a different order than one batch", small.calls)
+	}
+	failed, err := run(3, 4)
+	if err == nil || !strings.Contains(err.Error(), "down") {
+		t.Fatalf("failed batch: err %v", err)
+	}
+	if failed.calls != 4 {
+		t.Errorf("after the 4th batch failed, %d calls were made", failed.calls)
+	}
+	if want := small.keys[:len(failed.keys)]; !slices.Equal(failed.keys, want) {
+		t.Error("batches before the failure differ")
+	}
+}
+
+// slowStore holds ReplaceEvents until release is closed, then marks it
+// finished.
+type slowStore struct {
+	*store.Memory
+	release  chan struct{}
+	finished atomic.Bool
+}
+
+func (s *slowStore) ReplaceEvents(ctx context.Context, b []store.EventBatch) ([]store.Result, error) {
+	<-s.release
+	time.Sleep(10 * time.Millisecond)
+	res, err := s.Memory.ReplaceEvents(ctx, b)
+	s.finished.Store(true)
+	return res, err
+}
+
+// An input that fails part-way returns only once the batch in flight is
+// written, so nothing writes to the store after the run has returned.
+func TestReadErrorWaitsForBatchInFlight(t *testing.T) {
+	s := &slowStore{Memory: store.NewMemory(), release: make(chan struct{})}
+	n := &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill}
+	r := New(Options{Normalizer: n, Store: s, Now: func() time.Time { return now }, BatchSize: 1})
+	readErr := errors.New("read failed")
+	in := io.MultiReader(strings.NewReader(create+"\n"), iotest.ErrReader(readErr))
+	done := make(chan error, 1)
+	go func() { done <- r.JSONL(ctx, in, "x") }()
+	select {
+	case err := <-done:
+		t.Fatalf("returned with the batch still held: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(s.release)
+	if err := <-done; !errors.Is(err, readErr) {
+		t.Fatalf("err %v, want the read error", err)
+	}
+	if !s.finished.Load() {
+		t.Error("JSONL returned before the batch in flight was written")
+	}
 }

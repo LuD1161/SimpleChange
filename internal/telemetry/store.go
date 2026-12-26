@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"math/bits"
+	"runtime/metrics"
 	"sync/atomic"
 	"time"
 )
@@ -24,6 +25,21 @@ type Store struct {
 	EntityReads atomic.Uint64 // EntityRows calls
 	readSumUS   atomic.Uint64
 	readLat     [latBuckets]atomic.Uint64
+	// GCPercent is the garbage collector target the command ran with when
+	// it set one (ingest on a database: cli.ingestGCPercent), 0 when it
+	// left the Go default or the GOGC variable in charge.
+	GCPercent atomic.Int64
+	gcBase    atomic.Uint64 // collections completed before SetGCPercent
+}
+
+// SetGCPercent records the collector target a command set, and the
+// collections completed so far, so gc_cycles counts only the run's own.
+func (s *Store) SetGCPercent(p int) {
+	if s == nil {
+		return
+	}
+	s.gcBase.Store(gcCycles())
+	s.GCPercent.Store(int64(p))
 }
 
 func latBucket(d time.Duration) (uint64, int) {
@@ -72,12 +88,28 @@ func (s *Store) Snapshot() map[string]any {
 		}
 		return out
 	}
-	return map[string]any{
+	out := map[string]any{
 		"batches": s.Batches.Load(), "batch_rows": s.BatchRows.Load(),
 		"batch_latency_us_sum": s.batchSumUS.Load(), "batch_latency_us_histogram": hist(&s.batchLat),
 		"entity_reads": s.EntityReads.Load(), "entity_read_latency_us_sum": s.readSumUS.Load(),
 		"entity_read_latency_us_histogram": hist(&s.readLat),
 	}
+	if p := s.GCPercent.Load(); p != 0 {
+		out["gc_percent"] = p
+		out["gc_cycles"] = gcCycles() - s.gcBase.Load()
+	}
+	return out
+}
+
+// gcCycles is the number of completed garbage collections so far. Read once,
+// when the summary is written.
+func gcCycles() uint64 {
+	sample := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(sample)
+	if sample[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return sample[0].Value.Uint64()
 }
 
 // StoreFields documents the store counters, for docs/telemetry.md.
@@ -88,6 +120,8 @@ func StoreFields() [][2]string {
 		{"store.batch_latency_us_histogram.<le>", "Batches by time to apply and commit, in the power-of-two microsecond buckets serve uses (lt_1, lt_2, ... ge_67108864)."},
 		{"store.batch_latency_us_sum", "Total batch time in microseconds."},
 		{"store.entity_reads", "EntityRows calls (one entity's rows)."},
+		{"store.gc_percent", "Garbage collector target (GOGC) the ingest ran with, when it set one: a database-backed ingest keeps a small heap, so it collects less often than the Go default unless GOGC is set. Absent otherwise."},
+		{"store.gc_cycles", "Garbage collections completed from the moment the command set store.gc_percent until the summary was written."},
 		{"store.entity_read_latency_us_histogram.<le>", "EntityRows calls by latency, power-of-two microsecond buckets."},
 		{"store.entity_read_latency_us_sum", "Total EntityRows time in microseconds."},
 		{"store.session_prune.before", "Ingest and store-mode backfill: the org's STS sessions before the end-of-run prune (docs/adr/0015-prune-unused-sessions.md)."},
