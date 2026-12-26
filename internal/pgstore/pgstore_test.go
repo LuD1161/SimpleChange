@@ -7,9 +7,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/store/storetest"
 )
 
 const (
@@ -226,131 +228,58 @@ func TestRuntimeRoleHasNoDDL(t *testing.T) {
 	}
 }
 
-func TestAccounts(t *testing.T) {
+// The shared cursor, account and generation suites (storetest), run as
+// the runtime role; the checks below them are Postgres-only: the unique
+// key holds for any writer, and the counters are recorded.
+func TestSharedCursorsAccountsGeneration(t *testing.T) {
+	storetest.RunCursors(t, func(t *testing.T) storetest.CursorStore { d, _ := migrated(t); return d })
+	storetest.RunAccounts(t, func(t *testing.T) store.Accounts { d, _ := migrated(t); return d })
+	storetest.RunGeneration(t, func(t *testing.T) storetest.GenerationStore { d, _ := migrated(t); return d })
+}
+
+func TestAccountsUniqueAndCounted(t *testing.T) {
 	d, _ := migrated(t)
 	ctx := context.Background()
-	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	a := account(org, acct, "us-west-2", "us-east-1", "us-west-2")
-	a.ConnectedAt = first
-	if ins, err := d.UpsertAccount(ctx, a); err != nil || !ins {
-		t.Fatalf("insert: %v %v", ins, err)
-	}
-	a.Regions, a.ConnectedAt = []string{"eu-central-1"}, first.Add(time.Hour)
-	a.ExternalID = "ext-00000000-0000-4000-8000-000000000002"
-	if ins, err := d.UpsertAccount(ctx, a); err != nil || ins {
-		t.Fatalf("update: %v %v", ins, err)
-	}
-	if _, err := d.UpsertAccount(ctx, account(org, acct2)); err != nil {
+	a := account(org, acct, "us-east-1")
+	if _, err := d.UpsertAccount(ctx, a); err != nil {
 		t.Fatal(err)
-	}
-	// The same account id under another organisation is another row.
-	if ins, err := d.UpsertAccount(ctx, account(orgB, acct, "us-east-1")); err != nil || !ins {
-		t.Fatalf("other org: %v %v", ins, err)
-	}
-	got, err := d.Accounts(ctx, org)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].AccountID != acct || got[1].AccountID != acct2 {
-		t.Fatalf("org a: %+v", got)
-	}
-	g := got[0]
-	if !slices.Equal(g.Regions, []string{"eu-central-1"}) || !g.ConnectedAt.Equal(first) || g.ExternalID != a.ExternalID || g.OrgID != org {
-		t.Errorf("update kept the wrong fields: %+v", g)
-	}
-	if len(got[1].Regions) != 0 || got[1].Regions == nil {
-		t.Errorf("no regions should read as an empty list: %#v", got[1].Regions)
-	}
-	b, err := d.Accounts(ctx, orgB)
-	if err != nil || len(b) != 1 || !slices.Equal(b[0].Regions, []string{"us-east-1"}) {
-		t.Errorf("org b: %+v %v", b, err)
-	}
-	if none, err := d.Accounts(ctx, "org-none"); err != nil || len(none) != 0 {
-		t.Errorf("unknown org: %+v %v", none, err)
 	}
 	// unique (org_id, account_id) holds for any writer, not only the upsert.
-	_, err = d.pool.Exec(ctx, `INSERT INTO sc_aws_accounts (org_id, account_id, role_arn, external_id, connected_at) VALUES ($1, $2, $3, 'x', now())`, org, acct, a.RoleARN)
+	_, err := d.pool.Exec(ctx, `INSERT INTO sc_aws_accounts (org_id, account_id, role_arn, external_id, connected_at) VALUES ($1, $2, $3, 'x', now())`, org, acct, a.RoleARN)
 	if sqlState(err) != "23505" { // unique_violation
 		t.Errorf("duplicate (org_id, account_id): %v, want a unique violation", err)
 	}
-	// A zero ConnectedAt is the time of the call.
-	before := time.Now().Add(-time.Minute)
-	if _, err := d.UpsertAccount(ctx, account("org-c", acct)); err != nil {
-		t.Fatal(err)
-	}
-	if c, _ := d.Accounts(ctx, "org-c"); len(c) != 1 || c[0].ConnectedAt.Before(before) {
-		t.Errorf("default connected_at: %+v", c)
+	if d.tel.Snapshot()["account_upserts"] != uint64(1) {
+		t.Errorf("telemetry %v", d.tel.Snapshot())
 	}
 }
 
-func TestCursors(t *testing.T) {
+func TestCursorsAndGenerationCounted(t *testing.T) {
 	d, _ := migrated(t)
 	ctx := context.Background()
 	scope, _ := Scope(acct, "us-east-1", "management")
 	scope2, _ := Scope(acct, "eu-west-1", "data")
-	if _, ok, err := d.GetCursor(ctx, org, src, scope); err != nil || ok {
-		t.Fatalf("missing cursor: %v %v", ok, err)
-	}
-	at := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	c := Cursor{OrgID: org, Source: src, Scope: scope, Cursor: `{"next_token":"page-2"}`, UpdatedAt: at}
-	if err := d.SaveCursor(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	c.Cursor, c.LastError, c.UpdatedAt = `{"next_token":"page-3"}`, "ThrottlingException: rate exceeded", at.Add(time.Minute)
-	if err := d.SaveCursor(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	got, ok, err := d.GetCursor(ctx, org, src, scope)
-	if err != nil || !ok || got.Cursor != c.Cursor || got.LastError != c.LastError || !got.UpdatedAt.Equal(c.UpdatedAt) || got.Scope != scope {
-		t.Fatalf("get: %+v %v %v", got, ok, err)
-	}
-	if err := d.SaveCursor(ctx, Cursor{OrgID: org, Source: src, Scope: scope2, Cursor: "t0"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.SaveCursor(ctx, Cursor{OrgID: orgB, Source: src, Scope: scope, Cursor: "b"}); err != nil {
-		t.Fatal(err)
-	}
-	list, err := d.Cursors(ctx, org, src)
-	if err != nil || len(list) != 2 || list[0].Scope != scope2 || list[1].Scope != scope || list[0].UpdatedAt.IsZero() {
-		t.Errorf("org a cursors: %+v %v", list, err)
-	}
-	if b, _, _ := d.GetCursor(ctx, orgB, src, scope); b.Cursor != "b" {
-		t.Errorf("org b cursor: %+v", b)
-	}
-	for _, bad := range []Cursor{{Source: src, Scope: scope}, {OrgID: org, Source: src, Scope: acct + "/us-east-1"}, {OrgID: org, Source: src, Scope: "x/us-east-1/data"}} {
-		if err := d.SaveCursor(ctx, bad); err == nil {
-			t.Errorf("%+v accepted", bad)
+	for _, c := range []Cursor{{OrgID: org, Source: src, Scope: scope, Cursor: "a"}, {OrgID: org, Source: src, Scope: scope, Cursor: "b"},
+		{OrgID: org, Source: src, Scope: scope2, Cursor: "c"}} {
+		if err := d.SaveCursor(ctx, c); err != nil {
+			t.Fatal(err)
 		}
+	}
+	for range 3 {
+		if _, err := d.BumpGeneration(ctx, org); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.BumpGeneration(ctx, orgB); err != nil {
+		t.Fatal(err)
 	}
 	snap := d.tel.Snapshot()
 	saves := snap["cursor_saves"].(map[string]uint64)
-	if saves[scope] != 3 || saves[scope2] != 1 || snap["cursor_save_errors"] != uint64(0) {
-		t.Errorf("cursor telemetry %v", snap)
+	if saves[scope] != 2 || saves[scope2] != 1 || snap["cursor_save_errors"] != uint64(0) || snap["generation_bumps"] != uint64(4) {
+		t.Errorf("telemetry %v", snap)
 	}
-}
-
-func TestGeneration(t *testing.T) {
-	d, _ := migrated(t)
-	ctx := context.Background()
-	if g, err := d.Generation(ctx, org); err != nil || g != 0 {
-		t.Fatalf("before any write: %d %v", g, err)
-	}
-	for want := int64(1); want <= 3; want++ {
-		if g, err := d.BumpGeneration(ctx, org); err != nil || g != want {
-			t.Fatalf("bump: %d %v, want %d", g, err, want)
-		}
-	}
-	if g, _ := d.BumpGeneration(ctx, orgB); g != 1 {
-		t.Errorf("org b starts at 1, got %d", g)
-	}
-	if g, err := d.Generation(ctx, org); err != nil || g != 3 {
-		t.Errorf("read: %d %v", g, err)
-	}
-	if _, err := d.BumpGeneration(ctx, ""); err == nil {
-		t.Error("empty org accepted")
-	}
-	if d.tel.Snapshot()["generation_bumps"] != uint64(4) {
-		t.Errorf("telemetry %v", d.tel.Snapshot())
+	if g, err := d.TotalGeneration(ctx); err != nil || g != 4 {
+		t.Errorf("total generation %d %v", g, err)
 	}
 }
 
