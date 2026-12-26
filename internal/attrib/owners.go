@@ -57,7 +57,7 @@ func ownerOf(raw json.RawMessage) (string, bool) {
 // OwnersFromTimeline reads owner tags from the IAM users created in the
 // timeline (CreateUser carries the user's tags). A user created before the
 // window read has no row; give its owner with LoadOwners.
-func OwnersFromTimeline(ctx context.Context, st store.Store, org string) (OwnerMap, error) {
+func OwnersFromTimeline(ctx context.Context, st store.Timeline, org string) (OwnerMap, error) {
 	out := OwnerMap{}
 	subjects, err := st.Subjects(ctx, org)
 	if err != nil {

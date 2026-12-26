@@ -3,40 +3,16 @@ package pgstore
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Cursor is where a reader of one stream stopped, so an interrupted read
-// resumes there instead of starting over.
-type Cursor struct {
-	OrgID  string
-	Source string // the rows' source id, such as aws.cloudtrail
-	Scope  string // Scope(account, region, event class)
-	// Cursor is opaque to the store: a page token, a time window, or both
-	// encoded as the reader likes.
-	Cursor    string
-	UpdatedAt time.Time
-	// LastError is why the last read stopped; empty when it did not fail.
-	LastError string
-}
-
-func (c *Cursor) validate() error {
-	if c.OrgID == "" || c.Source == "" {
-		return errors.New("cursor: org id and source are required")
-	}
-	p := strings.Split(c.Scope, "/")
-	if len(p) != 3 {
-		return fmt.Errorf("cursor: scope %q: want <account>/<region>/<event class>", c.Scope)
-	}
-	_, err := Scope(p[0], p[1], p[2])
-	return err
-}
+// Cursor is where a reader of one stream stopped (store.Cursor).
+type Cursor = store.Cursor
 
 // Querier is what the store's statements run on. Both *pgxpool.Pool and
 // pgx.Tx satisfy it, so the cursor and generation SQL lives in one place
@@ -94,7 +70,7 @@ func (d *DB) SaveCursor(ctx context.Context, c Cursor) error {
 // counts the statement when it succeeds; a later rollback of the
 // transaction does not take the count back.
 func (d *DB) SaveCursorTx(ctx context.Context, q Querier, c Cursor) error {
-	if err := c.validate(); err != nil {
+	if err := c.Validate(); err != nil {
 		return err
 	}
 	at := c.UpdatedAt

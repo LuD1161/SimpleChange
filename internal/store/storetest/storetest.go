@@ -26,6 +26,10 @@ type Open func(t *testing.T) store.Store
 type Options struct {
 	// Bulk is the event count of the insert-twice test (10,000 when 0).
 	Bulk int
+	// NoConcurrency skips the tests that race readers against writers. It
+	// is for a test wrapper whose every read reloads the whole store, which
+	// makes those tests slow without testing the backend's own locking.
+	NoConcurrency bool
 }
 
 // Run runs every shared test against the backend open returns.
@@ -47,6 +51,8 @@ func Run(t *testing.T, open Open, o Options) {
 		{"Sessions", testSessions},
 		{"SessionsCallerSliceStable", testSessionsCallerSliceStable},
 		{"SessionsByARN", testSessionsByARN},
+		{"SessionsByKeyWindow", testSessionsByKeyWindow},
+		{"SessionRoles", testSessionRoles},
 		{"RowRoundTrip", testRowRoundTrip},
 		{"BatchMatchesOneByOne", testBatchMatchesOneByOne},
 		{"BatchAllOrNothing", testBatchAllOrNothing},
@@ -58,6 +64,9 @@ func Run(t *testing.T, open Open, o Options) {
 		{"RawRecords", testRawRecords},
 	}
 	for _, tc := range tests {
+		if o.NoConcurrency && (tc.name == "ConcurrentUse" || tc.name == "TwoWritersNewerWins") {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) { tc.fn(t, open(t)) })
 	}
 }

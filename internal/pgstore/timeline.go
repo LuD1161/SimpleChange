@@ -20,7 +20,13 @@ import (
 // DB is also the timeline store: the same interface as the JSONL-backed
 // store.Memory, with the same results for the same inputs (the shared
 // store tests run against both).
-var _ store.Store = (*DB)(nil)
+// The Postgres store implements every part of ADR-0006's store interface.
+var (
+	_ store.Store      = (*DB)(nil)
+	_ store.Cursors    = (*DB)(nil)
+	_ store.Accounts   = (*DB)(nil)
+	_ store.Generation = (*DB)(nil)
+)
 
 // maxTxRetries bounds how often a batch transaction is run again after a
 // serialization failure or a deadlock. One writer per organisation
@@ -213,7 +219,7 @@ func (d *DB) ReplaceEvents(ctx context.Context, batch []store.EventBatch) ([]sto
 // empty batch still advances the cursor, so a page that normalized to nothing
 // records its progress.
 func (d *DB) ReplaceEventsCursor(ctx context.Context, batch []store.EventBatch, cur Cursor) ([]store.Result, error) {
-	if err := cur.validate(); err != nil {
+	if err := cur.Validate(); err != nil {
 		return nil, err
 	}
 	if len(batch) == 0 {
