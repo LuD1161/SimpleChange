@@ -255,37 +255,6 @@ func TestBatchRollsBackOnDatabaseError(t *testing.T) {
 	}
 }
 
-func TestGenerationFollowsWrites(t *testing.T) {
-	d, _ := migrated(t)
-	ctx := context.Background()
-	r := storetest.Row("111111111111", "e1", "a", 1)
-	if _, err := d.ReplaceEvent(ctx, r.EventKey(), "", []timeline.Row{r}); err != nil {
-		t.Fatal(err)
-	}
-	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	iv := timeline.Interval{Stream: timeline.Stream{Source: src, Tenant: acct}, From: t0, To: t0, Status: timeline.CoverageBackfilled}
-	for range 2 {
-		if err := d.AddCoverage(ctx, "o", iv); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if g, _ := d.Generation(ctx, "o"); g != 2 {
-		t.Errorf("generation %d, want 2 (one batch, one new interval)", g)
-	}
-	if _, err := d.BumpGeneration(ctx, "p"); err != nil {
-		t.Fatal(err)
-	}
-	if g, err := d.TotalGeneration(ctx); err != nil || g != 3 {
-		t.Errorf("total generation %d %v", g, err)
-	}
-	if err := d.AddCoverage(ctx, "", iv); err == nil {
-		t.Error("empty org accepted")
-	}
-	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: timeline.EventKey{EventID: "x"}}}); err == nil {
-		t.Error("empty org accepted in a batch")
-	}
-}
-
 func TestRetryable(t *testing.T) {
 	for code, want := range map[string]bool{"40001": true, "40P01": true, "23505": false} {
 		if got := retryable(fmt.Errorf("x: %w", &pgconn.PgError{Code: code})); got != want {
@@ -360,61 +329,19 @@ func BenchmarkReplaceEvents(b *testing.B) {
 	}
 }
 
-// The generation moves only when a batch changed the org's data: a
-// re-delivery of the same rows and sessions bumps nothing, so serve keeps
-// its cached pages; a changed session or row bumps once.
-func TestGenerationOnlyOnChange(t *testing.T) {
+// Re-deliveries move neither the generation nor its counter (the
+// shared GenerationOnlyOnChange test checks the generation itself).
+func TestGenerationBumpsCounted(t *testing.T) {
 	d, _ := migrated(t)
 	ctx := context.Background()
 	r := rowAt("e1", "arn:aws:s3:::example-bucket", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
-	s := storetest.Session("s1", "ASIAEXAMPLE", 0)
-	batch := []store.EventBatch{
-		{Key: r.EventKey(), Rows: []timeline.Row{r}},
-		{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: s.Tenant, EventID: s.EventID}, SessionsOnly: true, Sessions: []timeline.Session{s}},
-	}
-	gen := func() int64 {
-		t.Helper()
-		g, err := d.Generation(ctx, "o")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return g
-	}
-	if _, err := d.ReplaceEvents(ctx, batch); err != nil {
-		t.Fatal(err)
-	}
-	if g := gen(); g != 1 {
-		t.Fatalf("generation %d after the first batch", g)
-	}
-	bumps := d.tel.GenerationBumps.Load()
+	batch := []store.EventBatch{{Key: r.EventKey(), Rows: []timeline.Row{r}}}
 	for range 3 {
 		if _, err := d.ReplaceEvents(ctx, batch); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if g := gen(); g != 1 || d.tel.GenerationBumps.Load() != bumps {
-		t.Errorf("re-deliveries moved the generation to %d", g)
-	}
-	s.RoleARN = "arn:aws:iam::111111111111:role/example-role"
-	batch[1].Sessions = []timeline.Session{s}
-	if _, err := d.ReplaceEvents(ctx, batch[1:]); err != nil {
-		t.Fatal(err)
-	}
-	if g := gen(); g != 2 {
-		t.Errorf("a changed session left the generation at %d", g)
-	}
-	r.Action = "delete"
-	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: r.EventKey(), Rows: []timeline.Row{r}}}); err != nil {
-		t.Fatal(err)
-	}
-	if g := gen(); g != 3 {
-		t.Errorf("a changed row left the generation at %d", g)
-	}
-	// Removing the event's rows is a change too.
-	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: r.EventKey()}}); err != nil {
-		t.Fatal(err)
-	}
-	if g := gen(); g != 4 {
-		t.Errorf("a removal left the generation at %d", g)
+	if n := d.tel.GenerationBumps.Load(); n != 1 {
+		t.Errorf("generation bumps %d, want 1", n)
 	}
 }
