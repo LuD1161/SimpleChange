@@ -199,6 +199,7 @@ func runBackfill(e *env, o any) (err error) {
 		if kerr != nil {
 			return kerr
 		}
+		normTel.TrackIgnored(e.rules.IgnoredNames())
 		n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: timeline.ModeBackfill, Tel: normTel, Hinter: secret.NewHinter(key)}
 		bs := newBackfillStore(db, n, opts.org, e.now, e.storeTel)
 		var runErr error

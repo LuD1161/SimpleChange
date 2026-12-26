@@ -43,6 +43,16 @@ type Normalizer struct {
 	Hinter *secret.Hinter
 }
 
+// ignored reports whether the call is on the ignore list, counting it by
+// name when it is.
+func (n *Normalizer) ignored(eventSource, eventName string) bool {
+	i, ok := n.Rules.IgnoredIndex(eventSource, eventName)
+	if ok {
+		n.Tel.Ignored(i)
+	}
+	return ok
+}
+
 // Normalize returns the rows for one record. observedAt is when we ingested
 // it; rawRef points at the raw record.
 func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt time.Time) ([]timeline.Row, Result) {
@@ -69,10 +79,7 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 			tel.EventsReadOnlyByName.Add(1)
 		}
 		return nil, ReadOnly
-	case rule == nil && n.Rules.IsIgnored(rec.EventSource, rec.EventName):
-		if tel != nil {
-			tel.EventsIgnored.Add(1)
-		}
+	case rule == nil && n.ignored(rec.EventSource, rec.EventName):
 		return nil, Ignored
 	case rule == nil:
 		tel.Unclassified(rec.EventSource, rec.EventName, rec.ReadOnly == nil)

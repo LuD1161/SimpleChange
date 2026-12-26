@@ -53,17 +53,24 @@ func TestInvalid(t *testing.T) {
 		`{"terraform":{"states":[{"source":"a","accounts":["1"]}]}}`: "12 digits",
 		`[`:                             "unexpected EOF",
 		`{"database":{"max_conns":-1}}`: "max_conns",
-		`{"database":{"connect_timeout":"soon"}}`:         "connect_timeout",
-		`{"database":{"migrate_lock_timeout":"-1s"}}`:     "must be positive",
-		`{"database":{"runtime_role":"x; DROP TABLE y"}}`: "runtime_role",
-		`{"retention":{"session_grace":"0s"}}`:            "session_grace",
-		`{"retention":{"session_grace":"a day"}}`:         "session_grace",
+		`{"database":{"connect_timeout":"soon"}}`:                                                             "connect_timeout",
+		`{"database":{"migrate_lock_timeout":"-1s"}}`:                                                         "must be positive",
+		`{"database":{"runtime_role":"x; DROP TABLE y"}}`:                                                     "runtime_role",
+		`{"retention":{"session_grace":"0s"}}`:                                                                "session_grace",
+		`{"retention":{"session_grace":"a day"}}`:                                                             "session_grace",
+		`{"ignored_calls":{"add":[{"event_source":"states","event_name":"StartExecution"}]}}`:                 "event_source",
+		`{"ignored_calls":{"add":[{"event_source":"states.amazonaws.com","event_name":"Start Execution"}]}}`:  "event_name",
+		`{"ignored_calls":{"add":[{"event_source":"states.amazonaws.com","event_name":""}]}}`:                 "event_name",
+		`{"ignored_calls":{"keep":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage","why":"x"}]}}`: "only read for added",
+		`{"ignored_calls":{"add":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage"}],"keep":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage"}]}}`: "already listed in ignored_calls.add",
+		`{"ignored_calls":{"add":[{"event_source":"ecr.amazonaws.com","event_name":"PutImage"},{"event_source":"ecr.amazonaws.com","event_name":"PutImage"}]}}`:          "already listed",
+		`{"ignored_calls":{"drop":[]}}`: "unknown field",
 	} {
 		if _, err := Load(write(t, body), true); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 11 {
+	if len(Fields()) != 13 {
 		t.Error("fields")
 	}
 }
@@ -134,5 +141,17 @@ func TestUpdateCheckAllowed(t *testing.T) {
 	var cfg Config
 	if err := Parse(strings.NewReader(`{"update_check": false}`), &cfg); err != nil || cfg.UpdateCheck == nil || *cfg.UpdateCheck {
 		t.Errorf("parse: %+v %v", cfg.UpdateCheck, err)
+	}
+}
+
+func TestIgnoredCallsExample(t *testing.T) {
+	c, err := Load(write(t, Example), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ic := c.IgnoredCalls
+	if len(ic.Add) != 1 || ic.Add[0].EventSource != "states.amazonaws.com" || ic.Add[0].EventName != "StartExecution" || ic.Add[0].Why == "" ||
+		len(ic.Keep) != 1 || ic.Keep[0].EventName != "CompleteLayerUpload" {
+		t.Errorf("example ignored_calls: %+v", ic)
 	}
 }

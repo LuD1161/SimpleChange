@@ -459,6 +459,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func(
 		}
 		defer func() { pprof.StopCPUProfile(); _ = f.Close() }()
 	}
+	if err := e.applyIgnoredCalls(c); err != nil {
+		_, _ = fmt.Fprintf(stderr, "simple-change %s: %v\n", cmd.Name, err)
+		return 1
+	}
 	pending := startUpdateCheck(e, c)
 	defer pending.Finish()
 	if cmd.Name == "serve" {
@@ -510,6 +514,26 @@ func commonOf(o any) *common {
 		return &v.common
 	}
 	panic("cli: unknown options type")
+}
+
+// applyIgnoredCalls applies the config file's ignored_calls keys to the
+// rule set, so ingest leaves out what the deployment asked and serve lists
+// the same calls as not stored. A note (a call added that is already
+// ignored, or kept that is not) is a warning, not an error.
+func (e *env) applyIgnoredCalls(c *common) error {
+	cfg, err := loadConfig(c.config)
+	if err != nil {
+		return err
+	}
+	rs, notes, err := e.rules.WithIgnored(cfg.IgnoredCalls.Add, cfg.IgnoredCalls.Keep)
+	if err != nil {
+		return fmt.Errorf("config %s: %w", c.config, err)
+	}
+	for _, n := range notes {
+		e.log.Warn(n, "config", c.config)
+	}
+	e.rules = rs
+	return nil
 }
 
 // loadConfig reads the config file: a missing default file is an empty
@@ -714,6 +738,7 @@ func runIngest(e *env, o any) (err error) {
 	if err != nil {
 		return err
 	}
+	tel.TrackIgnored(e.rules.IgnoredNames())
 	n := &normalize.Normalizer{Rules: e.rules, Org: opts.org, Mode: mode, Tel: tel, Hinter: secret.NewHinter(key)}
 	r := ingest.New(ingest.Options{Normalizer: n, Store: store.Instrumented(st, e.storeTel), Now: e.now, Log: e.log,
 		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel})
@@ -722,9 +747,8 @@ func runIngest(e *env, o any) (err error) {
 		cp = &ingest.Checkpoints{Every: opts.checkpoint, Records: opts.checkpointRecs, Grace: opts.lateGrace,
 			Save: save, Stop: e.ctx.Done()}
 	}
-	err = ingestAll(e, r, source.Counted(inputs, e.sourceTel), cp)
+	err = ingestAll(e, r, source.Counted(inputs, e.sourceTel), cp, save)
 	if errors.Is(err, ingest.ErrInterrupted) {
-		// The last checkpoint is saved already; nothing after it is claimed.
 		where := opts.state
 		switch {
 		case e.defaultStore:
@@ -732,7 +756,7 @@ func runIngest(e *env, o any) (err error) {
 		case db != nil:
 			where = "the database"
 		}
-		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, where)
+		return interruptedError(err, where, db != nil)
 	}
 	if err == nil {
 		// Before the save, so the snapshot written is the pruned one.
@@ -761,8 +785,23 @@ func runIngest(e *env, o any) (err error) {
 			tel.RecordsRead.Load(), tel.EventsRead.Load(), tel.RowsWritten.Load(), tel.RowsDeduplicated.Load(),
 			tel.EventsUnclassified.Load(), tel.EventsNoRule.Load(), tel.EventsIgnored.Load(), tel.RecordsNotCloudTrail.Load(), tel.RecordsMalformed.Load(), tel.EventsFailedNoSubject.Load(),
 			tel.EventsDropped.Load())
+		printIgnored(e.stderr, tel)
 	}
 	return nil
+}
+
+// printIgnored lists the ignored calls by name after the run's summary
+// line, so what the ignore list left out stays visible.
+func printIgnored(w io.Writer, tel *telemetry.Ingest) {
+	counts := tel.IgnoredCounts()
+	if len(counts) == 0 {
+		return
+	}
+	parts := make([]string, len(counts))
+	for i, c := range counts {
+		parts[i] = fmt.Sprintf("%s %d", c.Name, c.Count)
+	}
+	_, _ = fmt.Fprintf(w, "simple-change: ignored as noise, by call: %s (change the list with ignored_calls in the config file)\n", strings.Join(parts, ", "))
 }
 
 // ingestAll reads every input of src, then finishes the run. With the
@@ -772,12 +811,99 @@ func runIngest(e *env, o any) (err error) {
 // input. Stdin counts as one input like a file. With cp, stdin is read with
 // checkpoints, and Ctrl-C (the cancelled context) ends it with a last
 // checkpoint instead of discarding it.
-func ingestAll(e *env, r *ingest.Run, src source.Source, cp *ingest.Checkpoints) error {
-	if err := src.Read(e.ctx, r.Consumer(cp)); err != nil {
-		return err
+//
+// Ctrl-C often ends the writer of a pipe too, so stdin reaches its end
+// before the read sees the stop. Every input was then read whole: the run
+// is finished and saved as if it had not been stopped (Finish must not see
+// the cancelled context, or its store calls fail half-way), and the error
+// still says the run was interrupted, so the exit code is 130. An error
+// from a read the stop cut off is reported as an interruption, not as the
+// store call that saw the cancelled context.
+func ingestAll(e *env, r *ingest.Run, src source.Source, cp *ingest.Checkpoints, save func() error) error {
+	err := src.Read(e.ctx, r.Consumer(cp))
+	if e.ctx.Err() == nil {
+		if err != nil {
+			return err
+		}
+		return r.Finish(e.ctx)
 	}
-	return r.Finish(e.ctx)
+	cps := cp != nil
+	switch {
+	case cps && errors.Is(err, ingest.ErrInterrupted):
+		// The last checkpoint is saved; nothing after it is claimed.
+		return &interrupted{kind: interruptedAtCheckpoint, checkpoints: true}
+	case err == nil:
+		if err := r.Finish(context.WithoutCancel(e.ctx)); err != nil {
+			return err
+		}
+		if err := save(); err != nil {
+			return fmt.Errorf("saving state: %w", err)
+		}
+		return &interrupted{kind: interruptedAfterEnd, checkpoints: cps}
+	case errors.Is(err, ingest.ErrInterrupted) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		return &interrupted{kind: interruptedMidInput, checkpoints: cps}
+	default:
+		return &interrupted{kind: interruptedMidInput, checkpoints: cps, cause: err}
+	}
 }
+
+type interruptedKind int
+
+const (
+	interruptedAtCheckpoint interruptedKind = iota // a last checkpoint was taken
+	interruptedAfterEnd                            // every input was read to its end and saved
+	interruptedMidInput                            // the stop cut an input off
+)
+
+// interrupted is an ingest that Ctrl-C ended. It wraps
+// ingest.ErrInterrupted, so the command exits 130.
+type interrupted struct {
+	kind        interruptedKind
+	checkpoints bool  // the run saved checkpoints while reading stdin
+	cause       error // an error other than the cancellation itself, if any
+}
+
+func (i *interrupted) Error() string { return ingest.ErrInterrupted.Error() }
+func (i *interrupted) Unwrap() error { return ingest.ErrInterrupted }
+
+// interruptedError says what an interrupted ingest kept in where and how to
+// go on. database is whether the store commits each batch as it goes.
+func interruptedError(err error, where string, database bool) error {
+	var i *interrupted
+	if !errors.As(err, &i) {
+		return fmt.Errorf("%w: the rows read so far are saved in %s; run again on the same state to resume", err, where)
+	}
+	switch i.kind {
+	case interruptedAfterEnd:
+		return fmt.Errorf("interrupted after every input was read to its end: all of it is saved in %s, nothing is left to resume%w", where, silent{ingest.ErrInterrupted})
+	case interruptedMidInput:
+		msg := "interrupted while reading: "
+		switch {
+		case database:
+			claimed := "no coverage is claimed for this run's inputs"
+			if i.checkpoints {
+				claimed = "coverage is claimed only up to the last checkpoint"
+			}
+			msg += fmt.Sprintf("the batches written before the stop are kept in %s, but %s; run again on the same inputs to finish (rows already stored are not written twice)", where, claimed)
+		case i.checkpoints:
+			msg += fmt.Sprintf("what the last checkpoint saved is kept in %s, nothing read after it; run again on the same inputs to finish", where)
+		default:
+			msg += fmt.Sprintf("nothing was saved, %s is as it was before this run (the JSONL state is saved only at the end; --checkpoint saves while reading stdin); run again on the same inputs", where)
+		}
+		if i.cause != nil {
+			msg += fmt.Sprintf(" (while stopping: %v)", i.cause)
+		}
+		return fmt.Errorf("%s%w", msg, silent{ingest.ErrInterrupted})
+	default:
+		return fmt.Errorf("interrupted: the rows read up to the stop are saved in %s and covered up to the newest event minus --late-grace; run again on the same state to resume%w", where, silent{ingest.ErrInterrupted})
+	}
+}
+
+// silent wraps an error for errors.Is without adding its text.
+type silent struct{ err error }
+
+func (s silent) Error() string { return "" }
+func (s silent) Unwrap() error { return s.err }
 
 func newReadTel(c *common) *telemetry.Read {
 	if c.telemetry == "off" {

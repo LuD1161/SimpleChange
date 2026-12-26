@@ -14,7 +14,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v17+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v18+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -62,6 +62,76 @@ func TestDefaultNoRuleAndIgnored(t *testing.T) {
 	}
 	if s.IsIgnored("ssm.amazonaws.com", "PutParameter") {
 		t.Error("PutParameter is ignored")
+	}
+	// Step Functions task callbacks and ECR layer uploads are noise; the
+	// calls that start a workflow or publish an image are not.
+	for _, c := range [][2]string{{"states.amazonaws.com", "SendTaskSuccess"}, {"states.amazonaws.com", "SendTaskFailure"}, {"states.amazonaws.com", "SendTaskHeartbeat"},
+		{"ecr.amazonaws.com", "InitiateLayerUpload"}, {"ecr.amazonaws.com", "UploadLayerPart"}, {"ecr.amazonaws.com", "CompleteLayerUpload"}} {
+		if !s.IsIgnored(c[0], c[1]) {
+			t.Errorf("%s %s is not ignored", c[0], c[1])
+		}
+	}
+	for _, c := range [][2]string{{"states.amazonaws.com", "StartExecution"}, {"ecr.amazonaws.com", "PutImage"}} {
+		if s.IsIgnored(c[0], c[1]) {
+			t.Errorf("%s %s is ignored by default", c[0], c[1])
+		}
+	}
+	names := s.IgnoredNames()
+	for i, ig := range s.Ignored {
+		if j, ok := s.IgnoredIndex(ig.EventSource, ig.EventName); !ok || j != i || names[i] != ig.EventSource+"/"+ig.EventName {
+			t.Errorf("index of %s %s: %d %v, name %q", ig.EventSource, ig.EventName, j, ok, names[i])
+		}
+	}
+	if _, ok := s.IgnoredIndex("ssm.amazonaws.com", "PutParameter"); ok {
+		t.Error("PutParameter has an ignore index")
+	}
+}
+
+// A deployment adds calls to the ignore list and keeps calls on it; the
+// rule set it came from is not changed.
+func TestWithIgnored(t *testing.T) {
+	s := MustDefault()
+	before := len(s.Ignored)
+	same, notes, err := s.WithIgnored(nil, nil)
+	if err != nil || same != s || notes != nil {
+		t.Fatalf("no change: %p %v %v", same, notes, err)
+	}
+	c, notes, err := s.WithIgnored(
+		[]Call{{EventSource: "states.amazonaws.com", EventName: "StartExecution"}, {EventSource: "example.amazonaws.com", EventName: "Ping", Why: "probe"},
+			{EventSource: "ssm.amazonaws.com", EventName: "PutInventory"}},
+		[]Call{{EventSource: "ecr.amazonaws.com", EventName: "UploadLayerPart"}, {EventSource: "ecr.amazonaws.com", EventName: "PutImage"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 2 || !strings.Contains(notes[0], "PutImage is not ignored") || !strings.Contains(notes[1], "PutInventory is already ignored") {
+		t.Errorf("notes %q", notes)
+	}
+	if !c.IsIgnored("states.amazonaws.com", "StartExecution") || !c.IsIgnored("example.amazonaws.com", "Ping") || c.IsIgnored("ecr.amazonaws.com", "UploadLayerPart") ||
+		!c.IsIgnored("ecr.amazonaws.com", "CompleteLayerUpload") || len(c.Ignored) != before+1 {
+		t.Errorf("copy's list: %v", c.IgnoredNames())
+	}
+	if s.IsIgnored("states.amazonaws.com", "StartExecution") || !s.IsIgnored("ecr.amazonaws.com", "UploadLayerPart") || len(s.Ignored) != before {
+		t.Error("the original set changed")
+	}
+	if c.NormalizerVersion != s.NormalizerVersion || c.Lookup("iam.amazonaws.com", "CreateRole") == nil {
+		t.Error("the copy lost its rules or version")
+	}
+	last := c.Ignored[len(c.Ignored)-1]
+	if !last.User || last.Why != "probe" {
+		t.Errorf("added entry %+v", last)
+	}
+	for i, ig := range c.Ignored {
+		if j, _ := c.IgnoredIndex(ig.EventSource, ig.EventName); j != i {
+			t.Errorf("copy index of %s: %d, want %d", ig.EventName, j, i)
+		}
+	}
+	for _, ig := range c.Ignored {
+		if ig.EventName == "StartExecution" && ig.Why != UserIgnoreWhy {
+			t.Errorf("default why: %q", ig.Why)
+		}
+	}
+	if _, _, err := s.WithIgnored([]Call{{EventSource: "iam.amazonaws.com", EventName: "CreateRole"}}, nil); err == nil || !strings.Contains(err.Error(), "detailed rule") {
+		t.Errorf("adding a call with a rule: %v", err)
 	}
 }
 
@@ -331,6 +401,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v15": "07a9982bda6b",
 	"aws.cloudtrail/v16": "26779a2e5fa7",
 	"aws.cloudtrail/v17": "a3346f28e42a",
+	"aws.cloudtrail/v18": "4f5db6837561",
 }
 
 func TestRuleVersionPinned(t *testing.T) {

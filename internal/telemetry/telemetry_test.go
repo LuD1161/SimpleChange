@@ -30,6 +30,11 @@ func TestNilIsOff(t *testing.T) {
 	ing.Evidence(EvidenceRoot)
 	ing.Lag(time.Second)
 	ing.Unclassified("s", "n", true)
+	ing.TrackIgnored([]string{"a/b"})
+	ing.Ignored(0)
+	if ing.IgnoredCounts() != nil {
+		t.Error("nil ingest counted ignored calls")
+	}
 	ing.RowStored(time.Now())
 	s := Summarize(Run{}, time.Now(), "src", "", "v", nil, nil)
 	if s.Ingest != nil || s.Read != nil || len(s.Shares) != 0 {
@@ -40,6 +45,7 @@ func TestNilIsOff(t *testing.T) {
 func TestSummaryAndFile(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ing := NewIngest(start)
+	ing.TrackIgnored([]string{"states.amazonaws.com/SendTaskSuccess", "ecr.amazonaws.com/UploadLayerPart", "ssm.amazonaws.com/PutInventory"})
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -50,6 +56,11 @@ func TestSummaryAndFile(t *testing.T) {
 				ing.Evidence(EvidenceSessionName)
 				ing.Lag(time.Duration(j) * time.Second)
 				ing.Unclassified("s3.amazonaws.com", "PutBucketCors", false)
+				ing.Ignored(0)
+				if j%2 == 0 {
+					ing.Ignored(1)
+				}
+				ing.Ignored(7) // an index past the list counts only in the total
 			}
 		}()
 	}
@@ -66,6 +77,12 @@ func TestSummaryAndFile(t *testing.T) {
 	s := Summarize(run, start.Add(2*time.Second), "aws.cloudtrail", "backfill", "v1", ing, rd)
 	if s.DurationMS != 2000 || s.Evidence["session_name_self_asserted"] != 400 || s.Unclassified["s3.amazonaws.com/PutBucketCors"] != 400 {
 		t.Errorf("summary %+v", s)
+	}
+	if s.Ingest["events_ignored"] != 1000 || len(s.Ignored) != 2 || s.Ignored["states.amazonaws.com/SendTaskSuccess"] != 400 || s.Ignored["ecr.amazonaws.com/UploadLayerPart"] != 200 {
+		t.Errorf("ignored %d %v", s.Ingest["events_ignored"], s.Ignored)
+	}
+	if c := ing.IgnoredCounts(); len(c) != 2 || c[0] != (IgnoredCount{"states.amazonaws.com/SendTaskSuccess", 400}) || c[1].Count != 200 {
+		t.Errorf("ignored counts %v", c)
 	}
 	if s.Shares["after_unknown"] != 0.25 || s.Shares["before_unknown"] != 0.25 || s.Shares["no_linkable_actor"] != 0.5 {
 		t.Errorf("shares %v", s.Shares)

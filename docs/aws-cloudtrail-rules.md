@@ -2,7 +2,7 @@
 
 # AWS CloudTrail rule set
 
-Source `aws.cloudtrail`, version 17. Rows carry `normalizer_version` = `aws.cloudtrail/v17+a3346f28e42a`.
+Source `aws.cloudtrail`, version 18. Rows carry `normalizer_version` = `aws.cloudtrail/v18+4f5db6837561`.
 
 The data is `internal/rules/aws_cloudtrail.json`, reviewed like code. `create` starts a lifetime of the subject and `delete` ends one.
 
@@ -16,6 +16,12 @@ These writes are known noise: counted as ignored, never written, not even as a n
 | `ssm.amazonaws.com` | `UpdateInstanceAssociationStatus` | The SSM Agent reporting the result of running an association on its instance. The association itself is changed by CreateAssociation and UpdateAssociation, which are not ignored. |
 | `ssm.amazonaws.com` | `PutInventory` | The SSM Agent reporting the instance's software and configuration inventory on a schedule. A report of state, not a change to it. |
 | `ssm.amazonaws.com` | `PutComplianceItems` | Patch and association compliance results reported for an instance on a schedule. A report of state, not a change to it. |
+| `states.amazonaws.com` | `SendTaskSuccess` | A Step Functions worker reporting that one task of a running execution succeeded. Part of running a workflow, at the volume of its task traffic; it changes no state machine or other configuration. |
+| `states.amazonaws.com` | `SendTaskFailure` | A Step Functions worker reporting that one task of a running execution failed. Part of running a workflow; it changes no configuration. |
+| `states.amazonaws.com` | `SendTaskHeartbeat` | A Step Functions worker telling the service that a long task is still running. A keep-alive; it changes no configuration. |
+| `ecr.amazonaws.com` | `InitiateLayerUpload` | The first step of pushing one image layer to ECR. Layer uploads come in volume with every image push; the image a push publishes is recorded by PutImage, which is not ignored. |
+| `ecr.amazonaws.com` | `UploadLayerPart` | One part of an image layer being pushed to ECR. The image a push publishes is recorded by PutImage, which is not ignored. |
+| `ecr.amazonaws.com` | `CompleteLayerUpload` | The last step of pushing one image layer to ECR. The image a push publishes is recorded by PutImage, which is not ignored. |
 
 Calls of lambda.amazonaws.com may carry an API version after the name (pattern `[0-9]{6,8}(v[0-9]+)?`): a rule listed by the base name matches them.
 

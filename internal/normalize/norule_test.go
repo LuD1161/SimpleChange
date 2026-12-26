@@ -292,3 +292,44 @@ func TestIgnoredCalls(t *testing.T) {
 		t.Errorf("counters %+v", telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil).Ingest)
 	}
 }
+
+// Step Functions task callbacks and ECR layer uploads are ignored and
+// counted by name; StartExecution and PutImage are still kept as no-rule
+// rows, unless the deployment's config adds them.
+func TestIgnoredCallsByName(t *testing.T) {
+	tel := telemetry.NewIngest(observed)
+	n := newN(tel)
+	tel.TrackIgnored(n.Rules.IgnoredNames())
+	calls := [][2]string{{"states.amazonaws.com", "SendTaskSuccess"}, {"states.amazonaws.com", "SendTaskSuccess"}, {"states.amazonaws.com", "SendTaskHeartbeat"},
+		{"states.amazonaws.com", "SendTaskFailure"}, {"ecr.amazonaws.com", "InitiateLayerUpload"}, {"ecr.amazonaws.com", "UploadLayerPart"}, {"ecr.amazonaws.com", "CompleteLayerUpload"}}
+	for _, c := range calls {
+		if rows, r := n.Normalize(parse(t, writeRec(t, c[0], c[1], `"requestParameters":{"taskToken":"x"}`)), "ref", observed); r != Ignored || len(rows) != 0 {
+			t.Errorf("%s: result %d, %d rows", c[1], r, len(rows))
+		}
+	}
+	for _, c := range [][2]string{{"states.amazonaws.com", "StartExecution"}, {"ecr.amazonaws.com", "PutImage"}} {
+		if rows, r := n.Normalize(parse(t, writeRec(t, c[0], c[1], `"requestParameters":{"name":"x"}`)), "ref", observed); r != NoRule || len(rows) == 0 {
+			t.Errorf("%s: result %d, %d rows, want a no-rule row", c[1], r, len(rows))
+		}
+	}
+	s := telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil)
+	if s.Ingest["events_ignored"] != 7 || s.Ignored["states.amazonaws.com/SendTaskSuccess"] != 2 || s.Ignored["ecr.amazonaws.com/UploadLayerPart"] != 1 || len(s.Ignored) != 6 {
+		t.Errorf("ignored %d %v", s.Ingest["events_ignored"], s.Ignored)
+	}
+	rs, _, err := n.Rules.WithIgnored([]rules.Call{{EventSource: "states.amazonaws.com", EventName: "StartExecution"}}, []rules.Call{{EventSource: "ecr.amazonaws.com", EventName: "UploadLayerPart"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel2 := telemetry.NewIngest(observed)
+	tel2.TrackIgnored(rs.IgnoredNames())
+	n2 := &Normalizer{Rules: rs, Org: "o", Mode: timeline.ModeBackfill, Tel: tel2, Hinter: n.Hinter}
+	if _, r := n2.Normalize(parse(t, writeRec(t, "states.amazonaws.com", "StartExecution", `"requestParameters":{"name":"x"}`)), "ref", observed); r != Ignored {
+		t.Errorf("added StartExecution: result %d", r)
+	}
+	if rows, r := n2.Normalize(parse(t, writeRec(t, "ecr.amazonaws.com", "UploadLayerPart", `"requestParameters":{"name":"x"}`)), "ref", observed); r != NoRule || len(rows) == 0 {
+		t.Errorf("kept UploadLayerPart: result %d", r)
+	}
+	if s := telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel2, nil); s.Ignored["states.amazonaws.com/StartExecution"] != 1 {
+		t.Errorf("added call not counted by name: %v", s.Ignored)
+	}
+}

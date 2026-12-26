@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/tfstate"
 )
 
@@ -28,6 +29,8 @@ type Config struct {
 	Terraform Terraform `json:"terraform"`
 	Database  Database  `json:"database"`
 	Retention Retention `json:"retention"`
+	// IgnoredCalls changes the rule set's ignore list for this deployment.
+	IgnoredCalls IgnoredCalls `json:"ignored_calls"`
 	// UpdateCheck turns the release builds' update check off when false
 	// (ADR-0007); absent means on.
 	UpdateCheck *bool `json:"update_check"`
@@ -53,6 +56,45 @@ func UpdateCheckAllowed(path string, explicit bool) bool {
 		return false
 	}
 	return v.UpdateCheck == nil || *v.UpdateCheck
+}
+
+// IgnoredCalls adds calls to the rule set's ignore list, or keeps calls it
+// ignores (rules.Set.WithIgnored). An ignored call is counted by name and
+// never written.
+type IgnoredCalls struct {
+	Add  []rules.Call `json:"add"`
+	Keep []rules.Call `json:"keep"`
+}
+
+var (
+	eventSourceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*\.amazonaws\.com$`)
+	eventNameRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
+)
+
+func (ic IgnoredCalls) validate() error {
+	seen := map[[2]string]string{}
+	for _, l := range []struct {
+		key   string
+		calls []rules.Call
+	}{{"ignored_calls.add", ic.Add}, {"ignored_calls.keep", ic.Keep}} {
+		for _, c := range l.calls {
+			if !eventSourceRe.MatchString(c.EventSource) {
+				return fmt.Errorf("%s: event_source %q: want a service endpoint such as states.amazonaws.com", l.key, c.EventSource)
+			}
+			if !eventNameRe.MatchString(c.EventName) {
+				return fmt.Errorf("%s: event_name %q: want an API call name such as StartExecution", l.key, c.EventName)
+			}
+			if l.key == "ignored_calls.keep" && c.Why != "" {
+				return fmt.Errorf("%s: %s %s: why is only read for added calls", l.key, c.EventSource, c.EventName)
+			}
+			k := [2]string{c.EventSource, c.EventName}
+			if prev, ok := seen[k]; ok {
+				return fmt.Errorf("%s: %s %s is already listed in %s", l.key, k[0], k[1], prev)
+			}
+			seen[k] = l.key
+		}
+	}
+	return nil
 }
 
 // Retention sets how much history `db prune` keeps (ADR-0005, "Retention").
@@ -194,6 +236,8 @@ func Fields() [][3]string {
 		{"retention.months", "integer", "How many whole months of history `simple-change db prune` keeps, counted back from the current month (UTC): 13 on 2026-12-19 keeps everything from 2025-11-01. Older months of timeline rows are dropped whole, sessions one month later, and coverage is trimmed to the window start. Default 13; 0 turns retention off. The window applies to every org in the database, since a monthly partition holds every org's rows of that month."},
 		{"retention.session_grace", "duration", "How long `timeline ingest` and store-mode `backfill` keep an STS session that no stored change uses after the session expired, counted back from the newest event in the store, as a Go duration (`24h`, `72h`). At the end of each run every other unused session is deleted, so the store does not grow with AssumeRole traffic that never signed a change (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired loses the link and stays unattributed, its caller ARN still shown. Default `24h`; `--session-grace` overrides it for one run."},
 		{"update_check", "boolean", "Whether a release build checks once per run for a newer simple-change (one `GET` that sends only the version and OS/arch; docs/adr/0007-update-check.md). Default `true`; `false` turns it off for runs that use this file. `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or `CI` turn it off for every run. Builds without a linked-in endpoint (`go install`, `go build`) never check."},
+		{"ignored_calls.add", "list", "Calls to leave out on top of the rule set's ignore list, each `{\"event_source\": \"states.amazonaws.com\", \"event_name\": \"StartExecution\", \"why\": \"...\"}` (`why` optional). An ignored call is counted by name in the summary `timeline ingest` prints and in telemetry (`ignored_event_names`) and never written, not even as a no-rule row. A call with a detailed rule cannot be added: that would hide the changes it records. Applies to records read from then on; rows already stored stay. Example: Step Functions `StartExecution` is kept by default, because starting a workflow can matter in an investigation, and is a common call to add when its volume drowns the rest."},
+		{"ignored_calls.keep", "list", "Calls on the rule set's ignore list to keep anyway, each `{\"event_source\": \"...\", \"event_name\": \"...\"}`: they are written as no-rule rows like any other write without a detailed rule. A call listed in both `add` and `keep` is an error; one that the rule set does not ignore is reported as a warning and changes nothing. The rule set's list is in [rules](rules.md)."},
 		{"database.runtime_role", "string", "The Postgres role SimpleChange reads and writes as, outside `db migrate`. When set, `db migrate` grants it `SELECT`, `INSERT`, `UPDATE` and `DELETE` on every `sc_*` table, `SELECT` on `schema_migrations` and the `DEFAULT` partitions, and `EXECUTE` on `sc_ensure_month` after migrating, so the runtime role never needs DDL. Empty grants nothing; grant by hand then (docs/postgres.md)."},
 	}
 }
@@ -241,6 +285,9 @@ func Parse(r io.Reader, c *Config) error {
 	if err := c.Retention.validate(); err != nil {
 		return err
 	}
+	if err := c.IgnoredCalls.validate(); err != nil {
+		return err
+	}
 	return c.Database.validate()
 }
 
@@ -261,6 +308,14 @@ const Example = `{
   "retention": {
     "months": 13,
     "session_grace": "24h"
+  },
+  "ignored_calls": {
+    "add": [
+      {"event_source": "states.amazonaws.com", "event_name": "StartExecution", "why": "Workflow runs; the state machines themselves are still recorded."}
+    ],
+    "keep": [
+      {"event_source": "ecr.amazonaws.com", "event_name": "CompleteLayerUpload"}
+    ]
   }
 }
 `

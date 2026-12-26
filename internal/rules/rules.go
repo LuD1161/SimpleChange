@@ -79,7 +79,7 @@ type Set struct {
 	NormalizerVersion string `json:"-"`
 
 	byKey  map[[2]string]*Event
-	ignore map[[2]string]*Ignore
+	ignore map[[2]string]int // index into Ignored
 	suffix *regexp.Regexp
 	// byArnResource maps "service:resource type" to the entity type that
 	// declares it (EntityType.ArnResource).
@@ -123,6 +123,9 @@ type Ignore struct {
 	EventSource string `json:"event_source"`
 	EventName   string `json:"event_name"`
 	Why         string `json:"why"`
+	// User marks a call the deployment's config added (WithIgnored), not
+	// the reviewed rule set.
+	User bool `json:"-"`
 }
 
 // NoRuleEntityType is the entity type of a row the normalizer writes for a
@@ -365,16 +368,16 @@ func (s *Set) compile() error {
 		}
 		s.suffix = re
 	}
-	s.ignore = map[[2]string]*Ignore{}
-	for _, ig := range s.Ignored {
+	s.ignore = make(map[[2]string]int, len(s.Ignored))
+	for i, ig := range s.Ignored {
 		k := [2]string{ig.EventSource, ig.EventName}
 		if ig.EventSource == "" || ig.EventName == "" || ig.Why == "" {
 			return errors.New("an ignored call needs event_source, event_name and why")
 		}
-		if s.ignore[k] != nil {
+		if _, dup := s.ignore[k]; dup {
 			return fmt.Errorf("ignored call %s %s is listed twice", k[0], k[1])
 		}
-		s.ignore[k] = ig
+		s.ignore[k] = i
 	}
 	s.byKey = map[[2]string]*Event{}
 	for _, e := range s.Events {
@@ -385,7 +388,7 @@ func (s *Set) compile() error {
 		if s.byKey[k] != nil {
 			return fmt.Errorf("%s %s is listed twice", k[0], k[1])
 		}
-		if s.ignore[k] != nil {
+		if _, ign := s.ignore[k]; ign {
 			return fmt.Errorf("%s %s has a rule and is ignored", k[0], k[1])
 		}
 		s.byKey[k] = e
@@ -545,9 +548,92 @@ func (s *Set) Lookup(eventSource, eventName string) *Event {
 	return nil
 }
 
-// IsIgnored reports whether the call is on the reviewed ignore list.
+// IsIgnored reports whether the call is on the ignore list.
 func (s *Set) IsIgnored(eventSource, eventName string) bool {
-	return s.ignore[[2]string{eventSource, eventName}] != nil
+	_, ok := s.ignore[[2]string{eventSource, eventName}]
+	return ok
+}
+
+// IgnoredIndex returns the call's position in Ignored, so a caller can
+// count ignored calls by name with a fixed array instead of a map.
+func (s *Set) IgnoredIndex(eventSource, eventName string) (int, bool) {
+	i, ok := s.ignore[[2]string{eventSource, eventName}]
+	return i, ok
+}
+
+// IgnoredNames returns "eventSource/eventName" for each entry of Ignored,
+// in order (IgnoredIndex).
+func (s *Set) IgnoredNames() []string {
+	names := make([]string, len(s.Ignored))
+	for i, ig := range s.Ignored {
+		names[i] = ig.EventSource + "/" + ig.EventName
+	}
+	return names
+}
+
+// Call names one CloudTrail call, for a deployment's changes to the ignore
+// list (WithIgnored).
+type Call struct {
+	EventSource string `json:"event_source"`
+	EventName   string `json:"event_name"`
+	// Why is optional: it is shown with the call on the not-stored list.
+	Why string `json:"why,omitempty"`
+}
+
+// UserIgnoreWhy is the reason shown for a call the deployment's config
+// added to the ignore list without one.
+const UserIgnoreWhy = "Ignored by this deployment's config file (ignored_calls.add)."
+
+// WithIgnored returns a copy of the set whose ignore list has add appended
+// and keep removed, for a deployment that wants more or less noise left
+// out than the reviewed list. Calls that have a detailed rule cannot be
+// added: ignoring them would hide changes the rule records. Adding a call
+// already ignored, or keeping one that is not, changes nothing and is
+// returned as a note, so a config written for another rule-set version
+// still loads. The copy keeps NormalizerVersion: the rows of the calls it
+// still writes are the same.
+func (s *Set) WithIgnored(add, keep []Call) (*Set, []string, error) {
+	if len(add) == 0 && len(keep) == 0 {
+		return s, nil, nil
+	}
+	var notes []string
+	drop := map[[2]string]bool{}
+	for _, c := range keep {
+		k := [2]string{c.EventSource, c.EventName}
+		if _, ok := s.ignore[k]; !ok {
+			notes = append(notes, fmt.Sprintf("ignored_calls.keep: %s %s is not ignored by the rule set", k[0], k[1]))
+			continue
+		}
+		drop[k] = true
+	}
+	list := make([]*Ignore, 0, len(s.Ignored)+len(add))
+	for _, ig := range s.Ignored {
+		if !drop[[2]string{ig.EventSource, ig.EventName}] {
+			list = append(list, ig)
+		}
+	}
+	for _, c := range add {
+		k := [2]string{c.EventSource, c.EventName}
+		if s.byKey[k] != nil {
+			return nil, nil, fmt.Errorf("ignored_calls.add: %s %s has a detailed rule; ignoring it would hide the changes it records", k[0], k[1])
+		}
+		if _, ok := s.ignore[k]; ok && !drop[k] {
+			notes = append(notes, fmt.Sprintf("ignored_calls.add: %s %s is already ignored by the rule set", k[0], k[1]))
+			continue
+		}
+		why := c.Why
+		if why == "" {
+			why = UserIgnoreWhy
+		}
+		list = append(list, &Ignore{EventSource: k[0], EventName: k[1], Why: why, User: true})
+	}
+	c := *s
+	c.Ignored = list
+	c.ignore = make(map[[2]string]int, len(list))
+	for i, ig := range list {
+		c.ignore[[2]string{ig.EventSource, ig.EventName}] = i
+	}
+	return &c, notes, nil
 }
 
 // InferredRead reports whether a call with no readOnly flag is a read by

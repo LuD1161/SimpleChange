@@ -20,7 +20,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.events_not_change` | Calls the rule set lists as not a change (sign-ins, STS credentials). |
 | `ingest.events_unclassified` | Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written. |
 | `ingest.events_no_rule` | Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed. |
-| `ingest.events_ignored` | Writes on the rule set's reviewed ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation). Counted, never written, and not in events_unclassified. |
+| `ingest.events_ignored` | Writes on the ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation, Step Functions task callbacks, ECR layer uploads). Counted, never written, and not in events_unclassified. Names and counts in ignored_event_names. The list is the rule set's, changed by the config file's ignored_calls keys. |
 | `ingest.raw_records_kept` | Events whose redacted copy of the CloudTrail record was sent to the store with their rows, so the raw view can show what CloudTrail logged. Only events with rows: never a dropped write, a session-only record or an ignored call. Counted as each record is read, before the store write, so a re-read counts again. |
 | `ingest.raw_records_truncated` | Of raw_records_kept, copies longer than the rule set's raw_record.max_bytes that kept only their small top-level fields. |
 | `ingest.raw_record_bytes` | The kept copies' sizes in bytes, after redaction and any truncation. |
@@ -44,6 +44,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.secrets_not_in_log` | Secret paths on success rows whose value the record lacks or the source withheld (a placeholder such as HIDDEN_DUE_TO_SECURITY_REASONS). |
 | `ingest.sessions_recorded` | Successful STS calls that issued temporary credentials (AssumeRole, AssumeRoleWithWebIdentity, AssumeRoleWithSAML, GetFederationToken, GetSessionToken), kept so attribution can join a later call's access key to whoever started the session. The session token is never kept. |
 | `actor_evidence.<kind>` | Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other. |
+| `ignored_event_names.<eventSource/eventName>` | Writes on the ignore list by call name (events_ignored), so a call left out is still visible: what the list hides, and how much of it, stays in the record. |
 | `lag_seconds_histogram.<le>` | Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline. |
 | `read.entities` | Entities built at read time. |
 | `read.rows` | Rows read. |

@@ -176,15 +176,18 @@ func (r *Run) Stream(ctx context.Context, rd io.Reader, ref string, document boo
 	if document {
 		in.Format = source.Document
 	}
-	return r.input(ctx, in, cp)
+	return r.input(ctx, in, cp, nil)
 }
 
 // Consumer returns the source.Consumer that ingests each byte input a
-// source hands it as one input, as File does. A Live input (stdin) is read
-// with cp when cp is set (see Checkpoints): it then runs on a context that
-// is not cancelled, because cp.Stop, not the context, ends it, with a last
-// checkpoint instead of discarding what was read. Ingest takes no record
-// batches.
+// source hands it as one input, as File does. A Live input (stdin) runs on
+// a context that is not cancelled, so its store calls never fail half-way
+// on the stop. With cp (see Checkpoints), cp.Stop ends the read with a
+// last checkpoint instead of discarding what was read. Without cp the
+// context's end stops the read at the next read call (ErrInterrupted, and
+// the input claims nothing); Ctrl-C usually ends the pipe's writer too, and
+// when the input reaches its end first, everything read is written and the
+// caller can finish the run. Ingest takes no record batches.
 func (r *Run) Consumer(cp *Checkpoints) source.Consumer {
 	return runConsumer{r: r, cp: cp}
 }
@@ -196,14 +199,18 @@ type runConsumer struct {
 }
 
 func (c runConsumer) Input(ctx context.Context, in source.Input) error {
-	if !in.Live || c.cp == nil {
-		return c.r.input(ctx, in, nil)
+	if !in.Live {
+		return c.r.input(ctx, in, nil, nil)
 	}
-	return c.r.input(context.WithoutCancel(ctx), in, c.cp)
+	if c.cp == nil {
+		return c.r.input(context.WithoutCancel(ctx), in, nil, ctx.Done())
+	}
+	return c.r.input(context.WithoutCancel(ctx), in, c.cp, nil)
 }
 
-// input ingests one byte input, with checkpoints when cp is set.
-func (r *Run) input(ctx context.Context, in source.Input, cp *Checkpoints) error {
+// input ingests one byte input, with checkpoints when cp is set. Without
+// cp, a closed stop ends the read at the next read call (ErrInterrupted).
+func (r *Run) input(ctx context.Context, in source.Input, cp *Checkpoints, stop <-chan struct{}) error {
 	f, err := in.Open()
 	if err != nil {
 		return fmt.Errorf("ingest: %w", err)
@@ -213,9 +220,10 @@ func (r *Run) input(ctx context.Context, in source.Input, cp *Checkpoints) error
 	if cp != nil {
 		r.cp = &checkpointer{Checkpoints: *cp, last: time.Now(), now: time.Now}
 		defer func() { r.cp = nil }()
-		if cp.Stop != nil {
-			rd = &stopReader{r: rd, stop: cp.Stop}
-		}
+		stop = cp.Stop
+	}
+	if stop != nil {
+		rd = &stopReader{r: rd, stop: stop}
 	}
 	rd, release, err := in.Decode(rd)
 	if err != nil {

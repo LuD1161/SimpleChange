@@ -86,3 +86,17 @@ Option 3.
   instances by organizational unit, a stack or trail named by ARN, an IPv6
   or prefix-list route). Those records are synthetic: they check that a
   rule reads the documented shape, not that every service logs it so.
+
+## Addendum: a deployment can change the ignore list
+
+The reviewed list cannot know every account's traffic: a workflow engine's
+task callbacks or a registry's layer uploads can be most of one account's
+writes and none of another's. The config file's `ignored_calls.add` and
+`ignored_calls.keep` (docs/config.md) add calls to the list or keep calls
+on it, for that deployment only. A call with a detailed rule still cannot
+be ignored. Each ignored call stays counted by name
+(`ignored_event_names` in telemetry, and a line after the ingest summary),
+so what the list leaves out is always visible. Rule set version 18 adds the
+Step Functions task callbacks and the ECR layer-upload calls to the
+reviewed list; the calls that start a workflow (`StartExecution`) and
+publish an image (`PutImage`) are kept.

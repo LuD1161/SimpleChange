@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -118,6 +119,62 @@ type Ingest struct {
 
 	mu           sync.Mutex
 	unclassified map[string]uint64 // eventSource/eventName -> count; rare path
+
+	// ignored counts each call of the ignore list by its index in
+	// ignoredNames (TrackIgnored). Ignored calls can be most of the input,
+	// so they are counted in a fixed array of atomics, not the map above.
+	ignoredNames []string
+	ignored      []atomic.Uint64
+}
+
+// TrackIgnored names the ignore list's calls ("eventSource/eventName", in
+// the order rules.Set.IgnoredIndex uses), so Ignored counts each by name.
+// Call it once, before the run reads anything.
+func (t *Ingest) TrackIgnored(names []string) {
+	if t == nil {
+		return
+	}
+	t.ignoredNames = names
+	t.ignored = make([]atomic.Uint64, len(names))
+}
+
+// IgnoredCount is one ignored call and how often it was seen.
+type IgnoredCount struct {
+	Name  string // eventSource/eventName
+	Count uint64
+}
+
+// IgnoredCounts returns the ignored calls seen so far, most frequent first
+// (ties by name).
+func (t *Ingest) IgnoredCounts() []IgnoredCount {
+	if t == nil {
+		return nil
+	}
+	var out []IgnoredCount
+	for i := range t.ignored {
+		if v := t.ignored[i].Load(); v > 0 {
+			out = append(out, IgnoredCount{t.ignoredNames[i], v})
+		}
+	}
+	sort.Slice(out, func(a, b int) bool {
+		if out[a].Count != out[b].Count {
+			return out[a].Count > out[b].Count
+		}
+		return out[a].Name < out[b].Name
+	})
+	return out
+}
+
+// Ignored counts one write on the ignore list; i is its index
+// (rules.Set.IgnoredIndex).
+func (t *Ingest) Ignored(i int) {
+	if t == nil {
+		return
+	}
+	t.EventsIgnored.Add(1)
+	if i >= 0 && i < len(t.ignored) {
+		t.ignored[i].Add(1)
+	}
 }
 
 // NewIngest starts an ingest run's counters.
@@ -287,6 +344,7 @@ type Summary struct {
 	Evidence          map[string]uint64 `json:"actor_evidence,omitempty"`
 	LagSeconds        map[string]uint64 `json:"lag_seconds_histogram,omitempty"`
 	Unclassified      map[string]uint64 `json:"unclassified_event_names,omitempty"`
+	Ignored           map[string]uint64 `json:"ignored_event_names,omitempty"`
 	Shares            map[string]any    `json:"shares"`
 	FirstRowMS        *float64          `json:"time_to_first_row_ms,omitempty"`
 	NotApplicable     []string          `json:"not_applicable,omitempty"`
@@ -329,7 +387,7 @@ func Fields() [][2]string {
 		{"ingest.events_not_change", "Calls the rule set lists as not a change (sign-ins, STS credentials)."},
 		{"ingest.events_unclassified", "Writes the rule set does not list, so with no detailed rule. Names in unclassified_event_names. Successful management writes among them are kept as no-rule rows (events_no_rule); the rest (failed calls, data events, records without a readOnly flag) are counted, never written."},
 		{"ingest.events_no_rule", "Of events_unclassified, successful management writes kept as a row of entity type no_rule: time, caller, call name and any resource ARN the record names, with no detail of what changed."},
-		{"ingest.events_ignored", "Writes on the rule set's reviewed ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation). Counted, never written, and not in events_unclassified."},
+		{"ingest.events_ignored", "Writes on the ignore list (agent heartbeats and inventory reports such as SSM UpdateInstanceInformation, Step Functions task callbacks, ECR layer uploads). Counted, never written, and not in events_unclassified. Names and counts in ignored_event_names. The list is the rule set's, changed by the config file's ignored_calls keys."},
 		{"ingest.raw_records_kept", "Events whose redacted copy of the CloudTrail record was sent to the store with their rows, so the raw view can show what CloudTrail logged. Only events with rows: never a dropped write, a session-only record or an ignored call. Counted as each record is read, before the store write, so a re-read counts again."},
 		{"ingest.raw_records_truncated", "Of raw_records_kept, copies longer than the rule set's raw_record.max_bytes that kept only their small top-level fields."},
 		{"ingest.raw_record_bytes", "The kept copies' sizes in bytes, after redaction and any truncation."},
@@ -353,6 +411,7 @@ func Fields() [][2]string {
 		{"ingest.secrets_not_in_log", "Secret paths on success rows whose value the record lacks or the source withheld (a placeholder such as HIDDEN_DUE_TO_SECURITY_REASONS)."},
 		{"ingest.sessions_recorded", "Successful STS calls that issued temporary credentials (AssumeRole, AssumeRoleWithWebIdentity, AssumeRoleWithSAML, GetFederationToken, GetSessionToken), kept so attribution can join a later call's access key to whoever started the session. The session token is never kept."},
 		{"actor_evidence.<kind>", "Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other."},
+		{"ignored_event_names.<eventSource/eventName>", "Writes on the ignore list by call name (events_ignored), so a call left out is still visible: what the list hides, and how much of it, stays in the record."},
 		{"lag_seconds_histogram.<le>", "Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline."},
 		{"read.entities", "Entities built at read time."},
 		{"read.rows", "Rows read."},
@@ -435,6 +494,14 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			}
 		}
 		ing.mu.Unlock()
+		for i := range ing.ignored {
+			if v := ing.ignored[i].Load(); v > 0 {
+				if s.Ignored == nil {
+					s.Ignored = map[string]uint64{}
+				}
+				s.Ignored[ing.ignoredNames[i]] = v
+			}
+		}
 		s.Shares["after_unknown"] = share(ing.RowsAfterUnknown.Load(), ing.RowsSuccess.Load())
 		if f := ing.firstRowNanos.Load(); f > 0 {
 			ms := float64(f-1) / 1e6
