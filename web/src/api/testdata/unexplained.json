@@ -487,6 +487,33 @@
       "listed": true
     },
     {
+      "event_id": "nr-1",
+      "resource_id": "YXdzOmFybjphd3M6c2ltcGxlY2hhbmdlOnVzLWVhc3QtMToxMTExMTExMTExMTE6bm8tcnVsZS9leGFtcGxlLmFtYXpvbmF3cy5jb20vU3RhcnRUaGluZw",
+      "resource_name": "StartThing",
+      "type": "no_rule",
+      "type_label": "Call that names no resource",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T09:01:00Z",
+      "action": "update",
+      "call": "StartThing",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 09:01:00 UTC, IAM user alice made the StartThing call, which names no resource (SimpleChange has no detailed rule for it, so what it changed is not known), through the AWS API (a CLI, SDK or script).",
+      "listed": false
+    },
+    {
       "event_id": "mh-00",
       "resource_id": "YXdzOmFybjphd3M6c3NtOnVzLWVhc3QtMToxMTExMTExMTExMTE6cGFyYW1ldGVyL2FwcC9tYW55LWhhbmRz",
       "resource_name": "app/many-hands",
@@ -512,6 +539,33 @@
       ],
       "sentence": "On 2026-10-20 09:00:00 UTC, IAM user user-00 changed SSM Parameter Store parameter app/many-hands (value) with the PutParameter call, through the AWS API (a CLI, SDK or script).",
       "listed": true
+    },
+    {
+      "event_id": "nr-0",
+      "resource_id": "YXdzOmFybjphd3M6c2ltcGxlY2hhbmdlOnVzLWVhc3QtMToxMTExMTExMTExMTE6bm8tcnVsZS9leGFtcGxlLmFtYXpvbmF3cy5jb20vU3RhcnRUaGluZw",
+      "resource_name": "StartThing",
+      "type": "no_rule",
+      "type_label": "Call that names no resource",
+      "account": "111111111111",
+      "region": "us-east-1",
+      "occurred_at": "2026-10-20T09:00:00Z",
+      "action": "update",
+      "call": "StartThing",
+      "who": {
+        "label": "Nobody linked",
+        "kind": "nobody",
+        "actor_id": null,
+        "confidence": "none",
+        "rule": "unattributed"
+      },
+      "reasons": [
+        "unattributed"
+      ],
+      "why": [
+        "Nobody linked: it is an IAM user with no owner tag naming a person."
+      ],
+      "sentence": "On 2026-10-20 09:00:00 UTC, IAM user alice made the StartThing call, which names no resource (SimpleChange has no detailed rule for it, so what it changed is not known), through the AWS API (a CLI, SDK or script).",
+      "listed": false
     },
     {
       "event_id": "nr-res",
@@ -541,13 +595,13 @@
       "listed": true
     }
   ],
-  "total": 20,
+  "total": 22,
   "page": 1,
   "page_size": 50,
   "reasons": {
     "clickops": 1,
     "low_confidence": 0,
-    "unattributed": 19
+    "unattributed": 21
   },
   "not_listed": 2
 }

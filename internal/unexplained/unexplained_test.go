@@ -313,6 +313,8 @@ func TestDescribe(t *testing.T) {
 			[]string{"the repository example-org/infra@main (high confidence, acting as a session of role ops named bo@example.com)", "from a CI pipeline"}},
 		{Attribution{ActorKind: ActorAutomation, ActorID: "autoscaling.amazonaws.com", Confidence: ConfidenceHigh}, service,
 			[]string{"the AWS service autoscaling.amazonaws.com", "by an AWS service acting for the account"}},
+		{Attribution{ActorKind: ActorAutomation, ActorID: "ecs-tasks.amazonaws.com", Confidence: ConfidenceLow}, service,
+			[]string{"The link to the caller is weak (low confidence)"}},
 		{Attribution{ActorKind: ActorAutomation, ActorID: "lambda.amazonaws.com", Confidence: ConfidenceMedium, Via: []string{"arn:aws:iam::111111111111:role/orders-fn-exec"}}, service,
 			[]string{"the AWS service lambda.amazonaws.com (acting as role orders-fn-exec) created"}},
 		{Attribution{ActorKind: ActorRoot, Confidence: ConfidenceNone}, root, []string{"the root user of account 111111111111 (shared"}},
@@ -430,6 +432,22 @@ func TestProgress(t *testing.T) {
 	}, end, 1)
 	if !full.Complete {
 		t.Errorf("full %+v", full)
+	}
+	// The union of every region's reads: us-west-2 read the whole 30 days.
+	if !b.ReadFrom.Equal(end.Add(-30*day)) || !b.ReadTo.Equal(end) || b.ReadSeconds != int64(30*day/time.Second) {
+		t.Errorf("read span %v to %v, %d s", b.ReadFrom, b.ReadTo, b.ReadSeconds)
+	}
+	// Six hours read in full, in two regions with a gap between their reads,
+	// against a 90-day window: the share rounds to 0%, the hours do not.
+	six := Progress([]timeline.Interval{
+		{Stream: stream(GlobalRegion, "management"), From: end.Add(-6 * time.Hour), To: end.Add(-4 * time.Hour), Status: timeline.CoverageBackfilled},
+		{Stream: stream("eu-west-1", "management"), From: end.Add(-3 * time.Hour), To: end, Status: timeline.CoverageBackfilled},
+	}, end, 90)
+	if six.ReadSeconds != int64(5*time.Hour/time.Second) || !six.ReadFrom.Equal(end.Add(-6*time.Hour)) || !six.ReadTo.Equal(end) {
+		t.Errorf("six hours %v to %v, %d s", six.ReadFrom, six.ReadTo, six.ReadSeconds)
+	}
+	if e := Progress(nil, end, 90); !e.ReadFrom.IsZero() || e.ReadSeconds != 0 {
+		t.Errorf("empty read span %+v", e)
 	}
 }
 

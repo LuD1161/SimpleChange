@@ -9,11 +9,13 @@ import { EmptyState } from "@/components/ui/empty";
 import { Pager } from "@/components/ui/pager";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/pages/error";
-import { formatNumber } from "@/lib/format";
+import { plural } from "@/lib/format";
 import { useResourceListParams, writeResourceListParams } from "@/lib/url";
-import type { SortKey } from "@/api/schemas";
+import type { SortKey, Summary } from "@/api/schemas";
 
 const ChangesChart = lazy(() => import("@/components/resources/changes-chart"));
+
+const bucketWords: Record<Summary["bucket"], string> = { minute: "5 minutes", hour: "hour", day: "day", week: "week" };
 
 const DEFAULT_DIR: Record<SortKey, "asc" | "desc"> = {
   last: "desc",
@@ -42,12 +44,16 @@ export function ResourcesPage() {
     else update({ sort: k === "last" ? null : k, dir: null });
   };
 
-  const hrefWith = (patch: Record<string, string>) => {
+  // The tiles open the page whose total they show: the Unexplained page,
+  // narrowed to console changes for the console tile, or the calls that
+  // name no resource.
+  const hrefWith = (path: string, patch: Record<string, string>) => {
     const q = new URLSearchParams();
     if (filters.type.length > 0) q.set("type", filters.type.join(","));
     if (filters.account.length > 0) q.set("account", filters.account.join(","));
     for (const [k, v] of Object.entries(patch)) q.set(k, v);
-    return `${patch.console ? "/" : "/unexplained"}?${q.toString()}`;
+    const qs = q.toString();
+    return qs ? `${path}?${qs}` : path;
   };
 
   return (
@@ -65,12 +71,15 @@ export function ResourcesPage() {
       </div>
       <StatTiles
         summary={summary.data}
-        notListed={meta.data?.not_listed.calls ?? null}
-        hrefs={{ unexplained: hrefWith({}), console: hrefWith({ console: "1" }) }}
+        hrefs={{
+          unexplained: hrefWith("/unexplained", {}),
+          console: hrefWith("/unexplained", { reason: "clickops" }),
+          unlisted: hrefWith("/", { unlisted: "1" }),
+        }}
       />
       <SectionCard
         title="Changes over time"
-        description={`Per ${summary.data?.bucket ?? "day"}, with the filters below. Amber is unexplained.`}
+        description={`Per ${bucketWords[summary.data?.bucket ?? "day"]}, with the filters below. Amber is unexplained.`}
       >
         {summary.isError ? (
           <ErrorState error={summary.error} retry={() => void summary.refetch()} />
@@ -89,9 +98,17 @@ export function ResourcesPage() {
         description={
           filters.unlisted
             ? "Calls that name no resource and have no detailed rule, grouped by call."
-            : list.data
-              ? `Newest change first. ${formatNumber(list.data.not_listed.calls)} calls that name no resource are not listed.`
-              : "Newest change first."
+            : list.data && list.data.not_listed.changes > 0 ? (
+              <>
+                Newest change first. {plural(list.data.not_listed.changes, "change")} from{" "}
+                {plural(list.data.not_listed.calls, "kind of call", "kinds of call")} are not listed.{" "}
+                <button type="button" className="underline hover:text-foreground" onClick={() => update({ unlisted: true })}>
+                  List them
+                </button>
+              </>
+            ) : (
+              "Newest change first."
+            )
         }
       >
         <div className="mb-3">

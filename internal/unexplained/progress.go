@@ -38,6 +38,13 @@ type Backfill struct {
 	ReadShare float64 `json:"read_share"`
 	// Complete is true when every listed region has read the whole window.
 	Complete bool `json:"complete"`
+	// ReadFrom and ReadTo bound what any region read inside the window, and
+	// ReadSeconds is how long the union of every region's reads covers: a
+	// few hours read in full is shown as those hours, not as a share of a
+	// window of many days. Zero values when nothing was read.
+	ReadFrom    time.Time `json:"-"`
+	ReadTo      time.Time `json:"-"`
+	ReadSeconds int64     `json:"-"`
 }
 
 type span struct{ from, to time.Time }
@@ -84,6 +91,14 @@ func Progress(ivs []timeline.Interval, to time.Time, days int) Backfill {
 		}
 	}
 	window := to.Sub(from)
+	var all []span
+	for _, spans := range read {
+		all = append(all, spans...)
+	}
+	if u := merge(all); len(u) > 0 {
+		b.ReadFrom, b.ReadTo = u[0].from.UTC(), u[len(u)-1].to.UTC()
+		b.ReadSeconds = int64(total(u) / time.Second)
+	}
 	for k, spans := range read {
 		p := RegionProgress{Account: k.account, Region: k.region}
 		merged := merge(spans)

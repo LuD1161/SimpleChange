@@ -1,14 +1,25 @@
 {
   "resources": 13,
-  "changes": 28,
-  "unexplained": 20,
+  "changes": 30,
+  "unexplained": 22,
   "clickops": 1,
+  "not_listed": {
+    "calls": 1,
+    "changes": 2,
+    "unexplained": 2,
+    "clickops": 0
+  },
+  "unexplained_by_reason": {
+    "clickops": 1,
+    "low_confidence": 0,
+    "unattributed": 21
+  },
   "bucket": "day",
   "series": [
     {
       "start": "2026-10-20",
       "explained": 0,
-      "unexplained": 13
+      "unexplained": 15
     },
     {
       "start": "2026-10-21",

@@ -44,25 +44,40 @@ export const Meta = z.object({
   changes: z.number().int(),
   unexplained: z.number().int(),
   unexplained_by_reason: z.record(z.string(), z.number().int()),
+  clickops: z.number().int(),
   not_listed: NotListed,
   attribution_engine: z.string(),
   rules_version: z.string(),
+  read_from: isoTime.nullable(),
+  read_to: isoTime.nullable(),
+  read_seconds: z.number().int(),
 });
 export type Meta = z.infer<typeof Meta>;
 
+// start is YYYY-MM-DD for day and week buckets, YYYY-MM-DDTHH:MMZ for hour
+// and minute buckets (UTC).
 export const Bucket = z.object({
-  start: z.iso.date(),
+  start: z.union([z.iso.date(), z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/)]),
   explained: z.number().int(),
   unexplained: z.number().int(),
 });
 export type Bucket = z.infer<typeof Bucket>;
+
+export const SummaryNotListed = z.object({
+  calls: z.number().int(),
+  changes: z.number().int(),
+  unexplained: z.number().int(),
+  clickops: z.number().int(),
+});
 
 export const Summary = z.object({
   resources: z.number().int(),
   changes: z.number().int(),
   unexplained: z.number().int(),
   clickops: z.number().int(),
-  bucket: z.enum(["day", "week"]),
+  not_listed: SummaryNotListed,
+  unexplained_by_reason: z.record(z.string(), z.number().int()),
+  bucket: z.enum(["minute", "hour", "day", "week"]),
   series: z.array(Bucket),
 });
 export type Summary = z.infer<typeof Summary>;

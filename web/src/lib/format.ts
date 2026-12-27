@@ -43,3 +43,33 @@ export function middleTruncate(s: string, max: number): string {
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${formatNumber(n)} ${n === 1 ? one : many}`;
 }
+
+// durationWords is a duration in its largest sensible unit: "45 min",
+// "6 h", "3 days".
+export function durationWords(seconds: number): string {
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min`;
+  if (seconds < 48 * 3600) {
+    const h = Math.round((seconds / 3600) * 10) / 10;
+    return `${h} h`;
+  }
+  return plural(Math.round(seconds / 86400), "day");
+}
+
+const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const hmFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
+
+// readSpanWords says what part of the log was read: the times it spans and
+// how long the reads cover ("17:00–23:00 UTC on 16 Dec (6 h)"), so a few
+// hours read in full never show as "0% of the window".
+export function readSpanWords(fromIso: string, toIso: string, seconds: number): string {
+  const from = new Date(fromIso);
+  const to = new Date(toIso);
+  const sameDay = dayFmt.format(from) === dayFmt.format(to);
+  const span = sameDay
+    ? `${hmFmt.format(from)}–${hmFmt.format(to)} UTC on ${dayFmt.format(from)}`
+    : `${dayFmt.format(from)} ${hmFmt.format(from)} to ${dayFmt.format(to)} ${hmFmt.format(to)} UTC`;
+  const covered = (to.getTime() - from.getTime()) / 1000;
+  // Reads with gaps between them cover less than their span: say how much.
+  const amount = seconds < covered - 60 ? `${durationWords(seconds)} read in that span` : durationWords(seconds);
+  return `${span} (${amount})`;
+}

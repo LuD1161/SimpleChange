@@ -176,7 +176,13 @@ func whyText(r Reason, c *Change) string {
 		}
 		return "Nobody linked: " + r + "."
 	case ReasonLowConfidence:
-		return "The link to a person is weak (" + c.Attribution.Confidence + " confidence): it rests on a name the caller chose, not on proof."
+		// Only a person link is a link to a person; a service, repository or
+		// automation link is a link to whatever made the call.
+		who := "the caller"
+		if c.Attribution.ActorKind == ActorPerson {
+			who = "a person"
+		}
+		return "The link to " + who + " is weak (" + c.Attribution.Confidence + " confidence): it rests on a name the caller chose, not on proof."
 	}
 	return string(r)
 }

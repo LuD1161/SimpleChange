@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/chip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useUI, type Theme } from "@/store/ui";
-import { cn, formatNumber, relativeTime, utcTime } from "@/lib/format";
+import { cn, formatNumber, readSpanWords, relativeTime, utcTime } from "@/lib/format";
 import { Toaster } from "@/components/ui/toast";
 import { SearchBox } from "./search";
 
@@ -121,15 +121,19 @@ function DataBadge() {
 function PartialBanner() {
   const { data } = useQuery(metaQuery());
   if (!data?.partial) return null;
-  const share = data.read_share;
+  // Say which hours were read: a few hours read in full are a large part
+  // of a short investigation, yet round to 0% of a window of many days.
+  const window = `the window from ${data.window_from.slice(0, 10)} to ${data.window_to.slice(0, 10)}`;
+  const read =
+    data.read_from && data.read_to && data.read_seconds > 0
+      ? `Read ${readSpanWords(data.read_from, data.read_to, data.read_seconds)} of ${window}`
+      : data.read_share !== null
+        ? `Nothing of ${window} is read yet`
+        : "Only part of the log was read (how much is not known yet)";
   return (
     <div role="status" className="flex items-start gap-2 rounded-[var(--radius-base)] bg-amber-soft px-3 py-2 text-xs text-foreground ring-1 ring-amber/30">
       <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber" aria-hidden />
-      <span>
-        Only part of the log was read
-        {share !== null ? ` (${Math.round(share * 100)}% of the window from ${data.window_from.slice(0, 10)} to ${data.window_to.slice(0, 10)})` : " (how much is not known yet)"}
-        . Counts below can grow as the rest is read.
-      </span>
+      <span>{read}. Counts below can grow as the rest is read.</span>
     </div>
   );
 }

@@ -207,11 +207,22 @@ type V2Meta struct {
 	Changes    int        `json:"changes"`
 	// Unexplained counts unexplained changes over every resource, listed or
 	// not; ByReason splits them (a change can have several reasons).
+	// ClickOps counts the changes made in the console, listed or not. The
+	// Unexplained page with no filter lists exactly Unexplained changes,
+	// and with reason=clickops exactly ClickOps.
 	Unexplained int            `json:"unexplained"`
 	ByReason    map[string]int `json:"unexplained_by_reason"`
+	ClickOps    int            `json:"clickops"`
 	NotListed   V2NotListed    `json:"not_listed"`
 	Engine      string         `json:"attribution_engine"`
 	Rules       string         `json:"rules_version"`
+	// ReadFrom and ReadTo bound what was read inside the window, and
+	// ReadSeconds is how long the reads cover, so a page can say "read
+	// 17:00 to 23:00 (6 h)" where a share of a long window would round to
+	// 0%. Null and 0 when nothing was read.
+	ReadFrom    *time.Time `json:"read_from"`
+	ReadTo      *time.Time `json:"read_to"`
+	ReadSeconds int64      `json:"read_seconds"`
 }
 
 // V2NotListed counts the calls that name no resource: they have no rule,
@@ -244,6 +255,7 @@ func (s *Server) apiV2Meta(w http.ResponseWriter, r *http.Request) {
 		rs := c.bf.ReadShare
 		m.ReadShare = &rs
 	}
+	m.ReadFrom, m.ReadTo, m.ReadSeconds = timep(c.bf.ReadFrom), timep(c.bf.ReadTo), c.bf.ReadSeconds
 	for _, rr := range wi.resources {
 		if rr.Listed {
 			m.Resources++
@@ -260,6 +272,9 @@ func (s *Server) apiV2Meta(w http.ResponseWriter, r *http.Request) {
 		for _, reason := range ch.Reasons {
 			m.ByReason[string(reason)]++
 		}
+		if ch.Attribution.ClickOps {
+			m.ClickOps++
+		}
 	}
 	if n := len(wi.changes); n > 0 {
 		m.NewestAt, m.OldestAt = timep(wi.changes[0].OccurredAt), timep(wi.changes[n-1].OccurredAt)
@@ -272,20 +287,43 @@ func (s *Server) apiV2Meta(w http.ResponseWriter, r *http.Request) {
 // V2Summary is the stat tiles and the changes-over-time chart for the
 // active filters.
 type V2Summary struct {
-	Resources   int `json:"resources"`
+	// Resources counts the listed resources the filters keep (with
+	// unlisted=1, the calls that name no resource).
+	Resources int `json:"resources"`
+	// Changes, Unexplained and ClickOps count every change the filters
+	// keep, on listed resources and on calls that name no resource alike,
+	// so with no filter they equal the frame's totals (meta) and the
+	// Unexplained page's. NotListed is the part of them on calls that name
+	// no resource.
+	Changes     int                `json:"changes"`
+	Unexplained int                `json:"unexplained"`
+	ClickOps    int                `json:"clickops"`
+	NotListed   V2SummaryNotListed `json:"not_listed"`
+	// ByReason splits Unexplained by reason (a change can have several),
+	// so "nobody linked" and "low confidence" are told apart.
+	ByReason map[string]int `json:"unexplained_by_reason"`
+	// Bucket is the width of each series point: minute (5 minutes) when
+	// the changes span 3 hours or less, hour up to 2 days, day, or week
+	// (starting Monday) when they span more than 200 days.
+	Bucket string     `json:"bucket"`
+	Series []V2Bucket `json:"series"`
+}
+
+// V2SummaryNotListed is the part of a summary's totals on calls that name
+// no resource, and how many kinds of call they are.
+type V2SummaryNotListed struct {
+	Calls       int `json:"calls"`
 	Changes     int `json:"changes"`
 	Unexplained int `json:"unexplained"`
 	ClickOps    int `json:"clickops"`
-	// Bucket is the width of each series point: day, or week (starting
-	// Monday) when the changes span more than 200 days.
-	Bucket string     `json:"bucket"`
-	Series []V2Bucket `json:"series"`
 }
 
 // V2Bucket is one point of the changes-over-time chart. Explained and
 // unexplained add up to the changes in the bucket.
 type V2Bucket struct {
-	Start       string `json:"start"` // YYYY-MM-DD, UTC
+	// Start is the bucket's start in UTC: YYYY-MM-DD for day and week
+	// buckets, YYYY-MM-DDTHH:MMZ for hour and minute buckets.
+	Start       string `json:"start"`
 	Explained   int    `json:"explained"`
 	Unexplained int    `json:"unexplained"`
 }
@@ -296,33 +334,66 @@ func (s *Server) apiV2Summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := parseWebFilter(r)
-	var sum V2Summary
+	sum := V2Summary{ByReason: map[string]int{}}
+	for _, reason := range unexplained.Reasons {
+		sum.ByReason[string(reason)] = 0
+	}
 	var times []time.Time
 	var unexpl []bool
 	for _, rr := range wi.resources {
-		if !f.keepsResource(rr, "") {
+		if !f.keepsAnyResource(rr, "") {
 			continue
 		}
-		sum.Resources++
+		if rr.Listed == !f.Unlisted {
+			sum.Resources++
+		}
+		kept := 0
 		for _, i := range rr.Changes {
 			if !f.keepsChange(wi, i) {
 				continue
 			}
+			kept++
 			ch := &wi.changes[i]
+			u, co := len(ch.Reasons) > 0, ch.Attribution.ClickOps
 			sum.Changes++
-			u := len(ch.Reasons) > 0
 			if u {
 				sum.Unexplained++
 			}
-			if ch.Attribution.ClickOps {
+			for _, reason := range ch.Reasons {
+				sum.ByReason[string(reason)]++
+			}
+			if co {
 				sum.ClickOps++
+			}
+			if !rr.Listed {
+				sum.NotListed.Changes++
+				if u {
+					sum.NotListed.Unexplained++
+				}
+				if co {
+					sum.NotListed.ClickOps++
+				}
 			}
 			times = append(times, ch.OccurredAt)
 			unexpl = append(unexpl, u)
 		}
+		if !rr.Listed && kept > 0 {
+			sum.NotListed.Calls++
+		}
 	}
 	sum.Bucket, sum.Series = series(times, unexpl)
 	writeJSON(w, http.StatusOK, sum)
+}
+
+// keepsAnyResource is keepsResource over listed resources and calls that
+// name no resource alike, unless unlisted=1 asks for those calls alone:
+// totals of changes count both, so nothing is left out of them silently.
+func (f *webFilter) keepsAnyResource(r *webResource, skip string) bool {
+	g := *f
+	if !f.Unlisted {
+		g.Unlisted = !r.Listed
+	}
+	return g.keepsResource(r, skip)
 }
 
 func dayOf(t time.Time) time.Time {
@@ -335,9 +406,18 @@ func weekOf(t time.Time) time.Time {
 	return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7))
 }
 
-// series buckets changes by day (or week over long spans), with every
-// bucket between the first and the last present, so gaps show as zero
-// changes rather than vanishing.
+// Series bucket widths: a short span is drawn in minutes or hours, so six
+// hours of changes are not one bar.
+const (
+	minuteBucket     = 5 * time.Minute
+	minuteBucketSpan = 3 * time.Hour
+	hourBucketSpan   = 48 * time.Hour
+	weekBucketSpan   = 200 * 24 * time.Hour
+)
+
+// series buckets changes by minute, hour, day or week, by the span they
+// cover, with every bucket between the first and the last present, so gaps
+// show as zero changes rather than vanishing.
 func series(times []time.Time, unexpl []bool) (string, []V2Bucket) {
 	if len(times) == 0 {
 		return "day", []V2Bucket{}
@@ -351,15 +431,24 @@ func series(times []time.Time, unexpl []bool) (string, []V2Bucket) {
 			hi = t
 		}
 	}
-	bucket, of, step := "day", dayOf, func(t time.Time) time.Time { return t.AddDate(0, 0, 1) }
-	if hi.Sub(lo) > 200*24*time.Hour {
+	bucket, of, step, layout := "day", dayOf, func(t time.Time) time.Time { return t.AddDate(0, 0, 1) }, time.DateOnly
+	switch span := hi.Sub(lo); {
+	case span <= minuteBucketSpan:
+		bucket, layout = "minute", "2006-01-02T15:04Z"
+		of = func(t time.Time) time.Time { return t.UTC().Truncate(minuteBucket) }
+		step = func(t time.Time) time.Time { return t.Add(minuteBucket) }
+	case span <= hourBucketSpan:
+		bucket, layout = "hour", "2006-01-02T15:04Z"
+		of = func(t time.Time) time.Time { return t.UTC().Truncate(time.Hour) }
+		step = func(t time.Time) time.Time { return t.Add(time.Hour) }
+	case span > weekBucketSpan:
 		bucket, of, step = "week", weekOf, func(t time.Time) time.Time { return t.AddDate(0, 0, 7) }
 	}
 	idx := map[time.Time]int{}
 	var out []V2Bucket
 	for t := of(lo); !t.After(of(hi)); t = step(t) {
 		idx[t] = len(out)
-		out = append(out, V2Bucket{Start: t.Format(time.DateOnly)})
+		out = append(out, V2Bucket{Start: t.Format(layout)})
 	}
 	for i, t := range times {
 		b := &out[idx[of(t)]]
@@ -978,8 +1067,11 @@ type V2Unexplained struct {
 	PageSize int                 `json:"page_size"`
 	// Reasons counts the changes each reason chip would give, with the
 	// other filters applied.
-	Reasons   map[string]int `json:"reasons"`
-	NotListed int            `json:"not_listed"`
+	Reasons map[string]int `json:"reasons"`
+	// NotListed counts how many of the Total changes are on calls that
+	// name no resource. They are in Items like every other change; this
+	// only says how many of them there are.
+	NotListed int `json:"not_listed"`
 }
 
 func (s *Server) apiV2Unexplained(w http.ResponseWriter, r *http.Request) {
@@ -1018,12 +1110,16 @@ func (s *Server) apiV2Unexplained(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rr := resOf[i]
-		if !rr.Listed && !f.Unlisted {
-			out.NotListed++
+		// Every unexplained change is listed here, whether or not its call
+		// names a resource: a change the page leaves out is one nobody
+		// reviews. unlisted=1 narrows to the calls that name no resource.
+		if !f.keepsAnyResource(rr, "who") || !f.keepsChange(wi, i) {
 			continue
 		}
-		if !f.keepsResource(rr, "who") || !f.keepsChange(wi, i) {
-			continue
+		if reason == "" || slices.Contains(c.Reasons, reason) {
+			if !rr.Listed {
+				out.NotListed++
+			}
 		}
 		for _, rs := range c.Reasons {
 			out.Reasons[string(rs)]++

@@ -153,6 +153,23 @@ func TestV2Summary(t *testing.T) {
 	if b, s := series(long, []bool{false, true}); b != "week" || s[0].Start != "2024-12-30" || s[len(s)-1].Unexplained != 1 {
 		t.Errorf("long series %s %v", b, s[0])
 	}
+	// Six hours are drawn by the hour, not as one bar, and every hour
+	// between the first and the last is present.
+	t0 := time.Date(2026, 12, 16, 17, 10, 0, 0, time.UTC)
+	six := []time.Time{t0, t0.Add(2 * time.Hour), t0.Add(5*time.Hour + 40*time.Minute)}
+	if b, s := series(six, []bool{false, true, false}); b != "hour" || len(s) != 6 || s[0].Start != "2026-12-16T17:00Z" ||
+		s[5].Start != "2026-12-16T22:00Z" || s[2].Unexplained != 1 || s[5].Explained != 1 {
+		t.Errorf("six-hour series %s %v", b, s)
+	}
+	// Under three hours, five-minute buckets.
+	short := []time.Time{t0, t0.Add(12 * time.Minute)}
+	if b, s := series(short, []bool{false, false}); b != "minute" || len(s) != 3 || s[0].Start != "2026-12-16T17:10Z" || s[2].Explained != 1 {
+		t.Errorf("short series %s %v", b, s)
+	}
+	// Two days and a bit are drawn by the day.
+	if b, _ := series([]time.Time{t0, t0.Add(49 * time.Hour)}, []bool{false, false}); b != "day" {
+		t.Errorf("49-hour series by %s", b)
+	}
 }
 
 func TestV2Resources(t *testing.T) {
@@ -368,9 +385,13 @@ func TestV2Unexplained(t *testing.T) {
 	if u.Total == 0 || len(u.Reasons) != 3 || u.PageSize != PageSize {
 		t.Fatalf("unexplained %+v", u)
 	}
+	unlistedItems := 0
 	for i, it := range u.Items {
-		if len(it.Reasons) == 0 || len(it.Why) != len(it.Reasons) || !it.Listed {
+		if len(it.Reasons) == 0 || len(it.Why) != len(it.Reasons) {
 			t.Errorf("item %+v", it)
+		}
+		if !it.Listed {
+			unlistedItems++
 		}
 		if i > 0 && it.OccurredAt.After(u.Items[i-1].OccurredAt) {
 			t.Error("not newest first")
@@ -385,10 +406,20 @@ func TestV2Unexplained(t *testing.T) {
 			t.Errorf("reason filter let %v through", it.Reasons)
 		}
 	}
-	// The calls that name no resource are counted, and listed on request.
+	// The calls that name no resource are listed with the rest (nothing is
+	// left out silently), counted, and listed alone on request.
 	un := v2Get[V2Unexplained](t, s, "/api/v2/unexplained?unlisted=1")
-	if u.NotListed != 2 || un.Total != 2 || un.Items[0].Listed {
-		t.Errorf("not listed %d, unlisted list %+v", u.NotListed, un)
+	if u.NotListed != 2 || unlistedItems != 2 || un.Total != 2 || un.Items[0].Listed {
+		t.Errorf("not listed %d, %d in the list, unlisted list %+v", u.NotListed, unlistedItems, un)
+	}
+	// The sidebar badge and the console tile equal the totals of the pages
+	// they open, and the home page tiles equal the frame's totals.
+	meta := v2Get[V2Meta](t, s, "/api/v2/meta")
+	sum := v2Get[V2Summary](t, s, "/api/v2/summary")
+	if meta.Unexplained != u.Total || meta.ClickOps != co.Total || sum.Unexplained != u.Total || sum.ClickOps != co.Total ||
+		sum.Changes != meta.Changes || sum.NotListed.Changes != meta.NotListed.Changes || sum.NotListed.Calls != meta.NotListed.Calls {
+		t.Errorf("totals disagree: meta %d/%d/%d, summary %d/%d/%d (not listed %+v vs %+v), unexplained page %d, console page %d",
+			meta.Changes, meta.Unexplained, meta.ClickOps, sum.Changes, sum.Unexplained, sum.ClickOps, sum.NotListed, meta.NotListed, u.Total, co.Total)
 	}
 	nobody := v2Get[V2Unexplained](t, s, "/api/v2/unexplained?who=nobody&console=1")
 	for _, it := range nobody.Items {

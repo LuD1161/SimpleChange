@@ -239,6 +239,41 @@ async function exportCSV(browser: Browser) {
   await ctx.close();
 }
 
+// Every count in the frame equals the total on the page it opens: the
+// sidebar's Unexplained badge, the Unexplained page's own total, and the
+// Unexplained and console tiles, whose links open that page.
+async function totals(browser: Browser) {
+  const [ctx, page, errors] = await newPage(browser);
+  const num = (s: string | null) => Number((s ?? "").replace(/[^0-9]/g, ""));
+  const api = async <T,>(path: string) => (await (await fetch(`${base}${path}`)).json()) as T;
+  const meta = await api<{ changes: number; unexplained: number; clickops: number }>("/api/v2/meta");
+  const summary = await api<{ changes: number; unexplained: number; clickops: number }>("/api/v2/summary");
+  check("summary counts every change, as the header does", summary.changes === meta.changes, `${summary.changes} vs ${meta.changes}`);
+  await page.goto(`${base}/`, { waitUntil: "networkidle" });
+  await settled(page);
+  const badge = num(await page.locator("a[href='/unexplained'] .rounded-full").first().textContent());
+  const tiles = await page.evaluate(() =>
+    [...document.querySelectorAll("main a")]
+      .filter((a) => a.querySelector(".text-2xl"))
+      .map((a) => ({ href: a.getAttribute("href") ?? "", value: a.querySelector(".text-2xl")?.textContent ?? "" })),
+  );
+  const tile = (path: string) => tiles.find((t) => t.href === path);
+  check("sidebar badge is the Unexplained total", badge === meta.unexplained, `${badge} vs ${meta.unexplained}`);
+  check("Unexplained tile equals the sidebar badge", num(tile("/unexplained")?.value ?? "") === badge, JSON.stringify(tiles));
+  const consoleTile = tile("/unexplained?reason=clickops");
+  check("console tile opens the console changes and equals their count", num(consoleTile?.value ?? "") === meta.clickops, JSON.stringify(tiles));
+  for (const [path, want, name] of [
+    ["/unexplained", badge, "Unexplained page total equals the sidebar badge"],
+    ["/unexplained?reason=clickops", num(consoleTile?.value ?? ""), "console page total equals the console tile"],
+  ] as const) {
+    await page.goto(`${base}${path}`, { waitUntil: "networkidle" });
+    const shown = num(await page.locator("main h2 .rounded-full").first().textContent());
+    check(name, shown === want, `${shown} vs ${want}`);
+  }
+  check("no page errors while checking totals", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
 const widths = [360, 390, 768, 1024, 1280, 1440, 1920];
 
 async function layout(page: Page, label: string) {
@@ -321,7 +356,7 @@ async function resize(browser: Browser) {
 
 const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME ?? "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const t0 = Date.now();
-for (const [name, suite] of [["url state", urlState], ["bad params", badParams], ["deep links", deepLinks], ["two tabs", twoTabs], ["export", exportCSV], ["resize", resize]] as const) {
+for (const [name, suite] of [["url state", urlState], ["bad params", badParams], ["deep links", deepLinks], ["two tabs", twoTabs], ["export", exportCSV], ["totals", totals], ["resize", resize]] as const) {
   const before = passed + failures.length;
   try {
     await suite(browser);
