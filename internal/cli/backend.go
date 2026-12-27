@@ -234,6 +234,22 @@ func (e *env) connect(cfg config.Config, telemetryFlag, raw string, migrateLock 
 	return d, nil
 }
 
+// SQLite ingest settings. A batch of 5,000 events with a 256 MiB page cache
+// and a 256 MiB WAL auto-checkpoint (65,536 4 KiB pages) writes about half
+// the bytes of SQLite's defaults at speed; --sqlite-cache-mb lowers the
+// cache on a small machine.
+const (
+	defaultSQLiteCacheMB         = 256
+	ingestWALAutoCheckpointPages = 65536
+)
+
+// sqliteIngestTuning is how timeline ingest sizes SQLite's page cache and WAL
+// auto-checkpoint.
+type sqliteIngestTuning struct {
+	CacheKiB            int
+	AutoCheckpointPages int
+}
+
 // connectSQLite opens the SQLite file at path, without checking its schema;
 // create lets a missing file be created.
 func (e *env) connectSQLite(cfg config.Config, telemetryFlag, path string, create bool) (*sqlitestore.DB, error) {
@@ -241,7 +257,12 @@ func (e *env) connectSQLite(cfg config.Config, telemetryFlag, path string, creat
 	if telemetryFlag != "off" && e.sqlTel == nil {
 		e.sqlTel = &sqlitestore.Telemetry{}
 	}
-	return sqlitestore.Open(e.ctx, path, sqlitestore.Options{MaxConns: int(cfg.Database.Conns()), Tel: e.sqlTel, Create: create})
+	o := sqlitestore.Options{MaxConns: int(cfg.Database.Conns()), Tel: e.sqlTel, Create: create}
+	if e.sqliteIngest != nil {
+		o.CacheSizeKiB = e.sqliteIngest.CacheKiB
+		o.WalAutoCheckpointPages = e.sqliteIngest.AutoCheckpointPages
+	}
+	return sqlitestore.Open(e.ctx, path, o)
 }
 
 // openStore opens the timeline store a reading command uses: the database

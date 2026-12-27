@@ -542,3 +542,94 @@ func TestCreateTightensMode(t *testing.T) {
 		t.Errorf("-wal mode %v after db migrate", fi.Mode().Perm())
 	}
 }
+
+// Ingest tuning reaches every connection: a 256 MiB page cache and a 65,536
+// page WAL auto-checkpoint, while an untuned open leaves SQLite's defaults.
+func TestOpenConnectionTuning(t *testing.T) {
+	if _, err := Open(ctx, filepath.Join(t.TempDir(), "bad.db"), Options{Create: true, CacheSizeKiB: -1}); err == nil {
+		t.Error("a negative cache size was accepted")
+	}
+	path := filepath.Join(t.TempDir(), "tuned.db")
+	d, err := Open(ctx, path, Options{Create: true, CacheSizeKiB: 262144, WalAutoCheckpointPages: 65536})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	// Hold two connections at once so the pragmas are checked on both.
+	c1, err := d.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	c2, err := d.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	for i, c := range []*sql.Conn{c1, c2} {
+		var cache, auto int
+		if err := c.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cache); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&auto); err != nil {
+			t.Fatal(err)
+		}
+		if cache != -262144 || auto != 65536 {
+			t.Errorf("connection %d: cache_size %d, wal_autocheckpoint %d; want -262144, 65536", i, cache, auto)
+		}
+	}
+	plain, err := Open(ctx, filepath.Join(t.TempDir(), "plain.db"), Options{Create: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	var cache, auto int
+	if err := plain.db.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.db.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&auto); err != nil {
+		t.Fatal(err)
+	}
+	if cache == -262144 || auto == 65536 {
+		t.Errorf("untuned open has cache_size %d, wal_autocheckpoint %d", cache, auto)
+	}
+}
+
+// Checkpoint leaves the WAL empty without losing committed rows, so a bulk
+// ingest does not leave a large -wal file beside the database.
+func TestCheckpointTruncatesWAL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal.db")
+	d, err := Open(ctx, path, Options{Create: true, CacheSizeKiB: 262144, WalAutoCheckpointPages: 65536})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.ExecContext(ctx, `CREATE TABLE wal_test (x BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	blob := make([]byte, 4096)
+	for range 200 {
+		if _, err := d.db.ExecContext(ctx, `INSERT INTO wal_test VALUES (?)`, blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.Stat(path + "-wal")
+	if err != nil || before.Size() == 0 {
+		t.Fatalf("WAL before checkpoint: %v %v", before, err)
+	}
+	if err := d.Checkpoint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() != 0 {
+		t.Errorf("WAL is %d bytes after checkpoint, want 0", fi.Size())
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Error(err)
+	}
+	var n int
+	if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM wal_test`).Scan(&n); err != nil || n != 200 {
+		t.Errorf("rows after checkpoint: %d, %v", n, err)
+	}
+}

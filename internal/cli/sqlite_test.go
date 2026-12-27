@@ -79,6 +79,27 @@ func TestSQLiteSchemaAndURL(t *testing.T) {
 	}
 }
 
+// --sqlite-cache-mb must be at least 1, and a smaller cache still ingests;
+// the run ends with the WAL truncated.
+func TestSQLiteCacheFlag(t *testing.T) {
+	path := migratedSQLite(t)
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", "off"}, fixtureInputs(t)...)
+	if r := sc(t, append(args, "--sqlite-cache-mb", "0")...); r.code != 2 || !strings.Contains(r.stderr, "--sqlite-cache-mb") {
+		t.Errorf("--sqlite-cache-mb 0: code %d, stderr %q", r.code, r.stderr)
+	}
+	if r := sc(t, append(args, "--sqlite-cache-mb", "1")...); r.code != 0 {
+		t.Errorf("--sqlite-cache-mb 1 ingest: %s", r.stderr)
+	}
+	if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() != 0 {
+		t.Errorf("-wal is %d bytes after ingest, want 0 or absent", fi.Size())
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
+		t.Errorf("database after ingest: %v %v", fi, err)
+	}
+}
+
 // serve's database source over SQLite changes generation when the data does.
 func TestDBSourceGenerationSQLite(t *testing.T) {
 	path := migratedSQLite(t)

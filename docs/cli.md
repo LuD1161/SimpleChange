@@ -32,7 +32,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
 
 ```text
   -batch-size int
-    	events written to the store per batch; on a database each batch is one transaction (default 500)
+    	events written to the store per batch; on a database each batch is one transaction (default 5000)
   -checkpoint duration
     	with --in -: save the state this often while reading (e.g. 30s), so a stream that never ends keeps its progress; 0 saves only at the end. Ctrl-C then saves what was read and exits 130
   -checkpoint-records int
@@ -61,6 +61,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	what to keep of each change's CloudTrail record. pointer: the source IP, user agent and main request fields, plus where the full record is, which is read back from the log file when someone opens it. copy: the full record as well, for piped input, offline use or logs that are deleted early. Secrets are replaced in both. Empty takes raw_records.mode from the config file (default pointer)
   -session-grace duration
     	how long an STS session that no stored change uses is kept after it expired, counted back from the newest event in the store; at the end of the run every other unused session is deleted (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired stays unattributed, its caller ARN still shown. 0 takes retention.session_grace from the config file (default 24h)
+  -sqlite-cache-mb int
+    	SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine (default 256)
   -state string
     	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -stdin-format string

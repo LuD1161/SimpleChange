@@ -101,6 +101,14 @@ type Options struct {
 	// `db migrate` sets it: any other command on a missing file fails, so a
 	// mistyped path leaves nothing behind.
 	Create bool
+	// CacheSizeKiB, when positive, sets SQLite's cache_size pragma to
+	// -CacheSizeKiB (a KiB-sized page cache) on every connection. Zero keeps
+	// SQLite's default (2 MiB). Ingest raises it for the bulk write.
+	CacheSizeKiB int
+	// WalAutoCheckpointPages, when positive, sets wal_autocheckpoint: a
+	// checkpoint runs after this many pages are in the WAL. Zero keeps
+	// SQLite's default (1,000 pages, about 4 MiB).
+	WalAutoCheckpointPages int
 }
 
 // ErrNoFile means the database file does not exist and Open was not asked
@@ -141,6 +149,9 @@ func Open(ctx context.Context, path string, o Options) (*DB, error) {
 	}
 	if o.BusyTimeout <= 0 {
 		o.BusyTimeout = 5 * time.Second
+	}
+	if o.CacheSizeKiB < 0 || o.WalAutoCheckpointPages < 0 {
+		return nil, errors.New("sqlitestore: negative connection tuning")
 	}
 	// The file is created here, owner-only, before SQLite opens it: SQLite
 	// would create it with the umask's mode, and its -wal and -shm files
@@ -183,6 +194,12 @@ func Open(ctx context.Context, path string, o Options) (*DB, error) {
 	q.Set("_synchronous", "NORMAL")
 	q.Set("_foreign_keys", "0")
 	q.Set("_txlock", "immediate")
+	if o.CacheSizeKiB > 0 {
+		q.Add("_pragma", fmt.Sprintf("cache_size(-%d)", o.CacheSizeKiB))
+	}
+	if o.WalAutoCheckpointPages > 0 {
+		q.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", o.WalAutoCheckpointPages))
+	}
 	db, err := sql.Open("sqlite", path+"?"+q.Encode())
 	if err != nil {
 		return nil, fmt.Errorf("sqlitestore: %w", err)
@@ -209,6 +226,18 @@ func (d *DB) Close() {
 			d.tel.DBBytes.Store(FileBytes(d.path))
 		}
 	})
+}
+
+// Checkpoint moves the WAL into the database file and truncates the -wal
+// file to zero bytes, so a bulk ingest does not leave a large WAL beside the
+// database. It runs outside any write transaction, under the writer lock.
+func (d *DB) Checkpoint(ctx context.Context) error {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	if _, err := d.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return d.wrap("checkpoint", err)
+	}
+	return nil
 }
 
 // FileBytes is the size on disk of the database at path: the main file

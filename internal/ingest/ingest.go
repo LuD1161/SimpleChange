@@ -54,9 +54,9 @@ type Options struct {
 }
 
 // DefaultBatchSize is the events per store batch when Options leaves it
-// zero: large enough that a database commits rarely, small enough that a
-// batch holds only a few hundred events' rows in memory.
-const DefaultBatchSize = 500
+// zero: large enough that a database commits and checkpoints rarely, small
+// enough that a batch holds only a few thousand events' rows in memory.
+const DefaultBatchSize = 5000
 
 // maxLoggedBad bounds per-record warnings so a poisoned file cannot flood
 // stderr; the counters still count every record.

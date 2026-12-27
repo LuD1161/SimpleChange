@@ -98,6 +98,7 @@ type ingestOpts struct {
 	windowFromTime time.Time
 	windowToTime   time.Time
 	batchSize      int
+	sqliteCacheMB  int
 	sessionGrace   time.Duration
 	noRedact       bool
 	workers        int
@@ -230,6 +231,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
 				fs.IntVar(&o.batchSize, "batch-size", ingest.DefaultBatchSize, "events written to the store per batch; on a database each batch is one transaction")
+				fs.IntVar(&o.sqliteCacheMB, "sqlite-cache-mb", defaultSQLiteCacheMB, "SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine")
 				fs.IntVar(&o.workers, "workers", 0, "parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 0 (the default) uses one worker per CPU, capped at 8; 1 reads sequentially. Applies to file inputs only, not a stream on - ")
 				fs.StringVar(&o.progress, "progress", "auto", "print progress to stderr while reading: auto (only when stderr is a terminal), on or off")
 				return o
@@ -388,6 +390,9 @@ type env struct {
 	// sourceTel counts what each input source delivered (ingest's --in,
 	// backfill's LookupEvents or trail reader); nil when telemetry is off.
 	sourceTel *telemetry.Sources
+	// sqliteIngest tunes SQLite connections for a bulk timeline ingest
+	// (larger cache, fewer WAL checkpoints); nil on every other command.
+	sqliteIngest *sqliteIngestTuning
 }
 
 // Usage is the top-level help text.
@@ -690,6 +695,9 @@ func runIngest(e *env, o any) (err error) {
 	if opts.batchSize < 1 {
 		return usageError{"--batch-size must be at least 1"}
 	}
+	if opts.sqliteCacheMB < 1 {
+		return usageError{"--sqlite-cache-mb must be at least 1"}
+	}
 	if opts.workers < 0 {
 		return usageError{"--workers must not be negative"}
 	}
@@ -729,6 +737,10 @@ func runIngest(e *env, o any) (err error) {
 	}
 	e.newStoreTel(&opts.common)
 	e.newSourceTel(&opts.common)
+	// Ingest bulks writes into SQLite: a larger page cache and a higher WAL
+	// auto-checkpoint threshold cut how much is written, and the WAL is
+	// truncated when the run ends.
+	e.sqliteIngest = &sqliteIngestTuning{CacheKiB: opts.sqliteCacheMB * 1024, AutoCheckpointPages: ingestWALAutoCheckpointPages}
 	db, err := e.openDB(&opts.common, openWrite)
 	if err != nil {
 		return err
@@ -808,6 +820,13 @@ func runIngest(e *env, o any) (err error) {
 	if err == nil {
 		if err = save(); err != nil {
 			err = fmt.Errorf("saving state: %w", err)
+		}
+	}
+	if err == nil {
+		if d, ok := db.(*sqlitestore.DB); ok {
+			if cerr := d.Checkpoint(e.ctx); cerr != nil {
+				e.log.Warn("SQLite WAL checkpoint failed at the end of ingest", "err", cerr)
+			}
 		}
 	}
 	if err != nil {
