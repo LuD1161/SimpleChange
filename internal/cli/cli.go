@@ -230,7 +230,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
 				fs.IntVar(&o.batchSize, "batch-size", ingest.DefaultBatchSize, "events written to the store per batch; on a database each batch is one transaction")
-				fs.IntVar(&o.workers, "workers", defaultIngestWorkers(), "parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 1 reads sequentially. Applies to file inputs only, not a stream on - ")
+				fs.IntVar(&o.workers, "workers", 0, "parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 0 (the default) uses one worker per CPU, capped at 8; 1 reads sequentially. Applies to file inputs only, not a stream on - ")
 				fs.StringVar(&o.progress, "progress", "auto", "print progress to stderr while reading: auto (only when stderr is a terminal), on or off")
 				return o
 			},
@@ -690,8 +690,11 @@ func runIngest(e *env, o any) (err error) {
 	if opts.batchSize < 1 {
 		return usageError{"--batch-size must be at least 1"}
 	}
-	if opts.workers < 1 {
-		return usageError{"--workers must be at least 1"}
+	if opts.workers < 0 {
+		return usageError{"--workers must not be negative"}
+	}
+	if opts.workers == 0 {
+		opts.workers = defaultIngestWorkers()
 	}
 	if opts.progress != "auto" && opts.progress != "on" && opts.progress != "off" {
 		return usageError{fmt.Sprintf("--progress must be auto, on or off, not %q", opts.progress)}
