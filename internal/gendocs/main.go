@@ -183,8 +183,12 @@ func Rules(rs *rules.Set) string {
 		if len(paths) == 0 && e.Action != "create" && e.Action != "delete" {
 			paths = []string{"`*` (details not in the log)"}
 		}
+		why := e.Why
+		if e.Ignorable {
+			why += " Ignorable: a deployment's config may leave this call out (`ignored_calls.add`)."
+		}
 		fmt.Fprintf(&b, "| `%s` | `%s` | yes | %s | %s | %s | %s |\n", e.EventSource, e.EventName, e.Action,
-			cell(strings.Join(subj, "; ")), cell(strings.Join(paths, "; ")), cell(e.Why))
+			cell(strings.Join(subj, "; ")), cell(strings.Join(paths, "; ")), cell(why))
 	}
 	return b.String()
 }

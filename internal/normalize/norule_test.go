@@ -294,8 +294,9 @@ func TestIgnoredCalls(t *testing.T) {
 }
 
 // Step Functions task callbacks and ECR layer uploads are ignored and
-// counted by name; StartExecution and PutImage are still kept as no-rule
-// rows, unless the deployment's config adds them.
+// counted by name; PutImage is still kept as a no-rule row and
+// StartExecution has a rule, unless the deployment's config adds them
+// (StartExecution's rule is ignorable).
 func TestIgnoredCallsByName(t *testing.T) {
 	tel := telemetry.NewIngest(observed)
 	n := newN(tel)
@@ -307,10 +308,11 @@ func TestIgnoredCallsByName(t *testing.T) {
 			t.Errorf("%s: result %d, %d rows", c[1], r, len(rows))
 		}
 	}
-	for _, c := range [][2]string{{"states.amazonaws.com", "StartExecution"}, {"ecr.amazonaws.com", "PutImage"}} {
-		if rows, r := n.Normalize(parse(t, writeRec(t, c[0], c[1], `"requestParameters":{"name":"x"}`)), "ref", observed); r != NoRule || len(rows) == 0 {
-			t.Errorf("%s: result %d, %d rows, want a no-rule row", c[1], r, len(rows))
-		}
+	if rows, r := n.Normalize(parse(t, writeRec(t, "ecr.amazonaws.com", "PutImage", `"requestParameters":{"name":"x"}`)), "ref", observed); r != NoRule || len(rows) == 0 {
+		t.Errorf("PutImage: result %d, %d rows, want a no-rule row", r, len(rows))
+	}
+	if rows, r := n.Normalize(parse(t, writeRec(t, "states.amazonaws.com", "StartExecution", sfnStart)), "ref", observed); r != Change || len(rows) != 1 {
+		t.Errorf("StartExecution: result %d, %d rows, want a rule row", r, len(rows))
 	}
 	s := telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel, nil)
 	if s.Ingest["events_ignored"] != 7 || s.Ignored["states.amazonaws.com/SendTaskSuccess"] != 2 || s.Ignored["ecr.amazonaws.com/UploadLayerPart"] != 1 || len(s.Ignored) != 6 {
@@ -323,7 +325,7 @@ func TestIgnoredCallsByName(t *testing.T) {
 	tel2 := telemetry.NewIngest(observed)
 	tel2.TrackIgnored(rs.IgnoredNames())
 	n2 := &Normalizer{Rules: rs, Org: "o", Mode: timeline.ModeBackfill, Tel: tel2, Hinter: n.Hinter}
-	if _, r := n2.Normalize(parse(t, writeRec(t, "states.amazonaws.com", "StartExecution", `"requestParameters":{"name":"x"}`)), "ref", observed); r != Ignored {
+	if _, r := n2.Normalize(parse(t, writeRec(t, "states.amazonaws.com", "StartExecution", sfnStart)), "ref", observed); r != Ignored {
 		t.Errorf("added StartExecution: result %d", r)
 	}
 	if rows, r := n2.Normalize(parse(t, writeRec(t, "ecr.amazonaws.com", "UploadLayerPart", `"requestParameters":{"name":"x"}`)), "ref", observed); r != NoRule || len(rows) == 0 {
@@ -331,5 +333,32 @@ func TestIgnoredCallsByName(t *testing.T) {
 	}
 	if s := telemetry.Summarize(telemetry.Run{}, observed, "", "", "", tel2, nil); s.Ignored["states.amazonaws.com/StartExecution"] != 1 {
 		t.Errorf("added call not counted by name: %v", s.Ignored)
+	}
+}
+
+// sfnStart is a StartExecution's request and response: the state machine,
+// a caller-chosen input that must never be stored, and the execution.
+const sfnStart = `"requestParameters":{"stateMachineArn":"arn:aws:states:us-east-1:111111111111:stateMachine:orders","name":"run-1","input":"{\"token\":\"sk-live-0000000000000000\"}"},` +
+	`"responseElements":{"executionArn":"arn:aws:states:us-east-1:111111111111:execution:orders:run-1","startDate":"Dec 16, 2026, 5:00:00 PM"}`
+
+// StartExecution is a run of its state machine, recorded as a member of
+// executions; the input is not in the row.
+func TestStartExecutionIsARunOfItsStateMachine(t *testing.T) {
+	n := newN(nil)
+	rows, r := n.Normalize(parse(t, writeRec(t, "states.amazonaws.com", "StartExecution", sfnStart)), "ref", observed)
+	if r != Change || len(rows) != 1 {
+		t.Fatalf("result %d, %d rows", r, len(rows))
+	}
+	row := rows[0]
+	if row.EntityType != "sfn_state_machine" || row.Subject != "arn:aws:states:us-east-1:111111111111:stateMachine:orders" || row.Action != "update" {
+		t.Errorf("row %s %s %s", row.EntityType, row.Subject, row.Action)
+	}
+	if len(row.Changed) != 1 || row.Changed[0].Path != "executions" || row.Changed[0].Op != timeline.OpAdd ||
+		string(row.Changed[0].After) != `"arn:aws:states:us-east-1:111111111111:execution:orders:run-1"` {
+		t.Errorf("changed %+v", row.Changed)
+	}
+	b, _ := json.Marshal(row)
+	if strings.Contains(string(b), "sk-live") || strings.Contains(string(b), "token") {
+		t.Errorf("the row carries the input: %s", b)
 	}
 }

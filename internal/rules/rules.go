@@ -171,6 +171,11 @@ type Event struct {
 	Action      string `json:"action,omitempty"`
 	Why         string `json:"why,omitempty"`
 	Rows        []*Row `json:"rows,omitempty"`
+	// Ignorable lets a deployment's config add the call to its ignore list
+	// although it has a rule (ignored_calls.add): a call that records runs
+	// rather than configuration, such as starting a workflow, whose volume
+	// can drown everything else.
+	Ignorable bool `json:"ignorable,omitempty"`
 
 	set *Set
 }
@@ -587,7 +592,8 @@ const UserIgnoreWhy = "Ignored by this deployment's config file (ignored_calls.a
 // WithIgnored returns a copy of the set whose ignore list has add appended
 // and keep removed, for a deployment that wants more or less noise left
 // out than the reviewed list. Calls that have a detailed rule cannot be
-// added: ignoring them would hide changes the rule records. Adding a call
+// added, unless the rule is Ignorable: ignoring them would hide changes the
+// rule records. Adding a call
 // already ignored, or keeping one that is not, changes nothing and is
 // returned as a note, so a config written for another rule-set version
 // still loads. The copy keeps NormalizerVersion: the rows of the calls it
@@ -614,7 +620,7 @@ func (s *Set) WithIgnored(add, keep []Call) (*Set, []string, error) {
 	}
 	for _, c := range add {
 		k := [2]string{c.EventSource, c.EventName}
-		if s.byKey[k] != nil {
+		if r := s.byKey[k]; r != nil && !r.Ignorable {
 			return nil, nil, fmt.Errorf("ignored_calls.add: %s %s has a detailed rule; ignoring it would hide the changes it records", k[0], k[1])
 		}
 		if _, ok := s.ignore[k]; ok && !drop[k] {

@@ -66,6 +66,9 @@ func (n *Normalizer) Normalize(rec *cloudtrail.Record, rawRef string, observedAt
 	tel := n.Tel
 	rule := n.Rules.Lookup(rec.EventSource, rec.EventName)
 	switch {
+	case rule != nil && rule.Ignorable && n.ignored(rec.EventSource, rec.EventName):
+		// The deployment's config left out a call whose rule allows it.
+		return nil, Ignored
 	case rule == nil && rec.IsReadOnly():
 		if tel != nil {
 			tel.EventsReadOnly.Add(1)
