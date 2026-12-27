@@ -25,7 +25,7 @@ var ErrPruneNeedsMigrateRole = errors.New("dropping partitions is DDL: run `simp
 // partitionName is a monthly partition sc_ensure_month creates. Only these
 // are ever dropped: never the DEFAULT partitions, never a table of another
 // name.
-var partitionName = regexp.MustCompile(`^(sc_timeline_rows|sc_sts_sessions)_([0-9]{4})_([0-9]{2})$`)
+var partitionName = regexp.MustCompile(`^(sc_timeline_rows|sc_sessions)_([0-9]{4})_([0-9]{2})$`)
 
 // partition is one monthly partition and the month it holds.
 type partition struct {
@@ -40,7 +40,7 @@ func (d *DB) monthlyPartitions(ctx context.Context, q pgx.Tx) ([]partition, erro
 	query := `SELECT c.relname::text FROM pg_inherits i
 JOIN pg_class c ON c.oid = i.inhrelid
 JOIN pg_class p ON p.oid = i.inhparent
-WHERE p.relnamespace = 'public'::regnamespace AND p.relname IN ('sc_timeline_rows', 'sc_sts_sessions')
+WHERE p.relnamespace = 'public'::regnamespace AND p.relname IN ('sc_timeline_rows', 'sc_sessions')
   AND pg_get_expr(c.relpartbound, c.oid) <> 'DEFAULT'`
 	var rows pgx.Rows
 	var err error
@@ -79,7 +79,7 @@ WHERE p.relnamespace = 'public'::regnamespace AND p.relname IN ('sc_timeline_row
 
 // Prune applies retention (ADR-0005) to the whole database: it drops the
 // monthly partitions of sc_timeline_rows that end at or before start and
-// those of sc_sts_sessions that end at or before store.SessionCutoff(start)
+// those of sc_sessions that end at or before store.SessionCutoff(start)
 // (sessions lag one month), and merges and trims every org's coverage with
 // store.TrimCoverage. Partitions hold every org's rows of their month, so
 // the window applies to every org in the database. Rows are never deleted
@@ -106,7 +106,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 	for _, p := range parts {
 		end := p.month.AddDate(0, 1, 0)
 		limit := start
-		if p.parent == "sc_sts_sessions" {
+		if p.parent == "sc_sessions" {
 			limit = cut
 		}
 		if !end.After(limit) {
@@ -115,7 +115,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 	}
 	for _, p := range drop {
 		col := "occurred_at"
-		if p.parent == "sc_sts_sessions" {
+		if p.parent == "sc_sessions" {
 			col = "issued_at"
 		}
 		var n int64
@@ -127,7 +127,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 			return res, d.wrap("count "+p.name, err)
 		}
 		mc := store.MonthCount{Month: store.MonthKey(p.month), N: uint64(n)}
-		if p.parent == "sc_sts_sessions" {
+		if p.parent == "sc_sessions" {
 			res.SessionMonths = append(res.SessionMonths, mc)
 			res.Sessions += uint64(n)
 		} else {

@@ -49,7 +49,7 @@ func (d *DB) PruneSessions(ctx context.Context, org string, o store.SessionPrune
 	}
 	var newest *time.Time
 	if err := tx.QueryRow(ctx, `SELECT greatest(
-  (SELECT max(issued_at) FROM sc_sts_sessions WHERE org_id = $1),
+  (SELECT max(issued_at) FROM sc_sessions WHERE org_id = $1),
   (SELECT max(occurred_at) FROM sc_timeline_rows WHERE org_id = $1))`, org).Scan(&newest); err != nil {
 		return st, d.wrap("newest event", err)
 	}
@@ -65,8 +65,12 @@ func (d *DB) PruneSessions(ctx context.Context, org string, o store.SessionPrune
 	}
 	seeds := store.NewSessionRefs()
 	covered := map[[3]string]bool{}
-	rows, err := tx.Query(ctx, `SELECT `+sprintfRefs("caller")+`, kind, role_arn, provider, count(*) FROM sc_sts_sessions
-WHERE org_id = $1 AND `+sessionExpiry+` >= $2 GROUP BY 1, 2, 3, 4`, org, cutoff)
+	// Grouped on the stored ids first, then decoded once per group: most
+	// recent sessions share their caller, kind, role and provider.
+	rows, err := tx.Query(ctx, `SELECT `+sprintfRefs("(CASE WHEN g.caller_ref = 0 THEN g.caller ELSE "+stringSQL("g.caller_ref")+" END)::jsonb")+`,
+  `+kindSQL("g.kind")+`, `+stringSQL("g.role")+`, `+stringSQL("g.provider")+`, g.n
+FROM (SELECT caller_ref, caller, kind, role, provider, count(*) AS n FROM sc_sessions
+  WHERE org_id = $1 AND `+sessionExpiry+` >= $2 GROUP BY 1, 2, 3, 4, 5) g`, org, cutoff)
 	if err != nil {
 		return st, d.wrap("recent sessions", err)
 	}
@@ -93,7 +97,7 @@ WHERE org_id = $1 AND `+sessionExpiry+` >= $2 GROUP BY 1, 2, 3, 4`, org, cutoff)
 		return st, d.wrap("recent sessions", err)
 	}
 	var old int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM sc_sts_sessions WHERE org_id = $1 AND `+sessionExpiry+` < $2`, org, cutoff).Scan(&old); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM sc_sessions WHERE org_id = $1 AND `+sessionExpiry+` < $2`, org, cutoff).Scan(&old); err != nil {
 		return st, d.wrap("old sessions", err)
 	}
 	st.Before = st.KeptRecent + old
@@ -109,12 +113,13 @@ WHERE org_id = $1 AND `+sessionExpiry+` >= $2 GROUP BY 1, 2, 3, 4`, org, cutoff)
 		return st, err
 	}
 	keep := store.PlanSessionPrune(cands, refs, seeds, covered, &st)
-	var tenants, events []string
+	var tenants []string
+	var events [][]byte
 	var issued []time.Time
 	for i, k := range keep {
 		if k {
 			tenants = append(tenants, cands[i].Tenant)
-			events = append(events, cands[i].EventID)
+			events = append(events, eventKey(cands[i].EventID))
 			issued = append(issued, cands[i].IssuedAt)
 		}
 	}
@@ -122,9 +127,12 @@ WHERE org_id = $1 AND `+sessionExpiry+` >= $2 GROUP BY 1, 2, 3, 4`, org, cutoff)
 	if o.DryRun || st.Pruned == 0 {
 		return st, nil
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM sc_sts_sessions s WHERE s.org_id = $1 AND `+sessionExpirySQL("s")+` < $2
-AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::text[], $5::timestamptz[]) AS k(t, e, i)
-  WHERE s.source_tenant = k.t AND s.source_event_id = k.e AND s.issued_at = k.i)`, org, cutoff, tenants, events, issued)
+	// The kept sessions' keys, encoded as sc_sessions stores them: the
+	// tenant's id (0 for none) and the event key.
+	tag, err := tx.Exec(ctx, `DELETE FROM sc_sessions s WHERE s.org_id = $1 AND `+sessionExpirySQL("s")+` < $2
+AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::bytea[], $5::timestamptz[]) AS k(t, e, i)
+  LEFT JOIN sc_session_strings ts ON ts.org_id = $1 AND ts.value = k.t
+  WHERE s.tenant = coalesce(ts.id, 0) AND s.event_key = k.e AND s.issued_at = k.i)`, org, cutoff, tenants, events, issued)
 	if err != nil {
 		return st, d.wrap("delete sessions", err)
 	}
@@ -178,7 +186,7 @@ func (d *DB) pruneCandidates(ctx context.Context, tx pgx.Tx, org string, cutoff 
 		}
 	}
 	for len(frontier.Keys)+len(frontier.ARNs) > 0 {
-		var keys, arns []string
+		var keys, prefixes, tails []string
 		for k := range frontier.Keys {
 			if !doneKeys[k] {
 				doneKeys[k] = true
@@ -188,15 +196,18 @@ func (d *DB) pruneCandidates(ctx context.Context, tx pgx.Tx, org string, cutoff 
 		for a := range frontier.ARNs {
 			if !doneARNs[a] {
 				doneARNs[a] = true
-				arns = append(arns, a)
+				if p, t := splitARN(a); t != "" {
+					prefixes, tails = append(prefixes, p), append(tails, t)
+				}
 			}
 		}
-		if len(keys)+len(arns) == 0 {
+		if len(keys)+len(prefixes) == 0 {
 			break
 		}
 		n := len(out)
 		rows, err := tx.Query(ctx, sessionSelect+`WHERE org_id = $1 AND `+sessionExpiry+` < $2
-AND (access_key_id = ANY($3) OR (session_arn <> '' AND session_arn = ANY($4)))`, org, cutoff, keys, arns)
+AND (access_key_id = ANY($3) OR (arn_tail <> '' AND (arn_prefix_ref, arn_tail) IN (SELECT `+arnPrefixID("$1", "a.p")+`, a.t
+  FROM unnest($4::text[], $5::text[]) AS a(p, t))))`, org, cutoff, keys, prefixes, tails)
 		if err != nil {
 			return nil, d.wrap("reachable sessions", err)
 		}
@@ -208,8 +219,13 @@ AND (access_key_id = ANY($3) OR (session_arn <> '' AND session_arn = ANY($4)))`,
 			frontier.AddActor(&c.Caller)
 		}
 	}
+	// The newest issue time per role is found on the stored ids; only the
+	// sessions issued then are decoded, and ties broken as before.
 	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (kind, role_arn, provider) `+strings.TrimPrefix(sessionSelect, "SELECT ")+`
-WHERE org_id = $1 AND role_arn <> '' AND `+sessionExpiry+` < $2
+JOIN (SELECT kind AS m_kind, role AS m_role, provider AS m_provider, max(issued_at) AS m_at FROM sc_sessions
+  WHERE org_id = $1 AND role <> 0 AND `+sessionExpiry+` < $2 GROUP BY 1, 2, 3) m
+  ON kind_ref = m_kind AND role_ref = m_role AND provider_ref = m_provider AND issued_at = m_at
+WHERE org_id = $1 AND `+sessionExpiry+` < $2
 ORDER BY kind, role_arn, provider, issued_at DESC, source_event_id COLLATE "C" DESC, source_tenant COLLATE "C" DESC`, org, cutoff)
 	if err != nil {
 		return nil, d.wrap("role sessions", err)

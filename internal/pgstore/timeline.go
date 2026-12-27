@@ -81,20 +81,6 @@ WHERE (sc_raw_records.record_z, sc_raw_records.bytes, sc_raw_records.truncated, 
 
 const deleteRaw = `DELETE FROM sc_raw_records WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $4`
 
-const sessionColumns = `org_id, source_tenant, source_event_id, issued_at, kind, access_key_id, expires, role_arn,
-session_name, session_arn, caller, provider, subject`
-
-const upsertSession = `INSERT INTO sc_sts_sessions (` + sessionColumns + `)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-ON CONFLICT (org_id, source_tenant, source_event_id, issued_at) DO UPDATE SET
-  kind = EXCLUDED.kind, access_key_id = EXCLUDED.access_key_id, expires = EXCLUDED.expires, role_arn = EXCLUDED.role_arn,
-  session_name = EXCLUDED.session_name, session_arn = EXCLUDED.session_arn, caller = EXCLUDED.caller,
-  provider = EXCLUDED.provider, subject = EXCLUDED.subject
-WHERE (sc_sts_sessions.kind, sc_sts_sessions.access_key_id, sc_sts_sessions.expires, sc_sts_sessions.role_arn,
-  sc_sts_sessions.session_name, sc_sts_sessions.session_arn, sc_sts_sessions.caller, sc_sts_sessions.provider, sc_sts_sessions.subject)
-  IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.access_key_id, EXCLUDED.expires, EXCLUDED.role_arn,
-  EXCLUDED.session_name, EXCLUDED.session_arn, EXCLUDED.caller, EXCLUDED.provider, EXCLUDED.subject)`
-
 // encodedRow is a row with its JSON columns and facts hash computed once,
 // before the transaction, so a retry does not redo them.
 type encodedRow struct {
@@ -131,19 +117,6 @@ func (e *encodedRow) args() []any {
 	return []any{r.OrgID, r.Source, r.SourceTenant, r.SourceEventID, r.Subject, r.OccurredAt, r.EntityKey, r.EntityType,
 		r.SourceRegion, r.EventClass, r.ObservedAt, string(r.Outcome), r.ErrorCode, r.Action, r.SourceAction, changed, string(e.actor),
 		r.Related, r.SubjectPath, r.SubjectFrom, r.CausationID, r.RawRef, r.NormalizerVersion, string(r.IngestMode), r.Unredacted, e.hash}
-}
-
-func sessionArgs(org string, s *timeline.Session) ([]any, error) {
-	caller, err := json.Marshal(s.Caller)
-	if err != nil {
-		return nil, err
-	}
-	var expires any
-	if !s.Expires.IsZero() {
-		expires = s.Expires
-	}
-	return []any{org, s.Tenant, s.EventID, s.IssuedAt, s.Kind, s.AccessKeyID, expires, s.RoleARN,
-		store.SessionNameColumn(s.SessionName, s.SessionARN), s.SessionARN, string(caller), s.Provider, s.Subject}, nil
 }
 
 // stored is what a batch needs to know of a stored row.
@@ -316,6 +289,10 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	if err != nil {
 		return nil, err
 	}
+	sessions, ids, added, err := d.sessionWrites(ctx, tx, batch)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]store.Result, len(batch))
 	pb := &pgx.Batch{}
 	var owner []int // the batch entry each queued statement belongs to
@@ -325,11 +302,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	}
 	for i := range batch {
 		b := &batch[i]
-		for j := range b.Sessions {
-			args, err := sessionArgs(b.Key.Org, &b.Sessions[j])
-			if err != nil {
-				return nil, &store.EventError{EventID: b.Key.EventID, Err: err}
-			}
+		for _, args := range sessions[i] {
 			queue(i, upsertSession, args...)
 		}
 		if b.SessionsOnly {
@@ -378,6 +351,10 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, d.wrap("commit batch", err)
+	}
+	d.strings.merge(ids)
+	if d.tel != nil {
+		d.tel.SessionStringsAdded.Add(uint64(added))
 	}
 	return results, nil
 }

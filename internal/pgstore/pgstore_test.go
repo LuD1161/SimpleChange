@@ -32,7 +32,9 @@ const (
 	rawFile       = "20261225000000_raw_records.sql"
 	summaryFile   = "20261227000000_raw_summary.sql"
 	unredFile     = "20261227010000_unredacted.sql"
-	latestVersion = int64(20261227020000)
+	rolesFile     = "20261227020000_session_roles_index.sql"
+	stringsFile   = "20261227030000_session_strings.sql"
+	latestVersion = int64(20261227030000)
 )
 
 func account(o, id string, regions ...string) Account {
@@ -57,12 +59,13 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Applied) != 8 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
+	if len(res.Applied) != 9 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
 		res.Applied[1].File != timelineFile || res.Applied[2].File != droppedFile || res.Applied[3].File != sessionsFile ||
-		res.Applied[4].File != rawFile || res.Applied[5].File != summaryFile || res.Applied[6].File != unredFile || res.Version != latestVersion {
+		res.Applied[4].File != rawFile || res.Applied[5].File != summaryFile || res.Applied[6].File != unredFile || res.Applied[7].File != rolesFile ||
+		res.Applied[8].File != stringsFile || res.Version != latestVersion {
 		t.Fatalf("first run: %+v", res)
 	}
-	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
+	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_session_strings", "sc_sessions", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
 	if !slices.Equal(res.Granted, wantGrants) {
 		t.Errorf("granted %v, want %v", res.Granted, wantGrants)
 	}
@@ -78,9 +81,9 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Errorf("check schema: %d %v", v, err)
 	}
 	snap := tel.Snapshot()
-	// 8 tables, the migrations table, EXECUTE on sc_ensure_month and SELECT
-	// on the two DEFAULT partitions.
-	if snap["migrations_applied"] != uint64(8) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(12) {
+	// 9 tables and the sc_sts_sessions view, the migrations table, EXECUTE
+	// on sc_ensure_month and SELECT on the two DEFAULT partitions.
+	if snap["migrations_applied"] != uint64(9) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(14) {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -105,8 +108,8 @@ func TestConcurrentMigrateAppliesOnce(t *testing.T) {
 		}
 		total += len(results[i].Applied)
 	}
-	if total != 8 {
-		t.Errorf("%d migrations applied, want each of the 8 once", total)
+	if total != 9 {
+		t.Errorf("%d migrations applied, want each of the 9 once", total)
 	}
 }
 
@@ -150,10 +153,10 @@ SELECT c.relname, a.attname
 		}
 	}
 	rows.Close()
-	// 8 tables plus the two DEFAULT partitions (monthly partitions are
+	// 9 tables plus the two DEFAULT partitions (monthly partitions are
 	// created by ingest, not by migrate).
-	if tables != 10 {
-		t.Errorf("%d sc_ tables, want 10", tables)
+	if tables != 11 {
+		t.Errorf("%d sc_ tables, want 11", tables)
 	}
 	idx, err := d.pool.Query(ctx, `
 SELECT i.indexrelid::regclass::text, a.attname
@@ -208,9 +211,15 @@ func TestRuntimeRoleHasNoDDL(t *testing.T) {
 		`CREATE TABLE sc_timeline_rows_2099_01 PARTITION OF sc_timeline_rows FOR VALUES FROM ('2099-01-01') TO ('2099-02-01')`,
 		`DROP TABLE sc_timeline_rows_default`,
 		`TRUNCATE sc_timeline_rows`,
-		`ALTER TABLE sc_sts_sessions DETACH PARTITION sc_sts_sessions_default`,
-		`DROP TABLE sc_sts_sessions`,
-		`CREATE INDEX ON sc_sts_sessions (session_name)`,
+		`ALTER TABLE sc_sessions DETACH PARTITION sc_sessions_default`,
+		`DROP TABLE sc_sessions`,
+		`CREATE INDEX ON sc_sessions (session_name)`,
+		`DROP VIEW sc_sts_sessions`,
+		`CREATE OR REPLACE VIEW sc_sts_sessions AS SELECT 1`,
+		`ALTER TABLE sc_session_strings ADD COLUMN note text`,
+		`UPDATE sc_session_strings SET value = 'x'`,
+		`DELETE FROM sc_session_strings`,
+		`TRUNCATE sc_session_strings`,
 		`ALTER TABLE sc_coverage DROP COLUMN reason`,
 		`TRUNCATE sc_coverage`,
 		`INSERT INTO sc_timeline_rows_default (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash) VALUES ('o', 's', 't', 'e', 'x', now(), now(), '{}', '\x00')`,

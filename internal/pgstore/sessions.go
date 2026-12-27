@@ -66,21 +66,32 @@ func (d *DB) SessionsByKey(ctx context.Context, org, accessKeyID string, from, t
 	return out, nil
 }
 
-// SessionsByARN implements store.Store. The partial (org_id, session_arn,
-// issued_at) index serves it; as in SessionsByKey the unbounded case is its
-// own statement so a bounded one prunes monthly partitions.
+// arnPrefixID is the SQL for the id sc_sessions keeps for an ARN prefix:
+// 0 for none, and NULL, which matches no row, for a prefix the
+// organisation's dictionary does not hold.
+func arnPrefixID(org, prefix string) string {
+	return `CASE WHEN ` + prefix + ` = '' THEN 0 ELSE (SELECT id FROM sc_session_strings WHERE org_id = ` + org +
+		` AND value = ` + prefix + `) END`
+}
+
+// SessionsByARN implements store.Store. The ARN is looked up as stored,
+// split into its prefix's id and its tail, so the partial (org_id,
+// arn_prefix, arn_tail, issued_at) index serves it; as in SessionsByKey the
+// unbounded case is its own statement so a bounded one prunes monthly
+// partitions.
 func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to time.Time) ([]timeline.Session, error) {
 	if sessionARN == "" {
 		return nil, nil
 	}
+	prefix, tail := splitARN(sessionARN)
+	match := `WHERE org_id = $1 AND arn_prefix_ref = ` + arnPrefixID("$1", "$2::text") + ` AND arn_tail = $3 AND `
 	var rows pgx.Rows
 	var err error
 	if from.IsZero() {
-		rows, err = d.pool.Query(ctx, sessionSelect+`WHERE org_id = $1 AND session_arn = $2 AND issued_at <= $3`+sessionOrder,
-			org, sessionARN, to)
+		rows, err = d.pool.Query(ctx, sessionSelect+match+`issued_at <= $4`+sessionOrder, org, prefix, tail, to)
 	} else {
-		rows, err = d.pool.Query(ctx, sessionSelect+`WHERE org_id = $1 AND session_arn = $2 AND issued_at >= $3 AND issued_at <= $4`+sessionOrder,
-			org, sessionARN, from, to)
+		rows, err = d.pool.Query(ctx, sessionSelect+match+`issued_at >= $4 AND issued_at <= $5`+sessionOrder,
+			org, prefix, tail, from, to)
 	}
 	if err != nil {
 		return nil, d.wrap("sessions by arn", err)
@@ -94,18 +105,23 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 
 // SessionRoles implements store.Store. It lists the distinct roles (and
 // providers) the org's sessions of one kind assumed, sorted bytewise, off
-// the (org_id, role_arn, provider) index of web identity sessions.
+// the (org_id, role, provider) index of web identity sessions.
 func (d *DB) SessionRoles(ctx context.Context, org, kind string) ([]store.SessionRole, error) {
-	kindSQL := `kind = $2`
-	if kind == timeline.SessionWebIdentity {
-		kindSQL += ` AND kind = 'web_identity'` // the partial index needs the literal
+	// Distinct on the stored ids, decoded once per role. A kind of the
+	// fixed set is matched by its id, as a literal so the partial index of
+	// web identity sessions serves it; any other kind by its string's id.
+	match, args := `kind = (SELECT id FROM sc_session_strings WHERE org_id = $1 AND value = $2)`, []any{org, kind}
+	if id, ok := kindIDs[kind]; ok {
+		match, args = fmt.Sprintf(`kind = %d`, id), []any{org}
+	} else if kind == "" {
+		match, args = `kind = 0`, []any{org}
 	}
 	// ORDER BY a position takes no collation, and with DISTINCT the order
 	// must name output columns, hence the subquery.
 	rows, err := d.pool.Query(ctx, `SELECT role_arn, provider FROM (
-  SELECT DISTINCT role_arn, coalesce(provider, '') AS provider FROM sc_sts_sessions
-  WHERE org_id = $1 AND `+kindSQL+` AND role_arn <> '') r
-ORDER BY role_arn COLLATE "C", provider COLLATE "C"`, org, kind)
+  SELECT `+stringSQL("g.role")+` AS role_arn, `+stringSQL("g.provider")+` AS provider
+  FROM (SELECT DISTINCT role, provider FROM sc_sessions WHERE org_id = $1 AND `+match+` AND role <> 0) g) r
+ORDER BY role_arn COLLATE "C", provider COLLATE "C"`, args...)
 	if err != nil {
 		return nil, d.wrap("session roles", err)
 	}

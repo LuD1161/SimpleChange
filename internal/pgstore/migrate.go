@@ -103,7 +103,7 @@ func (d *DB) provider(withLock bool) (*goose.Provider, *sql.DB, error) {
 
 // Migrate applies every pending migration, each in its own transaction,
 // and is a no-op when the schema is current. When runtimeRole is set it
-// then grants that role DML on every sc_* table, SELECT on the
+// then grants that role DML on every sc_* table (SELECT on sc_* views), SELECT on the
 // migrations table and the rights in runtimeExtraGrants, so the runtime role never needs DDL. The connecting
 // role needs DDL rights (the migrate role in docs/postgres.md).
 func (d *DB) Migrate(ctx context.Context, runtimeRole string) (MigrateResult, error) {
@@ -139,21 +139,30 @@ func (d *DB) Migrate(ctx context.Context, runtimeRole string) (MigrateResult, er
 	return res, nil
 }
 
-// grantRuntime gives role DML on every sc_* table in the current schema and
-// SELECT on the migrations table. GRANT is idempotent, so a re-run changes
+// grantRuntime gives role DML on every sc_* table in the current schema
+// (SELECT and INSERT only on those in runtimeRights), SELECT on every sc_*
+// view and SELECT on the migrations table. GRANT is idempotent, so a re-run changes
 // nothing.
 func (d *DB) grantRuntime(ctx context.Context, role string) ([]string, error) {
 	// Partitions are left out: the runtime role reads and writes them
 	// through their parent table, and monthly partitions appear after
 	// migrate runs anyway (sc_ensure_month).
-	rows, err := d.pool.Query(ctx, `SELECT c.relname::text FROM pg_class c
- WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.relname LIKE 'sc\_%'
+	// Views (sc_sts_sessions, ADR-0020) are read-only: SELECT alone.
+	rows, err := d.pool.Query(ctx, `SELECT c.relname::text, c.relkind = 'v' FROM pg_class c
+ WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'v') AND NOT c.relispartition AND c.relname LIKE 'sc\_%'
  ORDER BY c.relname`)
 	if err != nil {
 		return nil, d.wrap("grant: list tables", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var tables []string
+	views := map[string]bool{}
+	var name string
+	var view bool
+	if _, err := pgx.ForEachRow(rows, []any{&name, &view}, func() error {
+		tables = append(tables, name)
+		views[name] = view
+		return nil
+	}); err != nil {
 		return nil, d.wrap("grant: list tables", err)
 	}
 	r := pgx.Identifier{role}.Sanitize()
@@ -163,7 +172,13 @@ func (d *DB) grantRuntime(ctx context.Context, role string) ([]string, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, t := range tables {
-		if _, err := tx.Exec(ctx, "GRANT SELECT, INSERT, UPDATE, DELETE ON "+pgx.Identifier{t}.Sanitize()+" TO "+r); err != nil {
+		rights := "SELECT, INSERT, UPDATE, DELETE"
+		if r, ok := runtimeRights[t]; ok {
+			rights = r
+		} else if views[t] {
+			rights = "SELECT"
+		}
+		if _, err := tx.Exec(ctx, "GRANT "+rights+" ON "+pgx.Identifier{t}.Sanitize()+" TO "+r); err != nil {
 			return nil, d.wrap("grant "+t, err)
 		}
 	}
@@ -187,12 +202,19 @@ func (d *DB) grantRuntime(ctx context.Context, role string) ([]string, error) {
 	return append(tables, MigrationsTable), nil
 }
 
+// runtimeRights are the runtime role's rights on the sc_* tables that do
+// not take full DML. The session dictionary is only added to: ids never
+// change once committed (they are cached), and nothing deletes strings.
+var runtimeRights = map[string]string{
+	"sc_session_strings": "SELECT, INSERT",
+}
+
 // runtimeExtraGrants are the runtime role's rights beyond DML on the sc_*
 // tables and SELECT on the migrations table.
 var runtimeExtraGrants = []string{
 	"EXECUTE ON FUNCTION sc_ensure_month(date)",
 	"SELECT ON sc_timeline_rows_default",
-	"SELECT ON sc_sts_sessions_default",
+	"SELECT ON sc_sessions_default",
 }
 
 // RuntimeExtraGrants lists the runtime role's rights beyond DML, for

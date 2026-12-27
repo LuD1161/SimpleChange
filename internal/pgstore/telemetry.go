@@ -16,6 +16,8 @@ type Telemetry struct {
 	GenerationBumps   atomic.Uint64 // org generation increments
 	TxRetries         atomic.Uint64 // batch transactions run again after a serialization failure or deadlock
 	PartitionsEnsured atomic.Uint64 // months whose partitions a batch created or found (once per month per process)
+	// strings added to sc_session_strings by committed write batches
+	SessionStringsAdded atomic.Uint64
 	// rows and sessions in the DEFAULT partitions at the end of an ingest
 	DefaultPartitionRows atomic.Uint64
 
@@ -56,6 +58,7 @@ func (t *Telemetry) Snapshot() map[string]any {
 		"tx_retries":             t.TxRetries.Load(),
 		"partitions_ensured":     t.PartitionsEnsured.Load(),
 		"default_partition_rows": t.DefaultPartitionRows.Load(),
+		"session_strings_added":  t.SessionStringsAdded.Load(),
 	}
 	if v := t.SchemaVersion.Load(); v > 0 {
 		s["schema_version"] = v
@@ -84,6 +87,7 @@ func TelemetryFields() [][2]string {
 		{"store.generation_bumps", "Postgres and SQLite: increments of the organisation's store generation (one per write batch that changed the organisation's rows or sessions, one per new coverage interval, and one per organisation per applied `db prune`). A bump inside a transaction counts when the statement succeeds, even if the transaction later rolls back; the same holds for `store.cursor_saves`."},
 		{"store.tx_retries", "Postgres only: write-batch transactions run again after a serialization failure or a deadlock (at most 3 per batch)."},
 		{"store.partitions_ensured", "Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process."},
+		{"store.session_strings_added", "Postgres only: strings (accounts, roles, session ARN prefixes, providers, callers) write batches added to an organisation's session dictionary, sc_session_strings (ADR-0020). It grows with new roles and accounts, not with sessions."},
 		{"store.default_partition_rows", "Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug."},
 	}
 }

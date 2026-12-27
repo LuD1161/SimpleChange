@@ -72,8 +72,8 @@ func TestRuntimeRoleWritesAcrossMonths(t *testing.T) {
 	if n := partitions(t, d, "sc_timeline_rows"); n != 5 {
 		t.Errorf("sc_timeline_rows has %d partitions, want 5", n)
 	}
-	if n := partitions(t, d, "sc_sts_sessions"); n != 5 {
-		t.Errorf("sc_sts_sessions has %d partitions, want 5", n)
+	if n := partitions(t, d, "sc_sessions"); n != 5 {
+		t.Errorf("sc_sessions has %d partitions, want 5", n)
 	}
 	if n, err := d.DefaultPartitionRows(ctx); err != nil || n != 0 {
 		t.Errorf("default partitions hold %d (%v), want 0", n, err)

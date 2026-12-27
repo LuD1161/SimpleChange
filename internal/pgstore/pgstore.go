@@ -66,6 +66,9 @@ type DB struct {
 	// has seen created, so sc_ensure_month runs once per month per process.
 	monthsMu sync.Mutex
 	months   map[string]bool
+
+	// strings caches the ids of sc_session_strings (sessiondict.go).
+	strings sessionStrings
 }
 
 // Open connects to the database at rawURL and checks that it answers. It

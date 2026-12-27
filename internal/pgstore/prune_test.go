@@ -156,8 +156,8 @@ func TestPrune(t *testing.T) {
 		exists bool
 	}{
 		{"sc_timeline_rows_2024_09", false}, {"sc_timeline_rows_2024_10", false}, {"sc_timeline_rows_2024_11", false}, {"sc_timeline_rows_2024_12", true}, {"sc_timeline_rows_2025_01", true},
-		{"sc_sts_sessions_2024_09", false}, {"sc_sts_sessions_2024_10", false}, {"sc_sts_sessions_2024_11", true}, {"sc_sts_sessions_2024_12", true},
-		{"sc_timeline_rows_default", true}, {"sc_sts_sessions_default", true},
+		{"sc_sessions_2024_09", false}, {"sc_sessions_2024_10", false}, {"sc_sessions_2024_11", true}, {"sc_sessions_2024_12", true},
+		{"sc_timeline_rows_default", true}, {"sc_sessions_default", true},
 	} {
 		if got := tableExists(t, d, want.name); got != want.exists {
 			t.Errorf("%s exists %v, want %v", want.name, got, want.exists)
@@ -236,7 +236,7 @@ func countRows(t *testing.T, d *DB, org string) int {
 // Only names sc_ensure_month gives are monthly partitions.
 func TestPartitionName(t *testing.T) {
 	for name, want := range map[string]bool{
-		"sc_timeline_rows_2024_10": true, "sc_sts_sessions_1999_01": true,
+		"sc_timeline_rows_2024_10": true, "sc_sessions_1999_01": true, "sc_sts_sessions_1999_01": false, "sc_session_strings": false,
 		"sc_timeline_rows_default": false, "sc_timeline_rows_2024_1": false, "sc_coverage_2024_10": false, "x_sc_timeline_rows_2024_10": false,
 	} {
 		if got := partitionName.MatchString(name); got != want {

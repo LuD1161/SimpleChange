@@ -71,7 +71,7 @@ func (d *DB) monthsEnsured(months []string) {
 // rows by month.
 func (d *DB) DefaultPartitionRows(ctx context.Context) (uint64, error) {
 	var n int64
-	if err := d.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM sc_timeline_rows_default) + (SELECT count(*) FROM sc_sts_sessions_default)`).Scan(&n); err != nil {
+	if err := d.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM sc_timeline_rows_default) + (SELECT count(*) FROM sc_sessions_default)`).Scan(&n); err != nil {
 		return 0, d.wrap("count default partitions", err)
 	}
 	if d.tel != nil {
