@@ -186,6 +186,62 @@ func NewIngest(start time.Time) *Ingest {
 	return &Ingest{start: start, unclassified: map[string]uint64{}}
 }
 
+// Merge adds every counter of o into t. It lets a run count a unit of work
+// (one input file) in its own Ingest and fold the totals in once, in a chosen
+// order, so a parallel run's counters do not depend on which goroutine
+// finished first. The caller must not write o or t from another goroutine
+// during the call; t keeps its own start and first-row time. The ignore-list
+// counts line up by index, so o should have been given the same names with
+// TrackIgnored; extra names on either side are ignored.
+func (t *Ingest) Merge(o *Ingest) {
+	if t == nil || o == nil {
+		return
+	}
+	for _, p := range [...][2]*atomic.Uint64{
+		{&t.RecordsRead, &o.RecordsRead}, {&t.RecordsMalformed, &o.RecordsMalformed},
+		{&t.RecordsNotCloudTrail, &o.RecordsNotCloudTrail}, {&t.EventsRead, &o.EventsRead},
+		{&t.EventsReadOnly, &o.EventsReadOnly}, {&t.EventsReadOnlyInferred, &o.EventsReadOnlyInferred},
+		{&t.EventsReadOnlyByName, &o.EventsReadOnlyByName}, {&t.EventsNotChange, &o.EventsNotChange},
+		{&t.EventsUnclassified, &o.EventsUnclassified}, {&t.EventsNoRule, &o.EventsNoRule},
+		{&t.EventsIgnored, &o.EventsIgnored}, {&t.EventsDropped, &o.EventsDropped},
+		{&t.RawRecordsKept, &o.RawRecordsKept}, {&t.RawRecordsTruncated, &o.RawRecordsTruncated},
+		{&t.RawRecordBytes, &o.RawRecordBytes}, {&t.RawRecordsFailed, &o.RawRecordsFailed},
+		{&t.RawValuesScrubbed, &o.RawValuesScrubbed}, {&t.RawSummaries, &o.RawSummaries},
+		{&t.RawNoPointer, &o.RawNoPointer}, {&t.EventsUnclassifiedReadOnlyUnknown, &o.EventsUnclassifiedReadOnlyUnknown},
+		{&t.EventsClassified, &o.EventsClassified}, {&t.EventsSubjectError, &o.EventsSubjectError},
+		{&t.EventsFailedNoSubject, &o.EventsFailedNoSubject}, {&t.EventsFailedSubjectFromError, &o.EventsFailedSubjectFromError},
+		{&t.RowsWritten, &o.RowsWritten}, {&t.RowsDeduplicated, &o.RowsDeduplicated},
+		{&t.RowsReplaced, &o.RowsReplaced}, {&t.RowsRemoved, &o.RowsRemoved},
+		{&t.EventsSkippedOlderRules, &o.EventsSkippedOlderRules}, {&t.RowsSuccess, &o.RowsSuccess},
+		{&t.RowsFailedOutcome, &o.RowsFailedOutcome}, {&t.RowsAfterUnknown, &o.RowsAfterUnknown},
+		{&t.SecretsHinted, &o.SecretsHinted}, {&t.SecretsNotInLog, &o.SecretsNotInLog},
+		{&t.SessionsRecorded, &o.SessionsRecorded}, {&t.CoverageInputsJoined, &o.CoverageInputsJoined},
+		{&t.Checkpoints, &o.Checkpoints}, {&t.TrailEvidence, &o.TrailEvidence},
+	} {
+		p[0].Add(p[1].Load())
+	}
+	for i := range t.evidence {
+		t.evidence[i].Add(o.evidence[i].Load())
+	}
+	for i := range t.lag {
+		t.lag[i].Add(o.lag[i].Load())
+	}
+	for i := 0; i < len(t.ignored) && i < len(o.ignored); i++ {
+		t.ignored[i].Add(o.ignored[i].Load())
+	}
+	o.mu.Lock()
+	snap := make(map[string]uint64, len(o.unclassified))
+	for k, v := range o.unclassified {
+		snap[k] = v
+	}
+	o.mu.Unlock()
+	t.mu.Lock()
+	for k, v := range snap {
+		t.unclassified[k] += v
+	}
+	t.mu.Unlock()
+}
+
 // Evidence counts one row's actor evidence kind.
 func (t *Ingest) Evidence(kind int) {
 	if t != nil {

@@ -55,6 +55,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	store every value as the record logged it, secrets included, in rows and raw record copies: for a store meant to hold secrets, such as a search for leaked credentials or a full audit copy. Rows and copies written so are marked unredacted, and the pages and timeline raw say so. Config key redaction.disabled does the same for every run (docs/secret-hints.md)
   -org string
     	org id the rows belong to (default "local")
+  -progress string
+    	print progress to stderr while reading: auto (only when stderr is a terminal), on or off (default "auto")
   -raw string
     	what to keep of each change's CloudTrail record. pointer: the source IP, user agent and main request fields, plus where the full record is, which is read back from the log file when someone opens it. copy: the full record as well, for piped input, offline use or logs that are deleted early. Secrets are replaced in both. Empty takes raw_records.mode from the config file (default pointer)
   -session-grace duration
@@ -69,6 +71,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file
   -window-to string
     	RFC 3339 end of the span the inputs fully cover; see --window-from
+  -workers int
+    	parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the stored result is identical at any value. 1 reads sequentially. Applies to file inputs only, not a stream on -  (default 8)
 ```
 
 ## simple-change timeline show

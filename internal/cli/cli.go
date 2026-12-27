@@ -12,10 +12,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
 	"strings"
@@ -98,6 +100,8 @@ type ingestOpts struct {
 	batchSize      int
 	sessionGrace   time.Duration
 	noRedact       bool
+	workers        int
+	progress       string
 }
 
 type showOpts struct {
@@ -226,6 +230,8 @@ func Commands() []*Command {
 				fs.StringVar(&o.from, "window-from", "", "RFC 3339 start of the span the inputs fully cover; give it with --window-to when you know the span (an S3 export of a whole day, say). Without it each file claims, per account, region and event class, only from its earliest to its latest eventTime, which under-claims when a region's first event comes late in a file")
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
 				fs.IntVar(&o.batchSize, "batch-size", ingest.DefaultBatchSize, "events written to the store per batch; on a database each batch is one transaction")
+				fs.IntVar(&o.workers, "workers", defaultIngestWorkers(), "parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the stored result is identical at any value. 1 reads sequentially. Applies to file inputs only, not a stream on - ")
+				fs.StringVar(&o.progress, "progress", "auto", "print progress to stderr while reading: auto (only when stderr is a terminal), on or off")
 				return o
 			},
 			run: runIngest,
@@ -684,6 +690,12 @@ func runIngest(e *env, o any) (err error) {
 	if opts.batchSize < 1 {
 		return usageError{"--batch-size must be at least 1"}
 	}
+	if opts.workers < 1 {
+		return usageError{"--workers must be at least 1"}
+	}
+	if opts.progress != "auto" && opts.progress != "on" && opts.progress != "off" {
+		return usageError{fmt.Sprintf("--progress must be auto, on or off, not %q", opts.progress)}
+	}
 	if opts.stdinFormat != "jsonl" && opts.stdinFormat != "json" {
 		return usageError{fmt.Sprintf("--stdin-format must be jsonl or json, not %q", opts.stdinFormat)}
 	}
@@ -761,7 +773,15 @@ func runIngest(e *env, o any) (err error) {
 	}
 	defer e.noteNoPointer(&opts.rawFlags, n)
 	r := ingest.New(ingest.Options{Normalizer: n, Store: store.Instrumented(st, e.storeTel), Now: e.now, Log: e.log,
-		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel})
+		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel, Workers: opts.workers})
+	// Progress goes to stderr while reading: on when asked, or when stderr is
+	// a terminal under the default. It samples atomics off the hot path, so it
+	// does not change the numbers the run measures. A checkpointed stream
+	// prints its own state, so progress stays off there.
+	if cp := opts.checkpoint; (opts.progress == "on" || (opts.progress == "auto" && ingest.IsTerminal(e.stderr))) && cp == 0 && opts.checkpointRecs == 0 {
+		pr := ingest.NewProgress(e.stderr, r, countIngestFiles(opts.in), 0, e.now)
+		defer pr.Stop()
+	}
 	var cp *ingest.Checkpoints
 	if opts.checkpoint > 0 || opts.checkpointRecs > 0 {
 		cp = &ingest.Checkpoints{Every: opts.checkpoint, Records: opts.checkpointRecs, Grace: opts.lateGrace,
@@ -808,6 +828,64 @@ func runIngest(e *env, o any) (err error) {
 		printIgnored(e.stderr, tel)
 	}
 	return nil
+}
+
+// defaultIngestWorkers is the default --workers: one per CPU, capped, since
+// past a point the single store writer, not parsing, is the limit, and more
+// workers only hold more files in memory at once. The stored result is the
+// same at any value, so the default only trades CPU and memory for speed.
+func defaultIngestWorkers() int {
+	n := runtime.NumCPU()
+	if n > 8 {
+		n = 8
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// countIngestFiles counts the input files behind --in, for the progress ETA:
+// a file is one, a directory is its readable files, and stdin (-) makes the
+// total unknown (0), since a stream has no length. It is best-effort: a count
+// it cannot take becomes 0, and progress then shows the count without an ETA.
+func countIngestFiles(paths []string) int {
+	total := 0
+	for _, p := range paths {
+		if p == "-" {
+			return 0
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if !fi.IsDir() {
+			total++
+			continue
+		}
+		_ = filepath.WalkDir(p, func(_ string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if n := d.Name(); !strings.HasPrefix(n, ".") && hasIngestSuffix(n) {
+				total++
+			}
+			return nil
+		})
+	}
+	return total
+}
+
+// hasIngestSuffix reports whether a file name is one ingest reads from a
+// directory (see source.Dir): a JSON document or JSON lines, optionally
+// gzipped.
+func hasIngestSuffix(name string) bool {
+	for _, s := range []string{".json", ".json.gz", ".jsonl", ".jsonl.gz"} {
+		if strings.HasSuffix(name, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // taskSuccess is the one ignored call that can be a person's decision: the

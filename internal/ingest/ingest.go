@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
@@ -42,6 +43,14 @@ type Options struct {
 	BatchSize int
 	// StoreTel counts the batches; nil turns it off.
 	StoreTel *telemetry.Store
+	// Workers is how many input files are parsed and normalized at once
+	// (the CPU-heavy part of a backfill). The store is still written by a
+	// single goroutine, in input order, so the stored result is identical at
+	// any Workers: one input's events are written as its own batches, in the
+	// order the inputs were given, exactly as a sequential run writes them.
+	// Zero or one keeps the run sequential; it only applies to file inputs,
+	// never to a stream (stdin) or a checkpointed read, which stay sequential.
+	Workers int
 }
 
 // DefaultBatchSize is the events per store batch when Options leaves it
@@ -85,6 +94,18 @@ type Run struct {
 	// batches still reach the store in read order, and it is waited for
 	// before anything else touches the store.
 	inflight *inflight
+	// par parses file inputs on several goroutines and writes their results,
+	// in input order, through the single writer below; nil keeps the run
+	// sequential (Workers <= 1, or no file input). Set up by New.
+	par *parallel
+	// filesDone counts inputs read to their end, for progress reporting. It
+	// is off the hot path (one add per input) and read only by a progress
+	// goroutine, so it never changes the numbers a run measures.
+	filesDone atomic.Int64
+	// ignoredNames is the ignore list in index order, so a parse worker's
+	// per-file telemetry counts ignored calls under the same indexes as the
+	// run's and the two merge cleanly (TrackIgnored).
+	ignoredNames []string
 }
 
 // inflight is one ReplaceEvents call running beside the read.
@@ -140,8 +161,15 @@ func New(opt Options) *Run {
 	if opt.BatchSize <= 0 {
 		opt.BatchSize = DefaultBatchSize
 	}
-	return &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{}, seen: map[string]*seconds{},
+	r := &Run{opt: opt, tel: opt.Normalizer.Tel, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{}, seen: map[string]*seconds{},
 		windowed: map[timeline.Stream]bool{}}
+	if opt.Normalizer.Rules != nil {
+		r.ignoredNames = opt.Normalizer.Rules.IgnoredNames()
+	}
+	if opt.Workers > 1 {
+		r.par = newParallel(r, opt.Workers)
+	}
+	return r
 }
 
 // input is what one input showed of each account: its streams' spans, the
@@ -199,13 +227,27 @@ type runConsumer struct {
 }
 
 func (c runConsumer) Input(ctx context.Context, in source.Input) error {
-	if !in.Live {
-		return c.r.input(ctx, in, nil, nil)
+	if in.Live {
+		// A stream cannot be deferred or parsed out of order, so it is read
+		// sequentially. Any file work queued so far is drained first, so the
+		// single writer is idle while the stream's own batches go through it,
+		// and later file inputs then run sequentially too.
+		if c.r.par != nil {
+			err := c.r.par.finish(ctx)
+			c.r.par = nil
+			if err != nil {
+				return err
+			}
+		}
+		if c.cp == nil {
+			return c.r.input(context.WithoutCancel(ctx), in, nil, ctx.Done())
+		}
+		return c.r.input(context.WithoutCancel(ctx), in, c.cp, nil)
 	}
-	if c.cp == nil {
-		return c.r.input(context.WithoutCancel(ctx), in, nil, ctx.Done())
+	if c.r.par != nil {
+		return c.r.par.submit(ctx, in)
 	}
-	return c.r.input(context.WithoutCancel(ctx), in, c.cp, nil)
+	return c.r.input(ctx, in, nil, nil)
 }
 
 // input ingests one byte input, with checkpoints when cp is set. Without
@@ -358,6 +400,7 @@ func (r *Run) endInput(ctx context.Context, readErr error) error {
 	if err := r.flush(ctx); err != nil {
 		return err
 	}
+	r.filesDone.Add(1)
 	// The input's spans are taken before its seconds join seen, which may
 	// take them over.
 	tenants := tenantSpans(times, math.MaxInt64)
@@ -499,6 +542,18 @@ func (r *Run) claim(ctx context.Context, s timeline.Stream, from, to time.Time) 
 	return nil
 }
 
+// Stats is a cheap snapshot for progress reporting: inputs read to their end
+// so far, and records read (0 when telemetry is off). It reads only atomics,
+// so a progress goroutine may call it without touching the run's hot path or
+// changing the numbers the run measures.
+func (r *Run) Stats() (files int64, records uint64) {
+	files = r.filesDone.Load()
+	if r.tel != nil {
+		records = r.tel.RecordsRead.Load()
+	}
+	return files, records
+}
+
 func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -527,22 +582,12 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 		tel.EventsRead.Add(1)
 	}
 	r.observe(rec)
-	now := r.opt.Now()
-	rows, res := r.opt.Normalizer.Normalize(rec, fmt.Sprintf("%s%d", refPrefix, it.Index), now)
-	b, ok := EventOf(r.opt.Normalizer, rec, res, rows)
+	b, rows, ok := r.event(rec, fmt.Sprintf("%s%d", refPrefix, it.Index))
 	if !ok {
 		return nil
 	}
-	if tel != nil {
-		if len(b.Sessions) > 0 {
-			tel.SessionsRecorded.Add(1)
-		}
-		if b.Dropped != nil {
-			tel.EventsDropped.Add(1)
-		}
-	}
 	r.pending = append(r.pending, b)
-	r.pendingRows += len(rows)
+	r.pendingRows += rows
 	if len(r.pending) >= r.opt.BatchSize {
 		return r.flushAsync(ctx)
 	}
@@ -697,23 +742,57 @@ func (r *Run) wait() error {
 	return nil
 }
 
-func (r *Run) observe(rec *cloudtrail.Record) {
+func (r *Run) observe(rec *cloudtrail.Record) { observeInto(r.spans, r.times, rec) }
+
+// observeInto records one record's eventTime in the given per-input spans and
+// seconds, as observe does for the sequential run's own maps. A parse worker
+// calls it with its input's local maps, so no two goroutines share them.
+func observeInto(spans map[timeline.Stream][2]time.Time, times map[string]*seconds, rec *cloudtrail.Record) {
 	t := rec.EventTime.UTC()
 	s := timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, Region: rec.AWSRegion, EventClass: rec.EventClass()}
-	sp, ok := r.spans[s]
+	sp, ok := spans[s]
 	if !ok || t.Before(sp[0]) {
 		sp[0] = t
 	}
 	if !ok || t.After(sp[1]) {
 		sp[1] = t
 	}
-	r.spans[s] = sp
-	ts := r.times[s.Tenant]
+	spans[s] = sp
+	ts := times[s.Tenant]
 	if ts == nil {
 		ts = newSeconds()
-		r.times[s.Tenant] = ts
+		times[s.Tenant] = ts
 	}
 	ts.add(t.Unix())
+}
+
+// event normalizes one record for the sequential path, with the run's own
+// normalizer and telemetry.
+func (r *Run) event(rec *cloudtrail.Record, ref string) (store.EventBatch, int, bool) {
+	return r.eventWith(r.opt.Normalizer, rec, ref)
+}
+
+// eventWith normalizes one record into its store entry and counts what it made
+// into n's telemetry. n is the run's normalizer or a copy of it whose Tel is a
+// per-file counter, so a parse worker counts into its own Ingest. rows is the
+// normalized row count (what the sequential path adds to pendingRows); ok is
+// false when nothing is stored.
+func (r *Run) eventWith(n *normalize.Normalizer, rec *cloudtrail.Record, ref string) (b store.EventBatch, rows int, ok bool) {
+	now := r.opt.Now()
+	nrows, res := n.Normalize(rec, ref, now)
+	b, ok = EventOf(n, rec, res, nrows)
+	if !ok {
+		return store.EventBatch{}, 0, false
+	}
+	if tel := n.Tel; tel != nil {
+		if len(b.Sessions) > 0 {
+			tel.SessionsRecorded.Add(1)
+		}
+		if b.Dropped != nil {
+			tel.EventsDropped.Add(1)
+		}
+	}
+	return b, len(nrows), true
 }
 
 // Finish completes the run and claims coverage. When the caller gave the
@@ -721,6 +800,13 @@ func (r *Run) observe(rec *cloudtrail.Record) {
 // is claimed over that window; otherwise the inputs' own spans are claimed
 // (joinInputs).
 func (r *Run) Finish(ctx context.Context) error {
+	if r.par != nil {
+		err := r.par.finish(ctx)
+		r.par = nil
+		if err != nil {
+			return err
+		}
+	}
 	if err := r.flush(ctx); err != nil {
 		return err
 	}

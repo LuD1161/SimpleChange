@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/normalize"
 	"github.com/LuD1161/SimpleChange/internal/rules"
+	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -212,6 +214,85 @@ func BenchmarkIngest(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+		})
+	}
+}
+
+// benchCorpusDir writes nFiles files, each the whole corpus, to a temp dir
+// and returns their paths. Synthetic only (the fixed-seed SimpleEvents
+// corpus), replicated to a size where parse cost is worth parallelizing.
+func benchCorpusDir(b *testing.B, nFiles int) ([]string, int64) {
+	b.Helper()
+	data := corpus(b)
+	dir := b.TempDir()
+	paths := make([]string, nFiles)
+	for i := range nFiles {
+		p := filepath.Join(dir, fmt.Sprintf("part-%03d.jsonl", i))
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			b.Fatal(err)
+		}
+		paths[i] = p
+	}
+	return paths, int64(len(data)) * int64(nFiles)
+}
+
+func benchIngest(b *testing.B, paths []string, workers int, progress bool) {
+	rs := rules.MustDefault()
+	for b.Loop() {
+		tel := telemetry.NewIngest(now)
+		st := &telemetry.Store{}
+		r := New(Options{Normalizer: &normalize.Normalizer{Rules: rs, Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+			Store: store.Instrumented(store.NewMemory(), st), Now: func() time.Time { return now }, StoreTel: st, Workers: workers})
+		var pr *Progress
+		if progress {
+			// 24h interval: the sampler runs but never prints, so this
+			// measures only the per-run setup and the final Stop sample.
+			pr = NewProgress(io.Discard, r, len(paths), 24*time.Hour, func() time.Time { return now })
+		}
+		src, err := source.Paths(paths, nil, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := src.Read(ctx, r.Consumer(nil)); err != nil {
+			b.Fatal(err)
+		}
+		if err := r.Finish(ctx); err != nil {
+			b.Fatal(err)
+		}
+		if pr != nil {
+			pr.Stop()
+		}
+	}
+}
+
+// BenchmarkIngestWorkers measures the whole file-ingest path over a replicated
+// corpus at several worker counts, from one harness: workers=1 is the
+// before, the rest the after. The stored result is identical at every value
+// (TestWorkersDoNotChangeResults); this measures only the speed-up.
+func BenchmarkIngestWorkers(b *testing.B) {
+	paths, nbytes := benchCorpusDir(b, 32)
+	for _, w := range []int{1, 2, 4, 8} {
+		b.Run(fmt.Sprintf("workers=%d", w), func(b *testing.B) {
+			b.SetBytes(nbytes)
+			b.ReportAllocs()
+			benchIngest(b, paths, w, false)
+		})
+	}
+}
+
+// BenchmarkIngestProgress measures the progress reporter's overhead: the same
+// ingest with progress off versus on. It must stay within measurement noise
+// (AGENTS.md "Never taint the measurement").
+func BenchmarkIngestProgress(b *testing.B) {
+	paths, nbytes := benchCorpusDir(b, 32)
+	for _, c := range []struct {
+		name string
+		on   bool
+	}{{"progress=off", false}, {"progress=on", true}} {
+		b.Run(c.name, func(b *testing.B) {
+			b.SetBytes(nbytes)
+			b.ReportAllocs()
+			benchIngest(b, paths, 4, c.on)
 		})
 	}
 }
@@ -604,6 +685,256 @@ func TestBatchSizeDoesNotChangeResults(t *testing.T) {
 	// repeats a few events, so the first pass deduplicates some too).
 	if got[0].ingest["rows_written"] == 0 || got[0].ingest["rows_deduplicated"] < got[0].ingest["rows_written"] {
 		t.Errorf("second pass not all deduplicated: %v", got[0].ingest)
+	}
+}
+
+// corpusFiles splits the corpus into n JSONL files in a temp dir and returns
+// their paths in a fixed order, so a run reads the same inputs in the same
+// order at any worker count.
+func corpusFiles(t *testing.T, n int) []string {
+	t.Helper()
+	lines := strings.Split(strings.TrimRight(string(corpusT(t)), "\n"), "\n")
+	dir := t.TempDir()
+	paths := make([]string, n)
+	for i := range n {
+		var b strings.Builder
+		for j := i; j < len(lines); j += n { // round-robin so every file spans the whole window
+			b.WriteString(lines[j])
+			b.WriteByte('\n')
+		}
+		p := filepath.Join(dir, fmt.Sprintf("part-%02d.jsonl", i))
+		if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths[i] = p
+	}
+	return paths
+}
+
+// ingestFiles ingests the files through the real Consumer at the given worker
+// count and returns the stored snapshot (coverage lines sorted, so map order
+// does not matter) and the ingest counters.
+func ingestFiles(t *testing.T, paths []string, workers int) (string, map[string]uint64) {
+	t.Helper()
+	tel := telemetry.NewIngest(now)
+	st := &telemetry.Store{}
+	m := store.NewMemory()
+	r := New(Options{Normalizer: &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+		Store: store.Instrumented(m, st), Now: func() time.Time { return now }, StoreTel: st, Workers: workers})
+	src, err := source.Paths(paths, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Read(ctx, r.Consumer(nil)); err != nil {
+		t.Fatalf("workers=%d: read: %v", workers, err)
+	}
+	if err := r.Finish(ctx); err != nil {
+		t.Fatalf("workers=%d: finish: %v", workers, err)
+	}
+	var buf bytes.Buffer
+	if err := m.Save(&buf); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	sort.Strings(lines)
+	s := telemetry.Summarize(telemetry.Run{}, now, "", "", "", tel, nil)
+	return strings.Join(lines, "\n"), s.Ingest
+}
+
+// The store is byte-for-byte identical however many workers parse the files:
+// the single writer serializes writes in input order, so no file-completion
+// race can change what is stored or counted. This is the determinism gate for
+// the parallel ingest.
+func TestWorkersDoNotChangeResults(t *testing.T) {
+	paths := corpusFiles(t, 8)
+	wantSnap, wantIngest := ingestFiles(t, paths, 1)
+	for _, w := range []int{2, 4, 8, 16} {
+		snap, ingest := ingestFiles(t, paths, w)
+		if snap != wantSnap {
+			t.Errorf("workers=%d stored a different result than workers=1", w)
+		}
+		if !reflect.DeepEqual(ingest, wantIngest) {
+			t.Errorf("workers=%d counters differ:\nworkers=1 %v\nworkers=%d %v", w, wantIngest, w, ingest)
+		}
+	}
+	// A non-trivial run: the files hold rows, and some were written.
+	if wantIngest["rows_written"] == 0 {
+		t.Fatalf("no rows written; the determinism check is vacuous: %v", wantIngest)
+	}
+}
+
+// ingestFilesBatch is ingestFiles with a batch size and tolerance for a run
+// that fails: it returns the stored snapshot, the ingest counters and the
+// run's error (nil when it read cleanly) instead of failing the test, so a
+// caller can compare what a failed run left behind.
+func ingestFilesBatch(t *testing.T, paths []string, workers, batch int) (string, map[string]uint64, error) {
+	t.Helper()
+	tel := telemetry.NewIngest(now)
+	st := &telemetry.Store{}
+	m := store.NewMemory()
+	r := New(Options{Normalizer: &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+		Store: store.Instrumented(m, st), Now: func() time.Time { return now }, StoreTel: st, Workers: workers, BatchSize: batch})
+	src, err := source.Paths(paths, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mirror the CLI: on a read error the source returns it and Finish is not
+	// called; otherwise Finish runs (and, for the parallel path, drains and
+	// reports the error there).
+	runErr := src.Read(ctx, r.Consumer(nil))
+	if runErr == nil {
+		runErr = r.Finish(ctx)
+	}
+	var buf bytes.Buffer
+	if err := m.Save(&buf); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	sort.Strings(lines)
+	s := telemetry.Summarize(telemetry.Run{}, now, "", "", "", tel, nil)
+	return strings.Join(lines, "\n"), s.Ingest, runErr
+}
+
+// truncatedGzip writes recs as gzipped JSON lines with the 8-byte trailer cut
+// off, so a reader decodes every line and then fails: a valid prefix followed
+// by a read error, deterministically at the same point every time.
+func truncatedGzip(t *testing.T, path string, recs []string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	for _, r := range recs {
+		if _, err := zw.Write([]byte(r + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b := buf.Bytes()
+	if err := os.WriteFile(path, b[:len(b)-8], 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file that fails to read after a valid prefix longer than one batch stores
+// the same rows at any worker count: the single writer commits that prefix's
+// full batches, in input order, and drops only the unflushed remainder,
+// exactly as a sequential run's already-flushed batches do. Without that, the
+// parallel path would drop the whole file and diverge from workers=1.
+func TestWorkersCommitPrefixOnFileError(t *testing.T) {
+	const batch = 3
+	dir := t.TempDir()
+	write := func(name string, recs ...string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(recs, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Distinct event ids and minutes make each record its own change, so the
+	// committed prefix is visible as its own rows rather than replacing one.
+	policyRec := func(id string, minute int) string {
+		ts := fmt.Sprintf("2026-10-01T00:%02d:00Z", minute)
+		return ctRecord(id, ts, "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`)
+	}
+	g1 := write("g1.jsonl", policyRec("g1a", 1), policyRec("g1b", 2))
+	g2 := write("g2.jsonl", policyRec("g2a", 3), policyRec("g2b", 4))
+	// The bad file is last so no later input is read: at every worker count
+	// the same inputs are parsed, so counters match too. Seven valid records
+	// with a batch of three: two full batches (six) are committed and the
+	// seventh, still pending, is dropped when the read fails.
+	var badRecs []string
+	for i := range 7 {
+		badRecs = append(badRecs, policyRec(fmt.Sprintf("bad%d", i), 10+i))
+	}
+	bad := filepath.Join(dir, "bad.jsonl.gz")
+	truncatedGzip(t, bad, badRecs)
+	paths := []string{g1, g2, bad}
+
+	wantSnap, wantIngest, wantErr := ingestFilesBatch(t, paths, 1, batch)
+	if wantErr == nil {
+		t.Fatal("the truncated file did not make the run fail; the test is not exercising the error path")
+	}
+	// The committed prefix is real: more rows than the two good files alone.
+	goodSnap, goodIngest, err := ingestFilesBatch(t, []string{g1, g2}, 1, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantIngest["rows_written"] <= goodIngest["rows_written"] || wantSnap == goodSnap {
+		t.Fatalf("the failed file committed no prefix: with-bad rows_written %d, good-only %d",
+			wantIngest["rows_written"], goodIngest["rows_written"])
+	}
+	for _, w := range []int{2, 4, 8} {
+		snap, ingest, runErr := ingestFilesBatch(t, paths, w, batch)
+		if runErr == nil {
+			t.Errorf("workers=%d: the run did not report the read error", w)
+		}
+		if snap != wantSnap {
+			t.Errorf("workers=%d stored a different result than workers=1 after a mid-file error", w)
+		}
+		if !reflect.DeepEqual(ingest, wantIngest) {
+			t.Errorf("workers=%d counters differ:\nworkers=1 %v\nworkers=%d %v", w, wantIngest, w, ingest)
+		}
+	}
+}
+
+// When an early file fails, the telemetry counters are the same at any worker
+// count: only the files a sequential run would have read (it stops at the
+// first failure) are counted, never the later files the workers raced ahead to
+// parse. Each file counts into its own telemetry; the single writer folds it
+// into the run's in input order and stops at the first failure. Without that,
+// the read-ahead files' records would show up in the counters only at a higher
+// worker count.
+func TestWorkersTelemetryStopsAtFailure(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, recs ...string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(recs, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// The failing file is first; a sequential run reads it and stops, so none
+	// of the later files' records are counted.
+	var badRecs []string
+	for i := range 5 {
+		badRecs = append(badRecs, ctRecord(fmt.Sprintf("b%d", i), "2026-10-01T00:00:00Z", "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`))
+	}
+	bad := filepath.Join(dir, "a-bad.jsonl.gz")
+	truncatedGzip(t, bad, badRecs)
+	// Later files carry a mix the workers would count into the shared totals if
+	// telemetry were not per-file: changes, a read, an unlisted call, a record
+	// from another source and a malformed line.
+	paths := []string{bad}
+	for i := range 6 {
+		paths = append(paths, write(fmt.Sprintf("z%d.jsonl", i),
+			ctRecord(fmt.Sprintf("c%d", i), "2026-10-02T00:00:00Z", "us-east-1", "CreateBucket", ""),
+			ctRecord(fmt.Sprintf("r%d", i), "2026-10-02T00:01:00Z", "us-east-1", "GetBucketAcl", ""),
+			ctRecord(fmt.Sprintf("u%d", i), "2026-10-02T00:02:00Z", "us-east-1", "FrobBucket", ""),
+			`{"uuid":"not-cloudtrail"}`, "{bad json"))
+	}
+
+	wantSnap, wantIngest, wantErr := ingestFilesBatch(t, paths, 1, 500)
+	if wantErr == nil {
+		t.Fatal("the truncated first file did not make the run fail")
+	}
+	// Sanity: the later files really would add records if they were counted.
+	if _, laterIngest, err := ingestFilesBatch(t, paths[1:], 1, 500); err != nil {
+		t.Fatal(err)
+	} else if laterIngest["records_read"] == 0 {
+		t.Fatal("the later files carry no records; the test cannot detect read-ahead counting")
+	}
+	for _, w := range []int{2, 4, 8} {
+		snap, ingest, runErr := ingestFilesBatch(t, paths, w, 500)
+		if runErr == nil {
+			t.Errorf("workers=%d: the run did not report the read error", w)
+		}
+		if snap != wantSnap {
+			t.Errorf("workers=%d stored a different result than workers=1", w)
+		}
+		if !reflect.DeepEqual(ingest, wantIngest) {
+			t.Errorf("workers=%d telemetry counts the files read ahead past the failure:\nworkers=1 %v\nworkers=%d %v", w, wantIngest, w, ingest)
+		}
 	}
 }
 
