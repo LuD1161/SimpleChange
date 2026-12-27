@@ -14,6 +14,7 @@ import (
 const (
 	instanceARN = "arn:aws:ec2:us-east-1:111111111111:instance/i-0example0000001"
 	functionARN = "arn:aws:lambda:us-east-1:111111111111:function:orders-api"
+	sfnARN      = "arn:aws:states:us-east-1:111111111111:stateMachine:orders"
 )
 
 // changesOf is a row's changes as path|op -> after JSON, "?" for a value
@@ -66,6 +67,20 @@ func TestRuleSet21FieldPaths(t *testing.T) {
 		{"lambda.amazonaws.com", "UpdateFunctionConfiguration20150331v2",
 			`"requestParameters":{"functionName":"orders-api","revisionId":"11111111-2222-3333-4444-555555555555"},"responseElements":{"functionName":"orders-api"}`,
 			functionARN, map[string]string{"*|": "?"}},
+		// A setting no change names, next to one that has a path: the row
+		// says only that the function changed, so the earlier value of the
+		// unnamed setting is not kept as known.
+		{"lambda.amazonaws.com", "UpdateFunctionConfiguration20150331v2",
+			`"requestParameters":{"functionName":"orders-api","timeout":30,"someFutureSetting":{"enabled":true}},"responseElements":{"functionName":"orders-api"}`,
+			functionARN, map[string]string{"*|": "?"}},
+		// A run started through a version or an alias lands on its state
+		// machine.
+		{"states.amazonaws.com", "StartExecution",
+			`"requestParameters":{"stateMachineArn":"arn:aws:states:us-east-1:111111111111:stateMachine:orders:3","name":"run-2"},"responseElements":{"executionArn":"arn:aws:states:us-east-1:111111111111:execution:orders:run-2"}`,
+			sfnARN, map[string]string{"executions|add": `"arn:aws:states:us-east-1:111111111111:execution:orders:run-2"`}},
+		{"states.amazonaws.com", "StartSyncExecution",
+			`"requestParameters":{"stateMachineArn":"arn:aws:states:us-east-1:111111111111:stateMachine:orders:prod","name":"run-3"},"responseElements":{"executionArn":"arn:aws:states:us-east-1:111111111111:express:orders:run-3:00000000-0000-4000-8000-000000000003"}`,
+			sfnARN, map[string]string{"executions|add": `"arn:aws:states:us-east-1:111111111111:express:orders:run-3:00000000-0000-4000-8000-000000000003"`}},
 	}
 	for _, c := range cases {
 		rows, res := newN(telemetry.NewIngest(observed)).Normalize(parse(t, writeRec(t, c.source, c.name, c.extra)), "ref", observed)

@@ -163,6 +163,10 @@ var filters = map[string]func(string) (string, error){
 	"trimslash": func(s string) (string, error) { return strings.TrimPrefix(s, "/"), nil },
 	// ec2resource turns an EC2 resource id into the ARN resource part.
 	"ec2resource": ec2Resource,
+	// sfnbase drops a version or alias qualifier from a Step Functions
+	// state machine ARN (stateMachine:orders:3, stateMachine:orders:prod),
+	// so a run started through either lands on its state machine.
+	"sfnbase": sfnBase,
 }
 
 // ec2Types maps EC2 id prefixes to ARN resource types
@@ -480,6 +484,13 @@ func (r *Row) changesOf(rec *cloudtrail.Record, s *Set, h *secret.Hinter, lenien
 	if len(r.Changes) == 0 {
 		return nil, nil
 	}
+	if r.known != nil {
+		for k := range rec.RequestParameters {
+			if !r.known[k] {
+				return nil, nil // a setting no change names: only "something changed"
+			}
+		}
+	}
 	out := make([]timeline.Changed, 0, len(r.Changes))
 	for _, c := range r.Changes {
 		if c.When != nil && !c.When.matches(c.When.field.Values(rec)) {
@@ -599,4 +610,14 @@ func hint(raw json.RawMessage, p *secret.Policy, h *secret.Hinter) json.RawMessa
 	}
 	b, _ := json.Marshal(h.Hint(v, p)) // a struct of strings and ints always marshals
 	return b
+}
+
+// sfnBase returns a state machine ARN without its version or alias
+// qualifier. Any other value is returned as is.
+func sfnBase(arn string) (string, error) {
+	parts := strings.Split(arn, ":")
+	if len(parts) == 8 && parts[0] == "arn" && parts[2] == "states" && parts[5] == "stateMachine" {
+		return strings.Join(parts[:7], ":"), nil
+	}
+	return arn, nil
 }

@@ -200,6 +200,17 @@ type Row struct {
 	// the attempt where the call's own noun cannot be named: a failed access
 	// key call with no key id is recorded on the key's user.
 	FailedOnly bool `json:"failed_only,omitempty"`
+	// KnownRequestKeys, if set, makes the row's changes all or nothing.
+	// It lists the top-level request parameters that are not settings (the
+	// function's name, a revision id). Together with each top-level
+	// requestParameters field a change's when names, they are every key
+	// the changes account for. A record whose request holds any other key
+	// changed a setting no change names: the row then gets no changes and
+	// says only that the entity changed (timeline.AnyPath), so no earlier
+	// value is wrongly kept as known.
+	KnownRequestKeys []string `json:"known_request_keys,omitempty"`
+
+	known map[string]bool
 }
 
 // Subject builds an ARN from a template. ArnField names a record field that
@@ -442,6 +453,19 @@ func (e *Event) compile(s *Set) error {
 		for i := range r.Related {
 			if err := r.Related[i].compile(); err != nil {
 				return fmt.Errorf("related: %w", err)
+			}
+		}
+		if len(r.KnownRequestKeys) > 0 {
+			r.known = map[string]bool{}
+			for _, k := range r.KnownRequestKeys {
+				r.known[k] = true
+			}
+			for _, c := range r.Changes {
+				if c.When != nil {
+					if k, ok := strings.CutPrefix(c.When.Field, "requestParameters."); ok && !strings.ContainsAny(k, ".[") {
+						r.known[k] = true
+					}
+				}
 			}
 		}
 		for _, c := range r.Changes {
