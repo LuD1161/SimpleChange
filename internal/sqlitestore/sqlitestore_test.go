@@ -560,12 +560,12 @@ func TestOpenConnectionTuning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c1.Close()
+	defer func() { _ = c1.Close() }()
 	c2, err := d.db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	for i, c := range []*sql.Conn{c1, c2} {
 		var cache, auto int
 		if err := c.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cache); err != nil {
