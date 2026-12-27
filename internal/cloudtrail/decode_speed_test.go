@@ -3,12 +3,16 @@ package cloudtrail
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // readDocumentOriginal is a verbatim copy of the pre-change ReadDocument (the
@@ -163,6 +167,8 @@ func TestReadDocumentMatchesOriginal(t *testing.T) {
 		"records-empty":    `{"Records":[]}`,
 		"records-null":     `{"Records":null}`,
 		"records-token":    `{"NextToken":"abc","Records":[` + someRec + `]}`,
+		"records-object":   `{"Records":{"nested":[1,2]},"eventID":"z"}`,
+		"events-number":    `{"Events":42,"eventID":"z"}`,
 		"events":           string(lookup),
 		"events-b4-recs":   `{"Events":[` + strings.Replace(someRec, "e-", "ev-", 1) + `],"Records":[` + someRec + `]}`,
 		"dup-records":      `{"Records":[` + strings.Replace(someRec, "e-", "first-", 1) + `],"Records":[` + strings.Replace(someRec, "e-", "last-", 1) + `]}`,
@@ -407,4 +413,230 @@ func synthJSONL(n, readOnlyEvery int) []byte {
 		b.WriteByte('\n')
 	}
 	return b.Bytes()
+}
+
+// With the array buffer lowered so a multi-record document must stream, the
+// streaming path emits exactly what the whole-document reader does: the same
+// records, in Records-then-Events order, with the same bytes — proving the
+// switch from buffering to streaming is invisible to a well-formed log file.
+func TestReadDocumentStreamsLargeArray(t *testing.T) {
+	defer func(n int) { maxArrayBuffer = n }(maxArrayBuffer)
+	maxArrayBuffer = 64 // far below one record, so the arrays stream
+
+	var recs, evts []string
+	for i := range 200 {
+		recs = append(recs, synthRecord(i, i%3 == 0))
+	}
+	// Events hold raw records too (as a LookupEvents mix does), written before
+	// Records in the document so the Records-before-Events emit order is tested.
+	for i := range 5 {
+		evts = append(evts, synthRecord(1000+i, false))
+	}
+	doc := `{"Events":[` + strings.Join(evts, ",") + `],"Records":[` + strings.Join(recs, ",") + `]}`
+
+	want, errWant := collectItems(func(fn func(Item) error) error { return readDocumentOriginal(strings.NewReader(doc), fn) })
+	got, errGot := collectItems(func(fn func(Item) error) error { return ReadDocument(strings.NewReader(doc), fn) })
+	if (errWant == nil) != (errGot == nil) {
+		t.Fatalf("original err %v, streamed err %v", errWant, errGot)
+	}
+	if len(got) != len(recs)+len(evts) {
+		t.Fatalf("streamed %d items, want %d", len(got), len(recs)+len(evts))
+	}
+	if len(want) != len(got) {
+		t.Fatalf("original %d items, streamed %d", len(want), len(got))
+	}
+	for i := range want {
+		if want[i] != got[i] {
+			t.Fatalf("item %d: original %+v, streamed %+v", i, want[i], got[i])
+		}
+	}
+}
+
+// A document whose Records array is truncated mid-stream (a damaged file) emits
+// the records it read before the break, then returns a read error — so the
+// valid prefix is ingested and the caller learns the file was damaged, matching
+// the JSONL reader. (The whole-document path rejects such a document atomically;
+// this behaviour applies only once the array is large enough to stream.)
+func TestReadDocumentStreamTruncated(t *testing.T) {
+	defer func(n int) { maxArrayBuffer = n }(maxArrayBuffer)
+	maxArrayBuffer = 64
+
+	var recs []string
+	for i := range 50 {
+		recs = append(recs, synthRecord(i, false))
+	}
+	full := `{"Records":[` + strings.Join(recs, ",")
+	truncated := full[:len(full)-20] // cut inside the last record, no closing ] or }
+
+	var kinds []Kind
+	err := ReadDocument(strings.NewReader(truncated), func(it Item) error { kinds = append(kinds, it.Kind); return nil })
+	if err == nil {
+		t.Fatal("a truncated streamed document returned no error")
+	}
+	if len(kinds) < 10 {
+		t.Fatalf("only %d records emitted before the break; the valid prefix was not kept", len(kinds))
+	}
+	for i, k := range kinds {
+		if k != KindRecord {
+			t.Errorf("item %d kind %v, want a record from the valid prefix", i, k)
+		}
+	}
+}
+
+// BenchmarkReadDocumentMemory measures the peak resident heap while reading one
+// large {"Records":[...]} document, streamed (array buffer below the file) against
+// buffered (array buffer above it, the pre-change whole-load behaviour). It reports
+// a peak-MB custom metric alongside the usual bytes/op. The buffered reader must
+// hold the whole decompressed file and every record live at once (io.ReadAll plus
+// the element slice); the streamed reader retains only the array buffer and one
+// record, the rest being reclaimable garbage — so a worker's peak is lower and,
+// unlike buffered, does not grow with file size as live memory. This is a
+// single-worker micro-benchmark; end-to-end peak RSS at 8 workers is measured
+// with the ingest CLI (see CHANGELOG).
+func BenchmarkReadDocumentMemory(b *testing.B) {
+	var recs []string
+	for i := range 20000 {
+		recs = append(recs, synthRecord(i, i%2 == 0))
+	}
+	doc := []byte(`{"Records":[` + strings.Join(recs, ",") + `]}`)
+	b.Logf("document is %d bytes, %d records", len(doc), len(recs))
+	run := func(b *testing.B) {
+		b.ReportAllocs()
+		var peak uint64
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var m runtime.MemStats
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				runtime.ReadMemStats(&m)
+				if m.HeapInuse > peak {
+					peak = m.HeapInuse
+				}
+				time.Sleep(200 * time.Microsecond)
+			}
+		}()
+		for b.Loop() {
+			runtime.GC() // measure one document's peak, not heap accumulated across iterations
+			n := 0
+			if err := ReadDocument(bytes.NewReader(doc), func(Item) error { n++; return nil }); err != nil {
+				b.Fatal(err)
+			}
+			if n != len(recs) {
+				b.Fatalf("read %d records, want %d", n, len(recs))
+			}
+		}
+		close(stop)
+		wg.Wait()
+		b.ReportMetric(float64(peak)/1e6, "peakMB")
+	}
+	b.Run("streamed", func(b *testing.B) {
+		defer func(n int) { maxArrayBuffer = n }(maxArrayBuffer)
+		maxArrayBuffer = 1 << 20
+		run(b)
+	})
+	b.Run("buffered", func(b *testing.B) {
+		defer func(n int) { maxArrayBuffer = n }(maxArrayBuffer)
+		maxArrayBuffer = 1 << 30
+		run(b)
+	})
+}
+
+// TestReadObjectDocEdges covers the streaming reader's less-travelled branches so
+// the behaviour they encode is pinned: a Records/Events value that is not an array,
+// a single-record object, an empty input, a bare top-level array, trailing data
+// after a streamed array, and the two size-cap stops.
+func TestReadObjectDocEdges(t *testing.T) {
+	rec := synthRecord(1, false)
+	count := func(doc string) (int, error) {
+		n := 0
+		err := ReadDocument(strings.NewReader(doc), func(Item) error { n++; return nil })
+		return n, err
+	}
+
+	t.Run("records-object-value", func(t *testing.T) {
+		// Records whose value is an object (not an array) contributes no records;
+		// skipValue drains it and the object itself is the single record.
+		n, err := count(`{"Records":{"nested":[1,2],"k":{"x":"y"}},"eventID":"z"}`)
+		if err != nil || n != 1 {
+			t.Fatalf("n=%d err=%v, want 1 record", n, err)
+		}
+	})
+	t.Run("events-array-of-scalars-value-skipped", func(t *testing.T) {
+		// Events as an array still iterates; a non-array Events value is skipped.
+		n, err := count(`{"Events":42,"eventID":"z"}`)
+		if err != nil || n != 1 {
+			t.Fatalf("n=%d err=%v, want 1 record", n, err)
+		}
+	})
+	t.Run("single-record-object", func(t *testing.T) {
+		n, err := count(rec)
+		if err != nil || n != 1 {
+			t.Fatalf("n=%d err=%v, want 1 record", n, err)
+		}
+	})
+	t.Run("empty-input", func(t *testing.T) {
+		// firstByte reports EOF; an empty document is one malformed item.
+		var kind Kind
+		n := 0
+		err := ReadDocument(strings.NewReader("   \n\t "), func(it Item) error { kind = it.Kind; n++; return nil })
+		if err != nil || n != 1 || kind != KindMalformed {
+			t.Fatalf("n=%d kind=%v err=%v, want one malformed item", n, kind, err)
+		}
+	})
+	t.Run("bare-top-level-array", func(t *testing.T) {
+		n, err := count(`[` + rec + `,` + rec + `]`)
+		if err != nil || n != 2 {
+			t.Fatalf("n=%d err=%v, want 2 records", n, err)
+		}
+	})
+	t.Run("malformed-bare-array", func(t *testing.T) {
+		// A broken top-level array is one malformed item, not a read error.
+		var kind Kind
+		n := 0
+		err := ReadDocument(strings.NewReader(`[`+rec+`,`), func(it Item) error { kind = it.Kind; n++; return nil })
+		if err != nil || n != 1 || kind != KindMalformed {
+			t.Fatalf("n=%d kind=%v err=%v, want one malformed item", n, kind, err)
+		}
+	})
+	t.Run("trailing-data-after-streamed-array", func(t *testing.T) {
+		defer func(n int) { maxArrayBuffer = n }(maxArrayBuffer)
+		maxArrayBuffer = 64 // force streaming so the trailing-data-after-stream path runs
+		n := 0
+		err := ReadDocument(strings.NewReader(`{"Records":[`+rec+`,`+rec+`]} trailing`), func(Item) error { n++; return nil })
+		if err == nil {
+			t.Fatal("trailing data after a streamed array returned no error")
+		}
+		if n != 2 {
+			t.Fatalf("emitted %d records before the trailing data, want 2", n)
+		}
+	})
+	t.Run("oversized-single-record", func(t *testing.T) {
+		defer func(n int64) { MaxDocument = n }(MaxDocument)
+		MaxDocument = 256 // smaller than the record, so the capture cap is reached
+		_, err := count(rec)
+		if !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("err=%v, want ErrTooLarge for a single record over the cap", err)
+		}
+	})
+	t.Run("cap-exceeded-mid-stream", func(t *testing.T) {
+		defer func(n int64) { MaxDocument = n }(MaxDocument)
+		defer func(n int) { maxArrayBuffer = n }(maxArrayBuffer)
+		MaxDocument = 1500      // a few records in, the reader passes the cap
+		maxArrayBuffer = 1 << 9 // stream before the cap, so capReader is what stops it
+		var recs []string
+		for i := range 20 {
+			recs = append(recs, synthRecord(i, false))
+		}
+		_, err := count(`{"Records":[` + strings.Join(recs, ",") + `]}`)
+		if !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("err=%v, want ErrTooLarge once the document passes the cap", err)
+		}
+	})
 }

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"strings"
 )
 
 // Kind says what one input item was.
@@ -285,21 +287,92 @@ func ReadDocument(r io.Reader, fn func(Item) error) error {
 // ReadDocumentFiltered is ReadDocument with a pre-parse skip hook, applied to
 // each record exactly as in ReadJSONLFiltered: a record the SkipFunc drops is
 // emitted as KindSkipped without a full parse. With skip nil it is identical to
-// ReadDocument. The document is still read whole (the streaming of large
-// documents is tracked separately); only the per-record parse is skipped.
+// ReadDocument.
 func ReadDocumentFiltered(r io.Reader, skip SkipFunc, fn func(Item) error) error {
 	return readDocument(r, skip, fn)
 }
 
+// readDocument reads one JSON document. A top-level object — the
+// {"Records":[...]} CloudTrail log file and the {"Events":[...]} LookupEvents
+// response, the shapes that can be large — is read with a streaming decoder
+// that emits each array record as it is read, so one worker never holds the
+// whole decompressed file (a backfill parses several files at once). A top-level
+// array or scalar document keeps the whole-document decode: those shapes are
+// small, and reading them whole preserves their all-or-nothing error on a
+// malformed document. The decompressed size is still capped at MaxDocument.
 func readDocument(r io.Reader, skip SkipFunc, fn func(Item) error) error {
-	data, err := io.ReadAll(io.LimitReader(r, MaxDocument+1))
+	cr := &capReader{r: r, max: MaxDocument}
+	br := bufio.NewReaderSize(cr, 64<<10)
+	b, err := firstByte(br)
 	if err != nil {
+		if errors.Is(err, errCapExceeded) {
+			return tooLargeErr()
+		}
+		if errors.Is(err, io.EOF) {
+			// An empty or whitespace-only document is one malformed item, as
+			// the whole-document decode reported it.
+			return emitBuffered(nil, skip, fn)
+		}
 		return fmt.Errorf("cloudtrail: %w", err)
 	}
-	if int64(len(data)) > MaxDocument {
-		return fmt.Errorf("%w: a JSON document over %d bytes", ErrTooLarge, MaxDocument)
+	if b == '{' {
+		return readObjectDoc(br, skip, fn)
 	}
-	data = bytes.TrimSpace(data)
+	data, err := io.ReadAll(br)
+	if err != nil {
+		if errors.Is(err, errCapExceeded) {
+			return tooLargeErr()
+		}
+		return fmt.Errorf("cloudtrail: %w", err)
+	}
+	return emitBuffered(bytes.TrimSpace(data), skip, fn)
+}
+
+// capReader fails with errCapExceeded once more than max bytes have been read,
+// so a document over MaxDocument (including a decompression bomb) stops instead
+// of being read whole. It replaces the old io.ReadAll(LimitReader) size check on
+// the streaming path and guards the buffered path too.
+type capReader struct {
+	r   io.Reader
+	max int64
+	n   int64
+}
+
+var errCapExceeded = errors.New("cloudtrail: document size cap exceeded")
+
+func (c *capReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	if c.n > c.max {
+		return n, errCapExceeded
+	}
+	return n, err
+}
+
+func tooLargeErr() error {
+	return fmt.Errorf("%w: a JSON document over %d bytes", ErrTooLarge, MaxDocument)
+}
+
+// firstByte returns the first non-whitespace byte, leaving it unread so the
+// chosen path reads the whole value. It reports io.EOF for an empty or
+// whitespace-only input.
+func firstByte(br *bufio.Reader) (byte, error) {
+	for {
+		b, err := br.ReadByte()
+		if err != nil {
+			return 0, err
+		}
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+			continue
+		}
+		return b, br.UnreadByte()
+	}
+}
+
+// emitBuffered is the whole-document path for an array or scalar document (and
+// for an empty one): it decodes the document whole and emits its items, with a
+// malformed document reported as a single malformed item exactly as before.
+func emitBuffered(data []byte, skip SkipFunc, fn func(Item) error) error {
 	var items []json.RawMessage
 	switch {
 	case len(data) > 0 && data[0] == '[':
@@ -325,6 +398,240 @@ func readDocument(r io.Reader, skip SkipFunc, fn func(Item) error) error {
 		}
 	}
 	return nil
+}
+
+// captureWriter keeps the first bytes the document decoder reads, so a
+// single-record object (one with no Records or Events array) can be emitted with
+// its exact original bytes — what the stored raw-record copy must match — after
+// the decoder has walked its keys. It stops and frees its buffer the moment the
+// reader commits to streaming an array, so a large {"Records":[...]} file is
+// never held whole, and it never grows past max.
+type captureWriter struct {
+	buf       bytes.Buffer
+	capturing bool
+	max       int64
+}
+
+func (w *captureWriter) Write(p []byte) (int, error) {
+	if w.capturing {
+		if room := w.max - int64(w.buf.Len()); room > 0 {
+			if room < int64(len(p)) {
+				w.buf.Write(p[:room])
+			} else {
+				w.buf.Write(p)
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (w *captureWriter) stopCapture() {
+	w.capturing = false
+	w.buf = bytes.Buffer{}
+}
+
+// prefix returns the first off bytes captured, or nil when the object ran past
+// the capture cap (an oversized single record).
+func (w *captureWriter) prefix(off int64) []byte {
+	if off < 0 || int64(w.buf.Len()) < off {
+		return nil
+	}
+	return w.buf.Bytes()[:off]
+}
+
+// maxArrayBuffer bounds the Records records held in memory before the object
+// reader switches from buffering to streaming. A document whose Records arrays
+// fit within it is read exactly as the whole-document reader did — element
+// order, last-wins on a duplicate key, Records-before-Events, and an atomic
+// malformed/trailing-data error all preserved. A larger one streams its
+// Records out as they are read, so one worker never holds the whole decompressed
+// file (a backfill parses several files at once). 4 MiB keeps eight workers'
+// live heap low enough that with the ingest GC target and SQLite's 256 MiB page
+// cache the process stays under about 1 GB. It is a var only so a test can lower
+// it to exercise the streaming path on a small input.
+var maxArrayBuffer = 4 << 20
+
+// readObjectDoc reads a top-level JSON object positioned at its opening '{': the
+// {"Records":[...]} log file and {"Events":[...]} LookupEvents response.
+// Records, the array that grows with a log file, is streamed once its records
+// pass maxArrayBuffer; Events stays buffered (LookupEvents pages are small) so
+// Records-before-Events order is kept. Inside the buffer the records of both
+// arrays are kept whole and emitted exactly as the whole-document reader did.
+// An object with no Records/Events array is itself one record. A malformed
+// object, or data after it, with nothing emitted yet is one malformed item, as
+// the whole-document decode reported it; a corruption after a record has
+// already been streamed is a read error, keeping the valid prefix and telling
+// the caller the file was damaged.
+func readObjectDoc(br *bufio.Reader, skip SkipFunc, fn func(Item) error) error {
+	cw := &captureWriter{capturing: true, max: MaxDocument}
+	dec := json.NewDecoder(io.TeeReader(br, cw))
+	var recs, evts [][]byte // buffered Records / Events elements (last-wins)
+	var recsBytes, evtsBytes int
+	streaming := false // past maxArrayBuffer: Records records emit as read
+	idx := 0
+	emitEl := func(el []byte) error {
+		idx++
+		return emitItem(el, idx, skip, fn)
+	}
+	// fail reports a decode error. With nothing emitted yet it is one malformed
+	// item, as the whole-document decode reported a malformed document; once a
+	// record has been streamed it is a read error (the valid prefix is kept).
+	fail := func(err error) error {
+		if errors.Is(err, errCapExceeded) {
+			return tooLargeErr()
+		}
+		if idx == 0 && !streaming {
+			return fn(Item{Kind: KindMalformed, Err: fmt.Errorf("cloudtrail: %w", err), Index: 1})
+		}
+		return fmt.Errorf("cloudtrail: %w", err)
+	}
+	// flushToStream emits what is buffered (Records first, the whole-document
+	// concatenation order) and switches to streaming, freeing the buffers and the
+	// single-record capture.
+	flushToStream := func() error {
+		streaming = true
+		cw.stopCapture()
+		for _, el := range recs {
+			if err := emitEl(el); err != nil {
+				return err
+			}
+		}
+		recs, recsBytes = nil, 0
+		return nil
+	}
+
+	if _, err := dec.Token(); err != nil { // consume '{'
+		return fail(err)
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return fail(err)
+		}
+		key, _ := keyTok.(string)
+		isRecs, isEvts := strings.EqualFold(key, "Records"), strings.EqualFold(key, "Events")
+		if isRecs || isEvts {
+			vt, err := dec.Token() // the value's first token
+			if err != nil {
+				return fail(err)
+			}
+			d, isArray := vt.(json.Delim)
+			if !isArray || d != '[' {
+				// A null value contributes no records, as the whole-document
+				// slice decode left it nil. Any other non-array value is the
+				// type error the whole-document decode reported.
+				if vt != nil {
+					return fail(&json.UnmarshalTypeError{Value: jsonKind(vt), Field: key, Type: reflect.TypeOf([]json.RawMessage{})})
+				}
+				continue
+			}
+			// last-wins: a second array for this name replaces the first, as the
+			// struct decode kept only the last — unless it has already streamed.
+			if !streaming {
+				if isRecs {
+					recs, recsBytes = nil, 0
+				} else {
+					evts, evtsBytes = nil, 0
+				}
+			}
+			for dec.More() {
+				var el json.RawMessage
+				if err := dec.Decode(&el); err != nil {
+					return fail(err)
+				}
+				if streaming && isRecs {
+					if err := emitEl(bytes.TrimSpace(el)); err != nil {
+						return err
+					}
+					continue
+				}
+				c := bytes.TrimSpace(el)
+				if isRecs {
+					recs, recsBytes = append(recs, c), recsBytes+len(c)
+				} else {
+					evts, evtsBytes = append(evts, c), evtsBytes+len(c)
+				}
+				if !streaming && recsBytes+evtsBytes > maxArrayBuffer {
+					if err := flushToStream(); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := dec.Token(); err != nil { // consume ']'
+				return fail(err)
+			}
+			continue
+		}
+		var discard json.RawMessage // another key (NextToken, ...): skip its value
+		if err := dec.Decode(&discard); err != nil {
+			return fail(err)
+		}
+	}
+	if _, err := dec.Token(); err != nil { // consume '}'
+		return fail(err)
+	}
+	// Data after the object makes the whole document malformed, as the
+	// whole-document decode reported it, unless records have already streamed.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if errors.Is(err, errCapExceeded) {
+			return tooLargeErr()
+		}
+		if err == nil {
+			err = errTrailingData
+		}
+		return fail(err)
+	}
+	if streaming {
+		for _, el := range evts {
+			if err := emitEl(el); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(recs) == 0 && len(evts) == 0 {
+		// No array produced a record: the object itself is the single record,
+		// emitted with its exact bytes, as the whole-document reader did.
+		data := cw.prefix(dec.InputOffset())
+		if data == nil {
+			return tooLargeErr()
+		}
+		return emitItem(bytes.TrimSpace(data), 1, skip, fn)
+	}
+	for _, el := range recs {
+		if err := emitEl(el); err != nil {
+			return err
+		}
+	}
+	for _, el := range evts {
+		if err := emitEl(el); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// errTrailingData marks a document with content after its top-level value, which
+// the whole-document decode rejected as malformed.
+var errTrailingData = errors.New("cloudtrail: trailing data after document")
+
+// jsonKind names a decoded JSON token's type as encoding/json's type errors do.
+func jsonKind(tok json.Token) string {
+	switch t := tok.(type) {
+	case json.Delim:
+		if t == '{' {
+			return "object"
+		}
+		return "array"
+	case string:
+		return "string"
+	case bool:
+		return "bool"
+	case float64:
+		return "number"
+	default:
+		return "value"
+	}
 }
 
 func classify(b []byte, idx int) Item {

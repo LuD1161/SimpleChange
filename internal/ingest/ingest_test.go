@@ -741,6 +741,57 @@ func ingestFiles(t *testing.T, paths []string, workers int) (string, map[string]
 	return strings.Join(lines, "\n"), s.Ingest
 }
 
+// A parse worker sends parsed events to the single writer while its file is
+// still being read: with a batch smaller than the input, the first batch is
+// stored before the input's end is reached, instead of the worker holding the
+// whole file's events in memory.
+func TestWorkersStreamBeforeFileEnds(t *testing.T) {
+	pr, pw := io.Pipe()
+	tel := telemetry.NewIngest(now)
+	m := store.NewMemory()
+	r := New(Options{Normalizer: &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+		Store: m, Now: func() time.Time { return now }, Workers: 2, BatchSize: 2})
+	in := source.Input{Ref: "piped.jsonl", Format: source.JSONL, Compression: source.Plain,
+		Open: func() (io.ReadCloser, error) { return pr, nil }}
+	if err := r.Consumer(nil).Input(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	rec := func(i int) string {
+		return ctRecord(fmt.Sprintf("s%d", i), fmt.Sprintf("2026-10-01T00:%02d:00Z", i), "us-east-1", "PutBucketPolicy", `,"bucketPolicy":{}`)
+	}
+	go func() {
+		_, _ = io.WriteString(pw, rec(0)+"\n"+rec(1)+"\n")
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rows, err := m.EntityRows(ctx, "o", "arn:aws:s3:::b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker did not stream events to the writer before the file ended; rows=%d", len(rows))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := io.WriteString(pw, rec(2)+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	if err := r.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := m.EntityRows(ctx, "o", "arn:aws:s3:::b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Errorf("rows %d, want 3", len(rows))
+	}
+}
+
 // The store is byte-for-byte identical however many workers parse the files:
 // the single writer serializes writes in input order, so no file-completion
 // race can change what is stored or counted. This is the determinism gate for
