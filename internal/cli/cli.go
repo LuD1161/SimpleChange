@@ -852,12 +852,14 @@ func runIngest(e *env, o any) (err error) {
 	return nil
 }
 
-// defaultIngestWorkers is the default --workers: one per CPU, capped, since
-// past a point the single store writer, not parsing, is the limit, and more
-// workers only hold more files in memory at once. The stored result is the
-// same at any value, so the default only trades CPU and memory for speed.
+// defaultIngestWorkers is the default --workers: one per allowed CPU
+// (GOMAXPROCS follows a container's CPU quota on current Go, which NumCPU
+// ignores), capped at 8, since past a point the single store writer, not
+// parsing, is the limit, and more workers only hold more files in memory at
+// once. The stored result is the same at any value, so the default only
+// trades CPU and memory for speed.
 func defaultIngestWorkers() int {
-	n := runtime.NumCPU()
+	n := runtime.GOMAXPROCS(0)
 	if n > 8 {
 		n = 8
 	}

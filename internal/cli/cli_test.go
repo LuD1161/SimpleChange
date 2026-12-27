@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,21 @@ func sc(t *testing.T, args ...string) result {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), args, &out, &errb, fixedNow)
 	return result{code, out.String(), errb.String()}
+}
+
+// The default worker count follows GOMAXPROCS (a container's CPU limit on
+// current Go) and keeps the cap of 8.
+func TestDefaultIngestWorkersFollowsGOMAXPROCS(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+	for _, tc := range []struct{ procs, want int }{{2, 2}, {5, 5}, {16, 8}} {
+		runtime.GOMAXPROCS(tc.procs)
+		if got := runtime.GOMAXPROCS(0); got != tc.procs {
+			t.Fatalf("GOMAXPROCS(%d) reads back %d", tc.procs, got)
+		}
+		if got := defaultIngestWorkers(); got != tc.want {
+			t.Errorf("GOMAXPROCS %d: %d workers, want %d", tc.procs, got, tc.want)
+		}
+	}
 }
 
 func fixtureInputs(t *testing.T) []string {
