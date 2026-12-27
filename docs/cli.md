@@ -72,7 +72,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
   -window-to string
     	RFC 3339 end of the span the inputs fully cover; see --window-from
   -workers int
-    	parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the stored result is identical at any value. 1 reads sequentially. Applies to file inputs only, not a stream on -  (default 8)
+    	parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 1 reads sequentially. Applies to file inputs only, not a stream on -  (default 8)
 ```
 
 ## simple-change timeline show
