@@ -239,9 +239,13 @@ AND access_key_id IN (SELECT value FROM json_each(?))`, org, cutoff, string(kj))
 		if err := add(rows); err != nil {
 			return nil, err
 		}
-		rows, err = tx.QueryContext(ctx, sessionSelect+`JOIN (SELECT p.id AS pid, json_extract(j.value, '$[1]') AS tail
-  FROM json_each(?) j JOIN sc_session_strings p ON p.value = json_extract(j.value, '$[0]')) a
-  ON a.pid = arn_prefix_ref AND a.tail = arn_tail
+		// The list is built once, materialized: when the subquery is joined
+		// inline SQLite re-reads the whole JSON list for every session, and
+		// cleanup time grows as sessions times ARNs.
+		rows, err = tx.QueryContext(ctx, `WITH a AS MATERIALIZED (
+  SELECT p.id AS pid, json_extract(j.value, '$[1]') AS tail
+  FROM json_each(?) j JOIN sc_session_strings p ON p.value = json_extract(j.value, '$[0]')) `+
+			sessionSelect+`JOIN a ON a.pid = arn_prefix_ref AND a.tail = arn_tail
 WHERE org_id = ? AND arn_tail <> '' AND `+sessionExpiry+` < ?`, string(aj), org, cutoff)
 		if err != nil {
 			return nil, err

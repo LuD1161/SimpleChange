@@ -125,6 +125,91 @@ func randomGraph(r *rand.Rand, base time.Time) ([]timeline.Session, []timeline.R
 	return out, rows
 }
 
+// The prune builds its list of session ARN pairs once per run. Joined
+// inline, SQLite re-reads that JSON list for every old session, so cleanup
+// time grows as sessions times referenced ARNs and a database covering more
+// than a day effectively hangs. Four times the sessions and four times the
+// referenced ARNs together: linear work grows about 4x, quadratic about 16x.
+func TestPruneTimeScalesWithSessions(t *testing.T) {
+	if testCPUTime() == 0 {
+		t.Skip("process CPU time is not available on this platform")
+	}
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	const small = 3000
+	measure := func(n int) time.Duration {
+		d := migrated(t, nil)
+		arn := func(i int) string {
+			return fmt.Sprintf("arn:aws:sts::111111111111:assumed-role/role%d/s%06d", i%50, i)
+		}
+		issued := func(i int) time.Time {
+			return base.Add(time.Duration(i) * 71 * time.Hour / time.Duration(n))
+		}
+		batch := make([]store.EventBatch, 0, n+1)
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("s%06d", i)
+			batch = append(batch, store.EventBatch{
+				Key:          timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: id},
+				SessionsOnly: true,
+				Sessions: []timeline.Session{{
+					Tenant: "111111111111", EventID: id, Kind: timeline.SessionAssumeRole,
+					AccessKeyID: fmt.Sprintf("ASIA%012d", i),
+					IssuedAt:    issued(i), Expires: issued(i).Add(time.Hour),
+					RoleARN:     fmt.Sprintf("arn:aws:iam::111111111111:role/role%d", i%50),
+					SessionName: fmt.Sprintf("s%06d", i), SessionARN: arn(i),
+				}},
+			})
+		}
+		newest := issued(n-1).AddDate(0, 0, 7)
+		batch = append(batch, store.EventBatch{
+			Key:          timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: "newest"},
+			SessionsOnly: true,
+			Sessions: []timeline.Session{{
+				Tenant: "111111111111", EventID: "newest", Kind: timeline.SessionAssumeRole,
+				AccessKeyID: "ASIANEWEST0000", IssuedAt: newest, Expires: newest.Add(time.Hour),
+				RoleARN: "arn:aws:iam::111111111111:role/newest", SessionName: "newest",
+				SessionARN: "arn:aws:sts::111111111111:assumed-role/newest/newest",
+			}},
+		})
+		if _, err := d.ReplaceEvents(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+		// One in ten sessions is named by a stored change.
+		for i := 0; i < n; i += 10 {
+			row := storetest.Row("111111111111", fmt.Sprintf("c%06d", i), "subj", 0)
+			row.OccurredAt = issued(i)
+			row.Actor.SourceIdentity = arn(i)
+			if _, err := d.ReplaceEvent(ctx, row.EventKey(), row.NormalizerVersion, []timeline.Row{row}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o := store.SessionPruneOptions{Grace: time.Hour, DryRun: true}
+		var best time.Duration
+		for run := 0; run < 3; run++ {
+			before := testCPUTime()
+			st, err := d.PruneSessions(ctx, "o", o)
+			took := testCPUTime() - before
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Before != n+1 || st.KeptReferenced != n/10 {
+				t.Fatalf("unexpected prune of %d sessions: %+v", n, st)
+			}
+			if run == 0 || took < best {
+				best = took
+			}
+		}
+		return best
+	}
+	t0 := time.Now()
+	one := measure(small)
+	four := measure(4 * small)
+	t.Logf("prune CPU: %d sessions %v, %d sessions %v (test wall %v)", small, one, 4*small, four, time.Since(t0))
+	// Linear is 4x; allow 8x for noise. Quadratic is 16x.
+	if four > 8*one+150*time.Millisecond {
+		t.Errorf("prune with 4x sessions and referenced ARNs took %v vs %v: cleanup time grows faster than the session count", four, one)
+	}
+}
+
 // keptIDs lists the event IDs of the given sessions still stored.
 func keptIDs(t *testing.T, s store.Store, all []timeline.Session) []string {
 	t.Helper()
