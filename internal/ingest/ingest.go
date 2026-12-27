@@ -59,6 +59,26 @@ type Options struct {
 	// before, with the rest of its file read. A context cancellation and a
 	// store error are never treated as damage and always stop the run.
 	SkipDamaged bool
+	// SessionMerge, when set, says the store stages the sessions it is
+	// given (credentials an STS call issued) instead of writing them into
+	// its session indexes, and moves the staged sessions into place when
+	// called (sqlitestore: DB.SetSessionStaging, DB.MergeSessions). A
+	// store whose session indexes are keyed on random values (access key,
+	// session ARN) writes nearly one index page per session in every
+	// transaction once those indexes outgrow its cache, so merging many
+	// sessions at once writes far fewer pages (ADR-0021). The run merges
+	// after every SessionBatch sessions it has written, and always before
+	// it claims coverage, at a checkpoint, at Finish, and before a failed
+	// input's error is returned when the input was damaged or could not be
+	// read. A store error skips that last merge (nothing more is written
+	// after a failed write); the sessions stay staged and the next process
+	// that opens the store merges them. Merges have their own counters
+	// (session_merges, session_merge_us_sum), not the store's batch ones.
+	// Nil leaves sessions to the store, written with their batch.
+	SessionMerge func(context.Context) error
+	// SessionBatch is how many sessions the run writes between merges
+	// (SessionMerge); at least one.
+	SessionBatch int
 }
 
 // DefaultBatchSize is the events per store batch when Options leaves it
@@ -102,6 +122,9 @@ type Run struct {
 	// batches still reach the store in read order, and it is waited for
 	// before anything else touches the store.
 	inflight *inflight
+	// staged counts the sessions of the batches sent since the last
+	// merge (Options.SessionMerge).
+	staged int
 	// par parses file inputs on several goroutines and writes their results,
 	// in input order, through the single writer below; nil keeps the run
 	// sequential (Workers <= 1, or no file input). Set up by New.
@@ -126,6 +149,7 @@ type Run struct {
 // inflight is one ReplaceEvents call running beside the read.
 type inflight struct {
 	batch []store.EventBatch
+	merge bool // a session merge (Options.SessionMerge), not a batch
 	rows  int
 	done  chan struct{}
 	// Set by the writing goroutine before done is closed.
@@ -345,6 +369,9 @@ func (r *Run) Checkpoint(ctx context.Context, grace time.Duration) error {
 	if err := r.flush(ctx); err != nil {
 		return err
 	}
+	if err := r.mergeSessions(ctx); err != nil {
+		return err
+	}
 	if r.windowGiven() {
 		return nil
 	}
@@ -423,9 +450,9 @@ func (r *Run) endInput(ctx context.Context, ref string, readErr error) error {
 		// the file's spans were dropped above, so it claims no coverage.
 		var dmg *DamagedInputError
 		if errors.As(readErr, &dmg) {
-			return r.damaged(dmg)
+			return r.keepSessions(ctx, r.damaged(dmg))
 		}
-		return readErr
+		return r.keepSessions(ctx, readErr)
 	}
 	if err := r.flush(ctx); err != nil {
 		return err
@@ -730,18 +757,80 @@ func (r *Run) flushAsync(ctx context.Context) error {
 	if len(r.pending) == 0 {
 		return nil
 	}
-	f := &inflight{batch: r.pending, rows: r.pendingRows, done: make(chan struct{})}
+	batch, rows := r.pending, r.pendingRows
 	r.pending, r.pendingRows = r.pending[:0:0], 0
+	r.send(ctx, &inflight{batch: batch, rows: rows})
+	if r.opt.SessionMerge == nil {
+		return nil
+	}
+	for i := range batch {
+		r.staged += len(batch[i].Sessions)
+	}
+	if r.staged >= r.opt.SessionBatch {
+		return r.mergeAsync(ctx)
+	}
+	return nil
+}
+
+// mergeAsync starts a session merge (Options.SessionMerge) after the batch
+// in flight, without waiting for it, so the read goes on while it runs.
+func (r *Run) mergeAsync(ctx context.Context) error {
+	if err := r.wait(); err != nil {
+		return err
+	}
+	if r.opt.SessionMerge == nil || r.staged == 0 {
+		return nil
+	}
+	r.staged = 0
+	if r.tel != nil {
+		r.tel.SessionMerges.Add(1)
+	}
+	r.send(ctx, &inflight{merge: true})
+	return nil
+}
+
+// mergeSessions merges the staged sessions and waits for it.
+func (r *Run) mergeSessions(ctx context.Context) error {
+	if err := r.mergeAsync(ctx); err != nil {
+		return err
+	}
+	return r.wait()
+}
+
+// keepSessions merges the staged sessions before a run stops with err, an
+// input that was damaged or could not be read, so the run leaves the
+// sessions of its written batches in place, as when each batch wrote its
+// own. A store error never gets here: after a failed write nothing more
+// is written, and the staged sessions wait for the next open. It runs even when ctx was cancelled (an
+// interrupt): those batches committed, and their sessions belong with
+// them. A nil err returns nil and merges nothing.
+func (r *Run) keepSessions(ctx context.Context, err error) error {
+	if err == nil || r.staged == 0 {
+		return err
+	}
+	if merr := r.mergeSessions(context.WithoutCancel(ctx)); merr != nil {
+		return errors.Join(err, merr)
+	}
+	return err
+}
+
+// send starts f, a batch or a merge, beside the read; the caller has
+// waited for the one before it.
+func (r *Run) send(ctx context.Context, f *inflight) {
+	f.done = make(chan struct{})
 	r.inflight = f
-	st, clock := r.opt.Store, r.opt.Now
+	st, merge, clock := r.opt.Store, r.opt.SessionMerge, r.opt.Now
 	go func() {
 		defer close(f.done)
 		start := time.Now()
-		f.results, f.err = st.ReplaceEvents(ctx, f.batch)
+		if f.merge {
+			f.err = merge(ctx)
+		} else {
+			f.results, f.err = st.ReplaceEvents(ctx, f.batch)
+		}
 		f.took = time.Since(start)
 		f.stored = clock()
 	}()
-	return nil
 }
 
 // wait waits for the batch in flight, if any, and counts what it did. Its
@@ -754,7 +843,13 @@ func (r *Run) wait() error {
 	}
 	<-f.done
 	r.inflight = nil
-	r.opt.StoreTel.Batch(f.rows, f.took)
+	if f.merge {
+		if r.tel != nil {
+			r.tel.SessionMergeUS.Add(uint64(f.took.Microseconds()))
+		}
+	} else {
+		r.opt.StoreTel.Batch(f.rows, f.took)
+	}
 	if f.err != nil {
 		return fmt.Errorf("ingest: %w", f.err)
 	}
@@ -874,6 +969,9 @@ func (r *Run) Finish(ctx context.Context) error {
 		}
 	}
 	if err := r.flush(ctx); err != nil {
+		return err
+	}
+	if err := r.mergeSessions(ctx); err != nil {
 		return err
 	}
 	if err := r.recordTrailEvidence(ctx); err != nil {

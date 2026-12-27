@@ -283,10 +283,22 @@ func (d *DB) replaceTx(st *stmts, batch []store.EventBatch, enc [][]encodedRow, 
 	for i := range batch {
 		b := &batch[i]
 		fail := func(err error) error { return &keepError{&store.EventError{EventID: b.Key.EventID, Err: err}} }
+		staging := d.staging.Load()
 		for j := range b.Sessions {
 			args, err := d.sessionArgs(st, b.Key.Org, &b.Sessions[j])
 			if err != nil {
 				return nil, fail(err)
+			}
+			if staging {
+				// Staging changes nothing a reader sees, so it does not
+				// move the generation; MergeSessions does when the merge
+				// changes a session. A session prune that read before it
+				// sees the staging table's high-water mark move and stops
+				// (deleteOld).
+				if _, err := st.exec(stageSession, args...); err != nil {
+					return nil, fail(err)
+				}
+				continue
 			}
 			n, err := st.exec(upsertSession, args...)
 			if err != nil {
@@ -518,13 +530,15 @@ func bit(b bool) int {
 	return 0
 }
 
+const rawRecordsByEvent = `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary, unredacted
+FROM sc_raw_records WHERE org_id = ? AND source_event_id = ? ORDER BY source, source_tenant`
+
 // RawRecords implements store.Store.
 func (d *DB) RawRecords(ctx context.Context, org, eventID string) ([]store.RawRecord, error) {
-	// INDEXED BY: with no table statistics SQLite would serve the ORDER BY
-	// from the primary key and scan every record of the org per call (24 ms
-	// a call on 380,000 records, against 0.1 ms off the event index).
-	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, occurred_at, raw_ref, record, record_z, bytes, truncated, summary, unredacted
-FROM sc_raw_records INDEXED BY sc_raw_records_event WHERE org_id = ? AND source_event_id = ? ORDER BY source, source_tenant`, org, eventID)
+	// The primary key (org_id, source_event_id, source, source_tenant)
+	// serves both the lookup and the order (ADR-0021); TestRawRecordsPlan
+	// holds the plan.
+	rows, err := d.db.QueryContext(ctx, rawRecordsByEvent, org, eventID)
 	if err != nil {
 		return nil, d.wrap("raw records", err)
 	}

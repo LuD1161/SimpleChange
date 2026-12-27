@@ -139,7 +139,26 @@ func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
 		d.Close()
 		return nil, err
 	}
-	return d, nil
+	return e.mergeStaged(d), nil
+}
+
+// mergeStaged merges the sessions an ingest left staged in a SQLite store
+// (ADR-0021): a run that was killed, or stopped on a store error, leaves the
+// sessions of its committed batches staged, where lookups do not see them.
+// Every command that opens the store merges them first, so serve, attribute
+// and backfill see what ingest wrote. A merge with nothing staged is one
+// read. A merge that fails (a write lock held past the busy timeout by a
+// running ingest, whose own merges will move them) is logged and the command
+// goes on: ingest merges again and fails on error (runIngest), and db prune
+// merges again, and fails on error, in a transaction of its own before it
+// plans and deletes (DB.Prune).
+func (e *env) mergeStaged(d dbStore) dbStore {
+	if s, ok := d.(*sqlitestore.DB); ok {
+		if err := s.MergeSessions(e.ctx); err != nil {
+			e.log.Warn("could not merge the sessions an earlier ingest left staged; going on without them", "err", err)
+		}
+	}
+	return d
 }
 
 // openDefault opens the default SQLite store at path.
@@ -167,7 +186,7 @@ func (e *env) openDefault(cfg config.Config, c *common, path string, mode openMo
 			d.Close()
 			return nil, err
 		}
-		return d, nil
+		return e.mergeStaged(d), nil
 	}
 	// Creating and migrating the file is serialized across processes by a
 	// lock beside it: two first ingests at once would otherwise both apply
@@ -202,7 +221,7 @@ func (e *env) openDefault(cfg config.Config, c *common, path string, mode openMo
 	if missing {
 		e.log.Info("created the timeline store", "path", path)
 	}
-	return d, nil
+	return e.mergeStaged(d), nil
 }
 
 // connect opens the store raw names, without checking its schema, and sets
@@ -242,6 +261,11 @@ const (
 	defaultSQLiteCacheMB         = 256
 	ingestWALAutoCheckpointPages = 65536
 )
+
+// defaultSQLiteSessionBatch is how many STS sessions SQLite ingest stages
+// between merges into the session indexes (ADR-0021): about an hour of a
+// busy account's sessions. Staged sessions wait on disk, not in memory.
+const defaultSQLiteSessionBatch = 250_000
 
 // sqliteIngestTuning is how timeline ingest sizes SQLite's page cache and WAL
 // auto-checkpoint.

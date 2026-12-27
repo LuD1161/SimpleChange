@@ -37,6 +37,10 @@ var oldSession = `issued_at < ?cutoff AND ` + sessionExpiry + ` < ?cutoff`
 // Tests lower it.
 var pruneBatch = 2000
 
+// testHookAfterMerge, when set by a test, runs after PruneSessions merged
+// the staged sessions and before it reads.
+var testHookAfterMerge func()
+
 // testHookBeforeDelete, when set by a test, runs before each delete
 // transaction with the batch's number (0 first).
 var testHookBeforeDelete func(batch int)
@@ -72,13 +76,32 @@ var errPruneInterrupted = errors.New("the org changed during the session prune")
 //     transaction first checks that the org's generation is the one the
 //     reads saw: every batch that stores a change or a session bumps it,
 //     so an unchanged generation means every planned session is still
-//     unused. A changed generation stops the deletes (the stats say
-//     Interrupted); the next run plans again.
+//     unused. Sessions an ingest stages (ADR-0021) move no generation
+//     until merged, so the check also compares the staging table's
+//     high-water mark (stagedMark). A change to either stops the deletes
+//     (the stats say Interrupted); the next run plans again.
 func (d *DB) PruneSessions(ctx context.Context, org string, o store.SessionPruneOptions) (store.SessionPruneStats, error) {
 	if o.Grace <= 0 {
 		o.Grace = store.DefaultSessionGrace
 	}
-	st, err := d.pruneSessions(ctx, org, o)
+	// Sessions an ingest left staged (ADR-0021) are merged first: a staged
+	// session can be the recent session that keeps an old one, and the
+	// reads below do not see staged sessions. The staging table's
+	// high-water mark is read before the merge, so a session staged after
+	// the merge (which the reads miss) moves it, and the deletes stop; one
+	// staged between this read and the merge is merged, and stops them
+	// too, which is merely safe.
+	var staged int64
+	if err := d.db.QueryRowContext(ctx, stagedMark).Scan(&staged); err != nil {
+		return store.SessionPruneStats{}, d.wrap("session prune", err)
+	}
+	if err := d.MergeSessions(ctx); err != nil {
+		return store.SessionPruneStats{}, err
+	}
+	if testHookAfterMerge != nil {
+		testHookAfterMerge()
+	}
+	st, err := d.pruneSessions(ctx, org, o, staged)
 	if err != nil {
 		return store.SessionPruneStats{}, err
 	}
@@ -90,7 +113,7 @@ func (d *DB) PruneSessions(ctx context.Context, org string, o store.SessionPrune
 	return st, nil
 }
 
-func (d *DB) pruneSessions(ctx context.Context, org string, o store.SessionPruneOptions) (store.SessionPruneStats, error) {
+func (d *DB) pruneSessions(ctx context.Context, org string, o store.SessionPruneOptions, staged int64) (store.SessionPruneStats, error) {
 	var st store.SessionPruneStats
 	var orgID int64
 	switch err := d.db.QueryRowContext(ctx, `SELECT id FROM sc_session_strings WHERE value = ?`, org).Scan(&orgID); {
@@ -117,7 +140,7 @@ func (d *DB) pruneSessions(ctx context.Context, org string, o store.SessionPrune
 	st.Newest = fromTS(newest.Int64)
 	cutoff := bound(st.Newest.Add(-o.Grace))
 	old := strings.ReplaceAll(oldSession, "?cutoff", strconv.FormatInt(cutoff, 10))
-	oldNoIndex := strings.ReplaceAll(old, "issued_at <", "+issued_at <")
+	oldNoIndex := noTimeIndex(old)
 
 	var any int
 	if err := d.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sc_sessions WHERE org = ? AND `+old+`)`, orgID).Scan(&any); err != nil {
@@ -185,7 +208,7 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 		return st, nil
 	}
 	deleteStart := time.Now()
-	pruned, batches, err := d.deleteOld(ctx, org, orgID, old, oldNoIndex, kept, gen, st.Before, newest.Int64)
+	pruned, batches, err := d.deleteOld(ctx, org, orgID, old, oldNoIndex, kept, gen, staged, st.Before, newest.Int64)
 	st.Timing.Delete, st.Timing.Batches = time.Since(deleteStart), batches
 	if errors.Is(err, errPruneInterrupted) {
 		st.Pruned, st.Interrupted = pruned, true
@@ -287,20 +310,7 @@ JOIN sc_session_strings p ON p.id = g.provider`, orgID)
 	// One scan of them, materialised once for the three branches: 'c' is a
 	// whole caller with a sign-in, 'k' an access key and 'a' a session ARN
 	// that an old session carries.
-	rs, err := d.db.QueryContext(ctx, `WITH r AS MATERIALIZED (
-  SELECT DISTINCT json_extract(caller, '$.access_key_id') AS k, json_extract(caller, '$.source_identity') AS si,
-    CASE WHEN json_extract(caller, '$.on_behalf_of_user_id') IS NOT NULL THEN caller END AS c
-  FROM sc_sessions WHERE org = ?1 AND typeof(caller) = 'text' AND NOT (`+old+`)),
-a AS (SELECT DISTINCT si, CASE WHEN si LIKE '%/%' AND substr(si, -1) <> '/' THEN rtrim(si, replace(si, '/', '')) ELSE '' END AS prefix
-  FROM r WHERE si IS NOT NULL AND si <> '')
-SELECT 'c', c FROM r WHERE c IS NOT NULL
-UNION ALL
-SELECT DISTINCT 'k', r.k FROM r WHERE r.k IS NOT NULL AND r.k <> ''
-  AND EXISTS (SELECT 1 FROM sc_sessions WHERE org = ?1 AND access_key_id = r.k AND `+old+`)
-UNION ALL
-SELECT 'a', a.si FROM a JOIN sc_session_strings p ON p.value = a.prefix
-WHERE EXISTS (SELECT 1 FROM sc_sessions WHERE org = ?1 AND arn_prefix = p.id AND arn_tail = substr(a.si, length(a.prefix) + 1)
-  AND arn_tail <> '' AND `+old+`)`, orgID)
+	rs, err := d.db.QueryContext(ctx, chainedRefs(old), orgID)
 	if err != nil {
 		return seeds, nil, 0, err
 	}
@@ -332,10 +342,10 @@ WHERE EXISTS (SELECT 1 FROM sc_sessions WHERE org = ?1 AND arn_prefix = p.id AND
 // deleteOld deletes the org's old sessions that are not in kept (by
 // rowid), walking them in issue-time order, pruneBatch at a time, each
 // batch in its own write transaction that first checks the generation is
-// still gen. It records the high-water mark for SessionPruneOptions.Growth
+// still gen and the staging table's high-water mark still staged. It records the high-water mark for SessionPruneOptions.Growth
 // in the last transaction, and returns how many sessions it deleted and in
 // how many transactions.
-func (d *DB) deleteOld(ctx context.Context, org string, orgID int64, old, oldNoIndex string, kept map[int64]bool, gen int64, before int, newest int64) (pruned, batches int, err error) {
+func (d *DB) deleteOld(ctx context.Context, org string, orgID int64, old, oldNoIndex string, kept map[int64]bool, gen, staged int64, before int, newest int64) (pruned, batches int, err error) {
 	lastAt, lastRow := int64(math.MinInt64), int64(0)
 	for batch, done := 0, false; !done; batch++ {
 		del, seen, err := d.oldBatch(ctx, orgID, old, kept, &lastAt, &lastRow)
@@ -360,7 +370,11 @@ func (d *DB) deleteOld(ctx context.Context, org string, orgID int64, old, oldNoI
 			if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT generation FROM sc_org_generation WHERE org_id = ?), 0)`, org).Scan(&g); err != nil {
 				return err
 			}
-			if g != gen {
+			var m int64
+			if err := tx.QueryRowContext(ctx, stagedMark).Scan(&m); err != nil {
+				return err
+			}
+			if g != gen || m != staged {
 				return &keepError{errPruneInterrupted}
 			}
 			stm := newStmts(ctx, tx)
@@ -542,27 +556,14 @@ session_name, session_arn, caller, provider, subject FROM `
 			return nil, nil, err
 		}
 		n := len(out)
-		rows, err := d.db.QueryContext(ctx, sel+`sc_sts_sessions WHERE org_ref = ? AND `+old+`
-AND access_key_id IN (SELECT value FROM json_each(?))`, orgID, string(kj))
+		rows, err := d.db.QueryContext(ctx, sel+candidatesByKey(old), orgID, string(kj))
 		if err != nil {
 			return nil, nil, err
 		}
 		if err := add(rows); err != nil {
 			return nil, nil, err
 		}
-		// The list is built once, materialized: when the subquery is joined
-		// inline SQLite re-reads the whole JSON list for every session, and
-		// cleanup time grows as sessions times ARNs. CROSS JOIN keeps the
-		// list as the outer loop, so each pair is one lookup on the ARN
-		// index; left to choose, SQLite walked every old session and
-		// matched it against an automatic index on the prefix alone, which
-		// compares each session with every ARN of its role (most ARNs
-		// share a prefix): 15 minutes on a synthetic 3-day database.
-		rows, err = d.db.QueryContext(ctx, `WITH a AS MATERIALIZED (
-  SELECT p.id AS pid, json_extract(j.value, '$[1]') AS tail
-  FROM json_each(?) j JOIN sc_session_strings p ON p.value = json_extract(j.value, '$[0]')) `+
-			sel+`a CROSS JOIN sc_sts_sessions ON a.pid = arn_prefix_ref AND a.tail = arn_tail
-WHERE org_ref = ? AND arn_tail <> '' AND `+old, string(aj), orgID)
+		rows, err = d.db.QueryContext(ctx, candidatesByARN(sel, old), string(aj), orgID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -605,3 +606,65 @@ func addRefs(rows *sql.Rows, refs store.SessionRefs) error {
 	}
 	return rows.Err()
 }
+
+// chainedRefs is the query for the access keys and session ARNs of chained
+// callers that an old session carries (recentSessionRefs). The session
+// indexes hold the last 8 characters of the key and of the ARN tail
+// (ADR-0021), so each lookup names that suffix next to the full compare;
+// TestPruneLookupPlans checks both indexes serve it. The key lookup keeps
+// the issue-time bound off the time index, which SQLite would prefer.
+func chainedRefs(old string) string {
+	return `WITH r AS MATERIALIZED (
+  SELECT DISTINCT json_extract(caller, '$.access_key_id') AS k, json_extract(caller, '$.source_identity') AS si,
+    CASE WHEN json_extract(caller, '$.on_behalf_of_user_id') IS NOT NULL THEN caller END AS c
+  FROM sc_sessions WHERE org = ?1 AND typeof(caller) = 'text' AND NOT (` + old + `)),
+a AS (SELECT DISTINCT si, CASE WHEN si LIKE '%/%' AND substr(si, -1) <> '/' THEN rtrim(si, replace(si, '/', '')) ELSE '' END AS prefix
+  FROM r WHERE si IS NOT NULL AND si <> '')
+SELECT 'c', c FROM r WHERE c IS NOT NULL
+UNION ALL
+SELECT DISTINCT 'k', r.k FROM r WHERE r.k IS NOT NULL AND r.k <> ''
+  AND EXISTS (SELECT 1 FROM sc_sessions WHERE org = ?1 AND substr(access_key_id, -8) = substr(r.k, -8) AND access_key_id = r.k AND ` + noTimeIndex(old) + `)
+UNION ALL
+SELECT 'a', a.si FROM a JOIN sc_session_strings p ON p.value = a.prefix
+WHERE EXISTS (SELECT 1 FROM sc_sessions WHERE org = ?1 AND arn_prefix = p.id
+  AND substr(arn_tail, -8) = substr(substr(a.si, length(a.prefix) + 1), -8) AND arn_tail = substr(a.si, length(a.prefix) + 1)
+  AND arn_tail <> '' AND ` + old + `)`
+}
+
+// candidatesByKey follows chained callers by access key: the sessions, of
+// those selected by sel, with one of the keys in the JSON list. The access
+// key index holds the key's last 8 characters (ADR-0021), so the suffixes
+// are matched first and the full keys compared in the row; the issue-time
+// bound is kept off the time index, which SQLite would otherwise prefer.
+func candidatesByKey(old string) string {
+	return `sc_sts_sessions WHERE org_ref = ? AND ` + noTimeIndex(old) + `
+AND substr(access_key_id, -8) IN (SELECT substr(value, -8) FROM json_each(?2))
+AND access_key_id IN (SELECT value FROM json_each(?2))`
+}
+
+// candidatesByARN follows chained callers by session ARN, each given as its
+// two stored parts. The list is built once, materialized: when the subquery
+// is joined inline SQLite re-reads the whole JSON list for every session,
+// and cleanup time grows as sessions times ARNs. CROSS JOIN keeps the list
+// as the outer loop, so each pair is one lookup on the ARN index, by prefix
+// and the tail's last 8 characters (ADR-0021), the full tail compared in
+// the row; left to choose, SQLite walked every old session and matched it
+// against an automatic index on the prefix alone, which compares each
+// session with every ARN of its role (most ARNs share a prefix): 15
+// minutes on a synthetic 3-day database.
+func candidatesByARN(sel, old string) string {
+	return `WITH a AS MATERIALIZED (
+  SELECT p.id AS pid, json_extract(j.value, '$[1]') AS tail
+  FROM json_each(?) j JOIN sc_session_strings p ON p.value = json_extract(j.value, '$[0]')) ` +
+		sel + `a CROSS JOIN sc_sts_sessions ON a.pid = arn_prefix_ref AND substr(arn_tail, -8) = substr(a.tail, -8) AND a.tail = arn_tail
+WHERE org_ref = ? AND arn_tail <> '' AND ` + old
+}
+
+// noTimeIndex is old with its issue-time bound written so that it cannot
+// use the time index.
+func noTimeIndex(old string) string { return strings.ReplaceAll(old, "issued_at <", "+issued_at <") }
+
+// stagedMark is the highest seq ever handed out in sc_sessions_staged (0
+// before the first): AUTOINCREMENT keeps it from going back when a merge
+// empties the table, so a change means a session was staged.
+const stagedMark = `SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'sc_sessions_staged'), 0)`

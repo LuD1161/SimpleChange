@@ -20,13 +20,19 @@ import (
 // PRAGMA incremental_vacuum hands the freed pages back to the file system,
 // so the file shrinks (the database is created with auto_vacuum=INCREMENTAL).
 //
-// With apply false it only counts, by month, and returns what it would do.
+// With apply false it only counts, by month, and returns what it would do
+// (after merging staged sessions, which changes no answer).
 // With apply true it deletes in one write transaction, which also bumps
 // every organisation's generation so serve rebuilds; the vacuum runs after
 // the commit. lockWait is not used: the write lock is waited for with the
 // store's busy timeout.
 func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, _ time.Duration) (store.PruneResult, error) {
 	res := store.PruneResult{Start: start}
+	// Sessions an ingest left staged are merged first, so they are counted
+	// and pruned with the rest instead of coming back at the next merge.
+	if err := d.MergeSessions(ctx); err != nil {
+		return res, err
+	}
 	start = start.UTC()
 	startN, cutN := bound(start), bound(store.SessionCutoff(start))
 	plan := func(q rowQuerier) error {

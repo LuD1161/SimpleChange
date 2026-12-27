@@ -110,6 +110,11 @@ type Ingest struct {
 	SecretsHinted           atomic.Uint64 // secret values on success rows stored as a hint (length, edges, fingerprint)
 	SecretsNotInLog         atomic.Uint64 // secret paths on success rows whose value the record withheld or lacks
 	SessionsRecorded        atomic.Uint64 // STS calls that issued credentials, kept for attribution
+	// SessionMerges counts the merges of staged sessions into the store's
+	// session indexes (ingest Options.SessionMerge), and SessionMergeUS
+	// their total time in microseconds. Merges are not store batches.
+	SessionMerges  atomic.Uint64
+	SessionMergeUS atomic.Uint64
 	// input boundaries joined into one coverage claim (ingest joinInputs)
 	CoverageInputsJoined atomic.Uint64
 	// Checkpoints counts saves taken while reading a stream (ingest --checkpoint).
@@ -221,7 +226,8 @@ func (t *Ingest) Merge(o *Ingest) {
 		{&t.SecretsHinted, &o.SecretsHinted}, {&t.SecretsNotInLog, &o.SecretsNotInLog},
 		{&t.SessionsRecorded, &o.SessionsRecorded}, {&t.CoverageInputsJoined, &o.CoverageInputsJoined},
 		{&t.Checkpoints, &o.Checkpoints}, {&t.TrailEvidence, &o.TrailEvidence},
-		{&t.FilesSkipped, &o.FilesSkipped},
+		{&t.FilesSkipped, &o.FilesSkipped}, {&t.SessionMerges, &o.SessionMerges},
+		{&t.SessionMergeUS, &o.SessionMergeUS},
 	} {
 		p[0].Add(p[1].Load())
 	}
@@ -483,6 +489,8 @@ func Fields() [][2]string {
 		{"ingest.secrets_hinted", "Secret values on success rows stored as a hint (length, edge characters, keyed fingerprint), never the value."},
 		{"ingest.secrets_not_in_log", "Secret paths on success rows whose value the record lacks or the source withheld (a placeholder such as HIDDEN_DUE_TO_SECURITY_REASONS)."},
 		{"ingest.sessions_recorded", "Successful STS calls that issued temporary credentials (AssumeRole, AssumeRoleWithWebIdentity, AssumeRoleWithSAML, GetFederationToken, GetSessionToken), kept so attribution can join a later call's access key to whoever started the session. The session token is never kept."},
+		{"ingest.session_merges", "SQLite store only: merges of the sessions ingest staged into the session indexes. Ingest appends the sessions of credential-issuing calls to `sc_sessions_staged` and moves them into `sc_sessions` in one transaction every `--sqlite-session-batch` sessions, and before it claims coverage or ends, so a growing database writes fewer index pages (ADR-0021). 0 when sessions are written with their events (Postgres, JSONL)."},
+		{"ingest.session_merge_us_sum", "SQLite store only: total time of those merges in microseconds. Merges are not counted in the store's `batches` or `batch_latency_us_sum`."},
 		{"actor_evidence.<kind>", "Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other."},
 		{"ignored_event_names.<eventSource/eventName>", "Writes on the ignore list by call name (events_ignored), so a call left out is still visible: what the list hides, and how much of it, stays in the record."},
 		{"lag_seconds_histogram.<le>", "Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline."},
@@ -552,7 +560,8 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),
 			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),
 			"secrets_hinted": ing.SecretsHinted.Load(), "secrets_not_in_log": ing.SecretsNotInLog.Load(),
-			"sessions_recorded": ing.SessionsRecorded.Load(), "files_skipped": ing.FilesSkipped.Load(),
+			"sessions_recorded": ing.SessionsRecorded.Load(), "files_skipped": ing.FilesSkipped.Load(), "session_merges": ing.SessionMerges.Load(),
+			"session_merge_us_sum": ing.SessionMergeUS.Load(),
 		}
 		s.Evidence = map[string]uint64{}
 		for i, n := range EvidenceNames {

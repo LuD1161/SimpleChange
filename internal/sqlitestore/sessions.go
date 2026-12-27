@@ -19,6 +19,27 @@ session_name, session_arn, caller, provider, subject FROM sc_sts_sessions `
 // the BINARY collation, SQLite's default, compares bytes.
 const sessionOrder = ` ORDER BY issued_at, source_event_id COLLATE BINARY, source_tenant COLLATE BINARY`
 
+// keySessionOrder is sessionOrder for SessionsByKey: the same order, with
+// the issue time written +issued_at so that sorting by it does not draw
+// SQLite to the time index.
+const keySessionOrder = ` ORDER BY +issued_at, source_event_id COLLATE BINARY, source_tenant COLLATE BINARY`
+
+// sessionsByKey takes the org, the access key and the issue window. The
+// unary plus keeps the other terms off the index planning: with a plain
+// issued_at, SQLite prefers the time index for the window and the order
+// (and reads every session of the org); with a plain access_key_id = ?,
+// older SQLite builds (3.40 does) put the key's value into substr()
+// (constant propagation) and can no longer use the index.
+// TestSessionLookupPlans holds the plan.
+const sessionsByKey = sessionSelect + `WHERE org_id = ? AND substr(access_key_id, -8) = substr(?2, -8) AND +access_key_id = ?2
+AND +issued_at >= ? AND +issued_at <= ?` + keySessionOrder
+
+// sessionsByARN takes the org, the ARN's tail and prefix (splitARN) and
+// the issue window; the full tail is compared as +arn_tail for the same
+// reason as the key in sessionsByKey.
+const sessionsByARN = sessionSelect + `WHERE org_id = ? AND substr(arn_tail, -8) = substr(?2, -8) AND +arn_tail = ?2 AND arn_tail <> ''
+AND arn_prefix_ref = (SELECT id FROM sc_session_strings WHERE value = ?) AND issued_at >= ? AND issued_at <= ?` + sessionOrder
+
 func scanSessions(rows *sql.Rows) ([]timeline.Session, error) {
 	defer func() { _ = rows.Close() }()
 	var out []timeline.Session
@@ -48,10 +69,10 @@ func scanSessions(rows *sql.Rows) ([]timeline.Session, error) {
 // SessionsByKey returns the org's sessions that issued accessKeyID with
 // issued_at in [from, to], both ends inclusive; a zero from means no lower
 // bound. The order is that of store.SessionsByKey: issue time, event id,
-// tenant. The (org_id, access_key_id, issued_at) index serves it.
+// tenant. The index on the org and the key's last eight characters
+// (ADR-0021) finds the candidates; the full key is compared on the row.
 func (d *DB) SessionsByKey(ctx context.Context, org, accessKeyID string, from, to time.Time) ([]timeline.Session, error) {
-	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND access_key_id = ? AND issued_at >= ? AND issued_at <= ?`+sessionOrder,
-		org, accessKeyID, bound(from), bound(to))
+	rows, err := d.db.QueryContext(ctx, sessionsByKey, org, accessKeyID, bound(from), bound(to))
 	if err != nil {
 		return nil, d.wrap("sessions by key", err)
 	}
@@ -67,12 +88,11 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 	if sessionARN == "" {
 		return nil, nil
 	}
-	// The (org, arn_prefix, arn_tail, issued_at) index serves the ARN's
-	// two parts; a prefix not in sc_session_strings matches nothing.
+	// The (org, arn_prefix, last eight characters of arn_tail, issued_at)
+	// index serves the ARN's two parts (ADR-0021), the full tail compared
+	// on the row; a prefix not in sc_session_strings matches nothing.
 	prefix, tail := splitARN(sessionARN)
-	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND arn_tail = ? AND arn_tail <> ''
-AND arn_prefix_ref = (SELECT id FROM sc_session_strings WHERE value = ?) AND issued_at >= ? AND issued_at <= ?`+sessionOrder,
-		org, tail, prefix, bound(from), bound(to))
+	rows, err := d.db.QueryContext(ctx, sessionsByARN, org, tail, prefix, bound(from), bound(to))
 	if err != nil {
 		return nil, d.wrap("sessions by arn", err)
 	}

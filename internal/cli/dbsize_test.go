@@ -19,7 +19,7 @@ import (
 const (
 	changeBudget  = 2000
 	copyBudget    = 2500 // with --raw copy
-	sessionBudget = 300
+	sessionBudget = 250  // 283 before the session indexes were keyed on suffixes (ADR-0021), 235 after
 )
 
 // writeHeavy is an account that mostly writes: workflow callbacks and starts,

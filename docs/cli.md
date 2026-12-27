@@ -65,6 +65,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	skip an input that cannot be read to its end because the file itself is damaged (will not open, will not decode, or its CloudTrail stream is truncated or corrupt) and go on to the next, instead of stopping the run; a malformed record is skipped per-record with a warning either way. Each skipped file is listed on stderr and no coverage is claimed for it, and the run exits non-zero so a caller notices that not every input was read
   -sqlite-cache-mb int
     	SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine (default 256)
+  -sqlite-session-batch int
+    	STS sessions staged between merges (SQLite store only): sessions are appended to a staging table and moved into the session indexes in one transaction every this many, and before the run ends, which writes far fewer index pages on a large database; 0 writes them with their events (default 250000)
   -state string
     	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -stdin-format string

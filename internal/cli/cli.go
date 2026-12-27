@@ -99,6 +99,7 @@ type ingestOpts struct {
 	windowToTime   time.Time
 	batchSize      int
 	sqliteCacheMB  int
+	sessionBatch   int
 	sessionGrace   time.Duration
 	noRedact       bool
 	workers        int
@@ -233,6 +234,7 @@ func Commands() []*Command {
 				fs.StringVar(&o.to, "window-to", "", "RFC 3339 end of the span the inputs fully cover; see --window-from")
 				fs.IntVar(&o.batchSize, "batch-size", ingest.DefaultBatchSize, "events written to the store per batch; on a database each batch is one transaction")
 				fs.IntVar(&o.sqliteCacheMB, "sqlite-cache-mb", defaultSQLiteCacheMB, "SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine")
+				fs.IntVar(&o.sessionBatch, "sqlite-session-batch", defaultSQLiteSessionBatch, "STS sessions staged between merges (SQLite store only): sessions are appended to a staging table and moved into the session indexes in one transaction every this many, and before the run ends, which writes far fewer index pages on a large database; 0 writes them with their events")
 				fs.IntVar(&o.workers, "workers", 0, "parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 0 (the default) uses one worker per CPU, capped at 8; 1 reads sequentially. Applies to file inputs only, not a stream on - ")
 				fs.StringVar(&o.progress, "progress", "auto", "print progress to stderr while reading: auto (only when stderr is a terminal), on or off")
 				fs.BoolVar(&o.skipDamaged, "skip-damaged", false, "skip an input that cannot be read to its end because the file itself is damaged (will not open, will not decode, or its CloudTrail stream is truncated or corrupt) and go on to the next, instead of stopping the run; a malformed record is skipped per-record with a warning either way. Each skipped file is listed on stderr and no coverage is claimed for it, and the run exits non-zero so a caller notices that not every input was read")
@@ -700,6 +702,9 @@ func runIngest(e *env, o any) (err error) {
 	if opts.sqliteCacheMB < 1 {
 		return usageError{"--sqlite-cache-mb must be at least 1"}
 	}
+	if opts.sessionBatch < 0 {
+		return usageError{"--sqlite-session-batch must not be negative"}
+	}
 	if opts.workers < 0 {
 		return usageError{"--workers must not be negative"}
 	}
@@ -789,8 +794,24 @@ func runIngest(e *env, o any) (err error) {
 		return err
 	}
 	defer e.noteNoPointer(&opts.rawFlags, n)
+	// Only SQLite stages sessions and merges them now and then (ADR-0021);
+	// Postgres and the JSONL snapshot write them with their events, as
+	// before. Sessions a killed run left staged are merged first, even when
+	// this run does not stage, so they never land after a newer version; the
+	// open tried already (mergeStaged), and this fails the run if it cannot.
+	var merge func(context.Context) error
+	if d, ok := db.(*sqlitestore.DB); ok {
+		if err := d.MergeSessions(e.ctx); err != nil {
+			return err
+		}
+	}
+	if d, ok := db.(*sqlitestore.DB); ok && opts.sessionBatch > 0 {
+		d.SetSessionStaging(true)
+		merge = d.MergeSessions
+	}
 	r := ingest.New(ingest.Options{Normalizer: n, Store: store.Instrumented(st, e.storeTel), Now: e.now, Log: e.log,
-		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel, Workers: opts.workers, SkipDamaged: opts.skipDamaged})
+		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel, Workers: opts.workers, SkipDamaged: opts.skipDamaged,
+		SessionMerge: merge, SessionBatch: opts.sessionBatch})
 	// Progress goes to stderr while reading: on when asked, or when stderr is
 	// a terminal under the default. It samples atomics off the hot path, so it
 	// does not change the numbers the run measures. A checkpointed stream

@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -130,6 +131,10 @@ type DB struct {
 	// strings caches the ids of sc_session_strings (sessiondict.go).
 	stringsMu sync.Mutex
 	strings   map[string]int64
+
+	// staging sends session writes to sc_sessions_staged
+	// (SetSessionStaging).
+	staging atomic.Bool
 }
 
 // maxBusyRetries bounds how often a write transaction is run again after

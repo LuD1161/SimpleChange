@@ -1,17 +1,22 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
 // migratedSQLite points SIMPLE_CHANGE_DATABASE_URL at a new SQLite file,
@@ -25,7 +30,7 @@ func migratedSQLite(t *testing.T) string {
 		t.Fatalf("migrate: %s%s", r.stdout, r.stderr)
 	}
 	s := readSummaries(t, tel)[0]
-	if s.Store["backend"] != "sqlite" || s.Store["migrations_applied"] != float64(6) || s.Store["sqlite_db_bytes"].(float64) == 0 {
+	if s.Store["backend"] != "sqlite" || s.Store["migrations_applied"] != float64(7) || s.Store["sqlite_db_bytes"].(float64) == 0 {
 		t.Errorf("migrate telemetry %v", s.Store)
 	}
 	if r := sc(t, "db", "migrate", "--telemetry", "off"); r.code != 0 || !strings.Contains(r.stdout, "schema is up to date") {
@@ -148,5 +153,161 @@ func TestIngestGCPercent(t *testing.T) {
 	t.Setenv("GOGC", "150")
 	if s := ingest(); s.Store["gc_percent"] != nil {
 		t.Errorf("GOGC set, yet gc_percent %v", s.Store["gc_percent"])
+	}
+}
+
+// --sqlite-session-batch: a negative value is refused; sessions a killed
+// run left staged are merged by the next command that opens the store (a
+// read such as attribute, or an ingest that does not stage), and every
+// session a run stages is merged by the time it ends.
+func TestSQLiteSessionBatchFlag(t *testing.T) {
+	path := migratedSQLite(t)
+	ctx := context.Background()
+	d, err := sqlitestore.Open(ctx, path, sqlitestore.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SetSessionStaging(true)
+	left := timeline.Session{Tenant: "111111111111", EventID: "left-staged", Kind: "assumed_role", AccessKeyID: "ASIAEXAMPLELEFT00001",
+		IssuedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), RoleARN: "arn:aws:iam::111111111111:role/app",
+		SessionARN: "arn:aws:sts::111111111111:assumed-role/app/left"}
+	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: timeline.EventKey{Org: "local", Source: "aws", Tenant: "111111111111", EventID: "left-staged"},
+		SessionsOnly: true, Sessions: []timeline.Session{left}}}); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	dir := t.TempDir()
+	args := append([]string{"timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off"}, fixtureInputs(t)...)
+	if r := sc(t, append(args, "--sqlite-session-batch", "-1")...); r.code != 2 || !strings.Contains(r.stderr, "--sqlite-session-batch") {
+		t.Errorf("--sqlite-session-batch -1: code %d, stderr %q", r.code, r.stderr)
+	}
+	check := func(run string) {
+		t.Helper()
+		tel := &sqlitestore.Telemetry{}
+		d, err := sqlitestore.Open(ctx, path, sqlitestore.Options{Tel: tel})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		if got, err := d.SessionsByKey(ctx, "local", left.AccessKeyID, time.Time{}, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil || len(got) != 1 {
+			t.Errorf("%s: the session a killed run left staged: %v %v", run, got, err)
+		}
+		if err := d.MergeSessions(ctx); err != nil || tel.SessionsMerged.Load() != 0 {
+			t.Errorf("%s: %d sessions left staged after ingest (%v)", run, tel.SessionsMerged.Load(), err)
+		}
+	}
+	// A reading command merges them when it opens the store.
+	if r := sc(t, "timeline", "attribute", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off", "--out", filepath.Join(dir, "a.jsonl")); r.code != 0 {
+		t.Fatalf("attribute: %s", r.stderr)
+	}
+	check("timeline attribute")
+	for _, sb := range []string{"0", "1"} {
+		if r := sc(t, append(args, "--sqlite-session-batch", sb)...); r.code != 0 {
+			t.Fatalf("--sqlite-session-batch %s ingest: %s", sb, r.stderr)
+		}
+		check("--sqlite-session-batch " + sb)
+	}
+}
+
+// Staging sessions changes no attribution: the fixtures ingested with
+// sessions written in their batches and with a merge after every session
+// give byte-identical `timeline attribute` output.
+func TestAttributeSameWithSessionStaging(t *testing.T) {
+	var outs [][]byte
+	for _, sb := range []string{"0", "1"} {
+		migratedSQLite(t)
+		dir := t.TempDir()
+		state := filepath.Join(dir, "s.jsonl")
+		args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", "off", "--sqlite-session-batch", sb}, fixtureInputs(t)...)
+		if r := sc(t, append(args, "--in", "../attrib/testdata/context.jsonl")...); r.code != 0 {
+			t.Fatalf("session batch %s ingest: %s", sb, r.stderr)
+		}
+		out := filepath.Join(dir, "attr.jsonl")
+		r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--platform-role", "arn:aws:iam::111111111111:role/remediation-bot", "--out", out)
+		if r.code != 0 || !strings.Contains(r.stderr, "attributed 16 events") {
+			t.Fatalf("session batch %s attribute: %d %s", sb, r.code, r.stderr)
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outs = append(outs, b)
+	}
+	if !bytes.Equal(outs[0], outs[1]) {
+		t.Errorf("attribution differs with sessions staged:\n%s\nwant\n%s", outs[1], outs[0])
+	}
+	if !bytes.Contains(outs[0], []byte(`"role_chain"`)) {
+		t.Error("no attribution went through a session; the test is vacuous")
+	}
+}
+
+// A merge that fails when a command opens the store is logged, and the
+// command goes on; ingest, which must not write past old staged sessions,
+// stops.
+func TestMergeStagedFailureWarns(t *testing.T) {
+	path := migratedSQLite(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE sc_sessions_staged`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.jsonl")
+	r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--out", filepath.Join(dir, "a.jsonl"))
+	if r.code != 0 || !strings.Contains(r.stderr, "could not merge the sessions") {
+		t.Errorf("attribute: code %d, stderr %q", r.code, r.stderr)
+	}
+	args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", "off"}, fixtureInputs(t)...)
+	if r := sc(t, args...); r.code == 0 {
+		t.Error("ingest went on after its merge failed")
+	}
+}
+
+// Re-ingesting an input already stored, with sessions staged (the
+// default), moves no generation, as when sessions are written with their
+// events: staging moves none, and a merge of sessions stored alike changes
+// none.
+func TestReingestWithStagingMovesNoGeneration(t *testing.T) {
+	path := migratedSQLite(t)
+	dir := t.TempDir()
+	tel := filepath.Join(dir, "tel.jsonl")
+	args := append([]string{"timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", tel}, fixtureInputs(t)...)
+	args = append(args, "--in", "../attrib/testdata/context.jsonl")
+	generation := func() int64 {
+		t.Helper()
+		d, err := sqlitestore.Open(context.Background(), path, sqlitestore.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		g, err := d.Generation(context.Background(), "local")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	if r := sc(t, args...); r.code != 0 {
+		t.Fatalf("first ingest: %s", r.stderr)
+	}
+	g := generation()
+	if g == 0 {
+		t.Fatal("the first ingest stored nothing; the test is vacuous")
+	}
+	if r := sc(t, args...); r.code != 0 {
+		t.Fatalf("second ingest: %s", r.stderr)
+	}
+	if again := generation(); again != g {
+		t.Errorf("re-ingesting moved the generation from %d to %d", g, again)
+	}
+	s := readSummaries(t, tel)
+	last := s[len(s)-1].Store
+	if last["generation_bumps"] != float64(0) || last["sqlite_sessions_merged"] == float64(0) || last["sqlite_sessions_changed"] != float64(0) {
+		t.Errorf("second ingest telemetry: generation_bumps %v, sessions merged %v, changed %v",
+			last["generation_bumps"], last["sqlite_sessions_merged"], last["sqlite_sessions_changed"])
 	}
 }

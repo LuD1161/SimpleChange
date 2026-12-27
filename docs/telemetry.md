@@ -45,6 +45,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `ingest.secrets_hinted` | Secret values on success rows stored as a hint (length, edge characters, keyed fingerprint), never the value. |
 | `ingest.secrets_not_in_log` | Secret paths on success rows whose value the record lacks or the source withheld (a placeholder such as HIDDEN_DUE_TO_SECURITY_REASONS). |
 | `ingest.sessions_recorded` | Successful STS calls that issued temporary credentials (AssumeRole, AssumeRoleWithWebIdentity, AssumeRoleWithSAML, GetFederationToken, GetSessionToken), kept so attribution can join a later call's access key to whoever started the session. The session token is never kept. |
+| `ingest.session_merges` | SQLite store only: merges of the sessions ingest staged into the session indexes. Ingest appends the sessions of credential-issuing calls to `sc_sessions_staged` and moves them into `sc_sessions` in one transaction every `--sqlite-session-batch` sessions, and before it claims coverage or ends, so a growing database writes fewer index pages (ADR-0021). 0 when sessions are written with their events (Postgres, JSONL). |
+| `ingest.session_merge_us_sum` | SQLite store only: total time of those merges in microseconds. Merges are not counted in the store's `batches` or `batch_latency_us_sum`. |
 | `actor_evidence.<kind>` | Rows per actor evidence kind: identity_center, session_name_self_asserted, iam_user, root, aws_service, other. |
 | `ignored_event_names.<eventSource/eventName>` | Writes on the ignore list by call name (events_ignored), so a call left out is still visible: what the list hides, and how much of it, stays in the record. |
 | `lag_seconds_histogram.<le>` | Live rows by occurred_at to observed_at lag; key is the bucket's upper bound in seconds (lt_1, lt_2, lt_4, ...). Backfill rows are left out: their lag is the age of the file, not the delay of the pipeline. |
@@ -204,6 +206,9 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.sqlite_write_txs` | SQLite only: write transactions committed (one per write batch, cursor save, coverage interval, account upsert, generation bump and applied prune). |
 | `store.sqlite_busy_retries` | SQLite only: write transactions run again because another process held the database's write lock past the busy timeout (at most 3 per transaction). Writes inside one process queue and never count here. |
 | `store.sqlite_db_bytes` | SQLite only: size in bytes of the database file, plus its -wal file if one is left, when the command closed the store. |
+| `store.sqlite_session_merges` | SQLite only: merges that moved the sessions an ingest staged in `sc_sessions_staged` into `sc_sessions` (ADR-0021). |
+| `store.sqlite_sessions_merged` | SQLite only: staged sessions those merges moved. |
+| `store.sqlite_sessions_changed` | SQLite only: of the sessions merged, those inserted or changed; the rest were stored already, alike (a re-delivery). |
 | `store.sqlite_vacuumed_pages` | SQLite only: free pages `PRAGMA incremental_vacuum` returned to the file system after `db prune --yes`, or after an ingest whose session prune left a quarter of the file free. |
 
 ## What a line can reveal

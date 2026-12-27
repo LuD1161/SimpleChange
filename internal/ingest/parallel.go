@@ -270,9 +270,9 @@ func (p *parallel) writeJob(j *fileJob, skip bool) error {
 			}
 			var dmg *DamagedInputError
 			if errors.As(msg.err, &dmg) {
-				return r.damaged(dmg)
+				return r.keepSessions(j.ctx, r.damaged(dmg))
 			}
-			return msg.err
+			return r.keepSessions(j.ctx, msg.err)
 		}
 		// endInput's success path: flush the remainder and wait before the
 		// input's coverage is merged, so a batch never spans two inputs.
