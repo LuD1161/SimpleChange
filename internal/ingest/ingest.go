@@ -19,6 +19,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
 	"github.com/LuD1161/SimpleChange/internal/normalize"
+	"github.com/LuD1161/SimpleChange/internal/rules"
 	"github.com/LuD1161/SimpleChange/internal/source"
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
@@ -113,6 +114,9 @@ type Run struct {
 	// per-file telemetry counts ignored calls under the same indexes as the
 	// run's and the two merge cleanly (TrackIgnored).
 	ignoredNames []string
+	// readerSkip drops read-only records the rule set has no rule for before
+	// the full parse; nil when there is no rule set to tell them apart.
+	readerSkip cloudtrail.SkipFunc
 	// skipped are the damaged inputs skipped under Options.SkipDamaged, in the
 	// order the writer reached them. Only the writer goroutine appends to it
 	// (sequential input, or the parallel writeLoop), so it needs no lock.
@@ -176,6 +180,7 @@ func New(opt Options) *Run {
 		windowed: map[timeline.Stream]bool{}}
 	if opt.Normalizer.Rules != nil {
 		r.ignoredNames = opt.Normalizer.Rules.IgnoredNames()
+		r.readerSkip = skipReadOnly(opt.Normalizer.Rules)
 	}
 	if opt.Workers > 1 {
 		r.par = newParallel(r, opt.Workers)
@@ -364,7 +369,7 @@ func (r *Run) Checkpoint(ctx context.Context, grace time.Duration) error {
 
 // JSONL ingests JSON lines as one input. ref names the input in raw_ref.
 func (r *Run) JSONL(ctx context.Context, rd io.Reader, ref string) error {
-	err := cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error {
+	err := cloudtrail.ReadJSONLFiltered(rd, r.readerSkip, func(it cloudtrail.Item) error {
 		return step(func() error { return r.stepItem(ctx, it, ref+"#L") })
 	})
 	return r.endInput(ctx, ref, err)
@@ -372,7 +377,7 @@ func (r *Run) JSONL(ctx context.Context, rd io.Reader, ref string) error {
 
 // Document ingests one JSON document as one input.
 func (r *Run) Document(ctx context.Context, rd io.Reader, ref string) error {
-	err := cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error {
+	err := cloudtrail.ReadDocumentFiltered(rd, r.readerSkip, func(it cloudtrail.Item) error {
 		return step(func() error { return r.stepItem(ctx, it, ref+"#") })
 	})
 	return r.endInput(ctx, ref, err)
@@ -601,6 +606,13 @@ func (r *Run) item(ctx context.Context, it cloudtrail.Item, refPrefix string) er
 			r.opt.Log.Warn("skipping malformed record", "at", fmt.Sprintf("%s%d", refPrefix, it.Index), "err", it.Err)
 		}
 		return nil
+	case cloudtrail.KindSkipped:
+		if tel != nil {
+			tel.EventsRead.Add(1)
+			tel.EventsReadOnly.Add(1)
+		}
+		observeSkippedInto(r.spans, r.times, it.Skipped)
+		return nil
 	}
 	rec := it.Record
 	if tel != nil {
@@ -769,12 +781,37 @@ func (r *Run) wait() error {
 
 func (r *Run) observe(rec *cloudtrail.Record) { observeInto(r.spans, r.times, rec) }
 
+// skipReadOnly drops records that normalization would classify as ReadOnly
+// straight from the rule set, before the full parse: a record marked
+// readOnly with no rule for its call. STS and IAM Identity Center sources are
+// never skipped because a successful AssumeRole-shaped call stores a session
+// even when it is marked readOnly. The cheap extract has already checked the
+// fields a record needs; the skipped item still carries what coverage reads.
+func skipReadOnly(rs *rules.Set) cloudtrail.SkipFunc {
+	return func(readOnly bool, eventSource, eventName string) bool {
+		if !readOnly || rs.Lookup(eventSource, eventName) != nil {
+			return false
+		}
+		return eventSource != "sts.amazonaws.com" && eventSource != "sso.amazonaws.com"
+	}
+}
+
 // observeInto records one record's eventTime in the given per-input spans and
 // seconds, as observe does for the sequential run's own maps. A parse worker
 // calls it with its input's local maps, so no two goroutines share them.
 func observeInto(spans map[timeline.Stream][2]time.Time, times map[string]*seconds, rec *cloudtrail.Record) {
-	t := rec.EventTime.UTC()
-	s := timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, Region: rec.AWSRegion, EventClass: rec.EventClass()}
+	observeAt(spans, times, timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: rec.RecipientAccountID, Region: rec.AWSRegion, EventClass: rec.EventClass()}, rec.EventTime.UTC())
+}
+
+// observeSkippedInto records a skipped read-only record's eventTime in the
+// given per-input spans and seconds, from the coverage fields the reader
+// extracted before skipping the full parse. It matches observeInto on the
+// same record's stream and time.
+func observeSkippedInto(spans map[timeline.Stream][2]time.Time, times map[string]*seconds, sk cloudtrail.SkippedInfo) {
+	observeAt(spans, times, timeline.Stream{Source: timeline.SourceCloudTrail, Tenant: sk.AccountID, Region: sk.Region, EventClass: sk.EventClass}, sk.EventTime.UTC())
+}
+
+func observeAt(spans map[timeline.Stream][2]time.Time, times map[string]*seconds, s timeline.Stream, t time.Time) {
 	sp, ok := spans[s]
 	if !ok || t.Before(sp[0]) {
 		sp[0] = t

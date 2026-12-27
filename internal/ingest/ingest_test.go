@@ -741,6 +741,29 @@ func ingestFiles(t *testing.T, paths []string, workers int) (string, map[string]
 	return strings.Join(lines, "\n"), s.Ingest
 }
 
+// skipReadOnly drops only read-only records the rule set has no rule for, and
+// never STS or IAM Identity Center sources, whose AssumeRole-shaped calls can
+// store a session even when marked readOnly.
+func TestSkipReadOnlyPolicy(t *testing.T) {
+	rs := rules.MustDefault()
+	skip := skipReadOnly(rs)
+	if !skip(true, "s3.amazonaws.com", "GetBucketPolicy") {
+		t.Error("a read-only call with no rule was not skipped")
+	}
+	if skip(false, "s3.amazonaws.com", "GetBucketPolicy") {
+		t.Error("a call not marked readOnly was skipped")
+	}
+	if skip(true, "s3.amazonaws.com", "PutBucketPolicy") {
+		t.Error("a call with a rule was skipped")
+	}
+	if skip(true, "sts.amazonaws.com", "AssumeRole") {
+		t.Error("an STS AssumeRole call was skipped; it can issue a session")
+	}
+	if skip(true, "sso.amazonaws.com", "Federate") {
+		t.Error("an SSO sign-in call was skipped; it can issue a session")
+	}
+}
+
 // A parse worker sends parsed events to the single writer while its file is
 // still being read: with a batch smaller than the input, the first batch is
 // stored before the input's end is reached, instead of the worker holding the

@@ -356,9 +356,9 @@ func (r *Run) parseInput(ctx context.Context, in source.Input, ch chan<- chunkMs
 	}
 	var readErr error
 	if in.Format == source.Document {
-		readErr = cloudtrail.ReadDocument(rd, stepFn(in.Ref+"#"))
+		readErr = cloudtrail.ReadDocumentFiltered(rd, r.readerSkip, stepFn(in.Ref+"#"))
 	} else {
-		readErr = cloudtrail.ReadJSONL(rd, stepFn(in.Ref+"#L"))
+		readErr = cloudtrail.ReadJSONLFiltered(rd, r.readerSkip, stepFn(in.Ref+"#L"))
 	}
 	w.finish(readFault(in.Ref, readErr))
 }
@@ -385,6 +385,13 @@ func (w *fileParser) parseItem(it cloudtrail.Item, refPrefix string) {
 		if len(w.bad) < maxLoggedBad {
 			w.bad = append(w.bad, badRec{at: fmt.Sprintf("%s%d", refPrefix, it.Index), err: it.Err})
 		}
+		return
+	case cloudtrail.KindSkipped:
+		if tel != nil {
+			tel.EventsRead.Add(1)
+			tel.EventsReadOnly.Add(1)
+		}
+		observeSkippedInto(w.spans, w.times, it.Skipped)
 		return
 	}
 	rec := it.Record

@@ -320,6 +320,57 @@ func TestFilteredSkipDropsMatching(t *testing.T) {
 	}
 }
 
+// A skipped read-only item carries the coverage fields of the record the
+// unfiltered reader would have parsed, and a record the full parse would
+// reject (no eventID or an unparsable eventTime) is not skipped.
+func TestFilteredSkipCarriesCoverageFields(t *testing.T) {
+	fixtures := fixtureRecords(t)
+	var recs []string
+	for _, v := range fixtures {
+		recs = append(recs, compact(t, v))
+	}
+	jsonl := strings.Join(recs, "\n") + "\n"
+	skip := func(readOnly bool, _, _ string) bool { return readOnly }
+	var base, got []Item
+	if err := ReadJSONL(strings.NewReader(jsonl), func(it Item) error { base = append(base, it); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReadJSONLFiltered(strings.NewReader(jsonl), skip, func(it Item) error { got = append(got, it); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(base) != len(got) {
+		t.Fatalf("%d vs %d items", len(base), len(got))
+	}
+	skipped := 0
+	for i := range base {
+		if got[i].Kind != KindSkipped {
+			continue
+		}
+		skipped++
+		rec := base[i].Record
+		sk := got[i].Skipped
+		if !sk.EventTime.Equal(rec.EventTime) || sk.AccountID != rec.RecipientAccountID || sk.Region != rec.AWSRegion || sk.EventClass != rec.EventClass() {
+			t.Errorf("item %d skipped info %+v does not match record time=%v account=%q region=%q class=%q",
+				i, sk, rec.EventTime, rec.RecipientAccountID, rec.AWSRegion, rec.EventClass())
+		}
+	}
+	if skipped == 0 {
+		t.Fatal("no fixture record was skipped; coverage check is vacuous")
+	}
+	for _, bad := range []string{
+		`{"readOnly":true,"eventSource":"s3.amazonaws.com","eventName":"GetBucketPolicy","eventTime":"2026-10-25T00:00:00Z"}`,
+		`{"readOnly":true,"eventSource":"s3.amazonaws.com","eventName":"GetBucketPolicy","eventID":"e-1","eventTime":"not-a-time"}`,
+	} {
+		var items []Item
+		if err := ReadJSONLFiltered(strings.NewReader(bad), skip, func(it Item) error { items = append(items, it); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || items[0].Kind == KindSkipped {
+			t.Errorf("malformed read-only record %s was skipped instead of classified: %+v", bad, items)
+		}
+	}
+}
+
 // ---- Benchmarks (synthetic inputs only) ----
 
 // synthRecord builds one synthetic raw CloudTrail record with nested bodies, so

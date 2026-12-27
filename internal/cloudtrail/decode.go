@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // Kind says what one input item was.
@@ -156,30 +157,70 @@ func check(r *Record) (*Record, error) {
 // this package only provides the mechanism.
 type SkipFunc func(readOnly bool, eventSource, eventName string) bool
 
-// preParse carries only the three fields a SkipFunc sees. Decoding into it
-// skips the record's nested bodies (requestParameters, responseElements,
-// userIdentity, ...), so a skipped record costs a shallow field scan instead of
-// the full map allocation a complete parse would do.
+// preParse carries the fields a SkipFunc sees plus the ones coverage needs
+// when a record is skipped. Decoding into it skips the record's nested bodies
+// (requestParameters, responseElements, userIdentity, ...), so a skipped
+// record costs a shallow field scan instead of the full map allocation a
+// complete parse would do.
 type preParse struct {
-	ReadOnly    *bool  `json:"readOnly"`
-	EventSource string `json:"eventSource"`
-	EventName   string `json:"eventName"`
+	ReadOnly           *bool  `json:"readOnly"`
+	EventSource        string `json:"eventSource"`
+	EventName          string `json:"eventName"`
+	EventID            string `json:"eventID"`
+	EventTime          string `json:"eventTime"`
+	RecipientAccountID string `json:"recipientAccountId"`
+	AWSRegion          string `json:"awsRegion"`
+	EventCategory      string `json:"eventCategory"`
+	ManagementEvent    *bool  `json:"managementEvent"`
 }
 
-// cheapExtract pulls the three SkipFunc fields from a raw record without the
-// full parse. It reports ok only for the raw-record shape: a wrapped shape
-// (LookupEvents, EventBridge) carries its record nested, so its top-level
-// fields are not the record's, and such items are never skipped (ok is false)
-// and fall through to the full parse.
-func cheapExtract(data []byte) (readOnly bool, eventSource, eventName string, ok bool) {
+// SkippedInfo is what coverage needs from a record a SkipFunc dropped before a
+// full parse: its event time, account, region and event class. The fields
+// mirror the Record ones the coverage claim reads.
+type SkippedInfo struct {
+	EventTime  time.Time
+	AccountID  string
+	Region     string
+	EventClass string
+}
+
+// eventClass mirrors (*Record).EventClass for a skipped record's two fields.
+func eventClass(eventCategory string, managementEvent *bool) string {
+	if eventCategory == "Data" || (managementEvent != nil && !*managementEvent && eventCategory != "Management") {
+		return "data"
+	}
+	return "management"
+}
+
+// cheapExtract pulls the SkipFunc fields and the coverage fields from a raw
+// record without the full parse. It reports ok only for the raw-record shape:
+// a wrapped shape (LookupEvents, EventBridge) carries its record nested, so
+// its top-level fields are not the record's, and such items are never skipped
+// (ok is false) and fall through to the full parse.
+func cheapExtract(data []byte) (p preParse, ok bool) {
 	if bytes.Contains(data, markerLookup) || bytes.Contains(data, markerEventBridge) {
-		return false, "", "", false
+		return preParse{}, false
 	}
-	var p preParse
 	if json.Unmarshal(data, &p) != nil {
-		return false, "", "", false
+		return preParse{}, false
 	}
-	return p.ReadOnly != nil && *p.ReadOnly, p.EventSource, p.EventName, true
+	return p, true
+}
+
+// skipInfo returns the coverage fields of p when a full parse of the same
+// record would be a valid record (the check Parse applies): required fields
+// present and eventTime an RFC 3339 time. Otherwise ok is false and the record
+// must go through the full parse so it is classified as malformed as before.
+func (p preParse) skipInfo() (info SkippedInfo, readOnly bool, ok bool) {
+	if p.EventID == "" || p.EventSource == "" || p.EventName == "" {
+		return SkippedInfo{}, false, false
+	}
+	t, err := time.Parse(time.RFC3339, p.EventTime)
+	if err != nil {
+		return SkippedInfo{}, false, false
+	}
+	return SkippedInfo{EventTime: t.UTC(), AccountID: p.RecipientAccountID, Region: p.AWSRegion,
+		EventClass: eventClass(p.EventCategory, p.ManagementEvent)}, p.ReadOnly != nil && *p.ReadOnly, true
 }
 
 // Item is one decoded input item.
@@ -189,14 +230,19 @@ type Item struct {
 	Err    error
 	// Index is the 1-based line (JSONL) or array position (JSON document).
 	Index int
+	// Skipped is set on a KindSkipped item: the coverage fields of the record
+	// the SkipFunc dropped before a full parse.
+	Skipped SkippedInfo
 }
 
 // emitItem classifies one raw record and hands the resulting item to fn, unless
 // a non-nil skip chooses to drop it first (a KindSkipped item, no full parse).
 func emitItem(data []byte, idx int, skip SkipFunc, fn func(Item) error) error {
 	if skip != nil {
-		if ro, src, name, ok := cheapExtract(data); ok && skip(ro, src, name) {
-			return fn(Item{Kind: KindSkipped, Index: idx})
+		if p, ok := cheapExtract(data); ok {
+			if info, ro, valid := p.skipInfo(); valid && skip(ro, p.EventSource, p.EventName) {
+				return fn(Item{Kind: KindSkipped, Index: idx, Skipped: info})
+			}
 		}
 	}
 	return fn(classify(data, idx))
