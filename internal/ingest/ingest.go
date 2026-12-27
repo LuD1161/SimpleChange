@@ -778,6 +778,10 @@ func (r *Run) event(rec *cloudtrail.Record, ref string) (store.EventBatch, int, 
 // normalized row count (what the sequential path adds to pendingRows); ok is
 // false when nothing is stored.
 func (r *Run) eventWith(n *normalize.Normalizer, rec *cloudtrail.Record, ref string) (b store.EventBatch, rows int, ok bool) {
+	// observed-time is wall-clock at parse (opt.Now, injectable for tests): with
+	// parallel workers it is stamped by whichever worker runs, so observed_at is
+	// not worker-order-stable. Attribution and change rows use event times, not
+	// this, so they stay identical across worker counts; observed_at is audit-only.
 	now := r.opt.Now()
 	nrows, res := n.Normalize(rec, ref, now)
 	b, ok = EventOf(n, rec, res, nrows)
