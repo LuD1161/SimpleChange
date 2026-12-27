@@ -135,10 +135,10 @@ WHERE org_id = ? AND `+sessionExpiry+` >= ? GROUP BY c, kind, role_arn, provider
 				return err
 			}
 		}
-		n, err := stm.exec(`DELETE FROM sc_sts_sessions WHERE org_id = ? AND `+sessionExpiry+` < ?
+		n, err := stm.exec(`DELETE FROM sc_sessions WHERE rowid IN (SELECT v.sid FROM sc_sts_sessions v
+WHERE v.org_id = ? AND `+sessionExpiry+` < ?
 AND NOT EXISTS (SELECT 1 FROM temp.sc_prune_keep k
-  WHERE k.source_tenant = sc_sts_sessions.source_tenant AND k.source_event_id = sc_sts_sessions.source_event_id
-    AND k.issued_at = sc_sts_sessions.issued_at)`, org, cutoff)
+  WHERE k.source_tenant = v.source_tenant AND k.source_event_id = v.source_event_id AND k.issued_at = v.issued_at))`, org, cutoff)
 		if err != nil {
 			return err
 		}
@@ -220,14 +220,29 @@ func pruneCandidates(ctx context.Context, tx *sql.Tx, org string, cutoff int64, 
 		if err != nil {
 			return nil, err
 		}
-		aj, err := json.Marshal(arns)
+		// A session ARN is matched by its two stored parts, so the ARN
+		// index serves it (sessiondict.go).
+		pairs := make([][2]string, len(arns))
+		for i, a := range arns {
+			pairs[i][0], pairs[i][1] = splitARN(a)
+		}
+		aj, err := json.Marshal(pairs)
 		if err != nil {
 			return nil, err
 		}
 		n := len(out)
 		rows, err := tx.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND `+sessionExpiry+` < ?
-AND (access_key_id IN (SELECT value FROM json_each(?)) OR (session_arn <> '' AND session_arn IN (SELECT value FROM json_each(?))))`,
-			org, cutoff, string(kj), string(aj))
+AND access_key_id IN (SELECT value FROM json_each(?))`, org, cutoff, string(kj))
+		if err != nil {
+			return nil, err
+		}
+		if err := add(rows); err != nil {
+			return nil, err
+		}
+		rows, err = tx.QueryContext(ctx, sessionSelect+`JOIN (SELECT p.id AS pid, json_extract(j.value, '$[1]') AS tail
+  FROM json_each(?) j JOIN sc_session_strings p ON p.value = json_extract(j.value, '$[0]')) a
+  ON a.pid = arn_prefix_ref AND a.tail = arn_tail
+WHERE org_id = ? AND arn_tail <> '' AND `+sessionExpiry+` < ?`, string(aj), org, cutoff)
 		if err != nil {
 			return nil, err
 		}

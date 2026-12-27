@@ -81,6 +81,14 @@ func (d *DB) Migrate(ctx context.Context) (MigrateResult, error) {
 	if d.tel != nil {
 		d.tel.SchemaVersion.Store(res.Version)
 	}
+	// A migration that rebuilds a table (20261227030000 moves the sessions)
+	// leaves the old pages free; hand them back now, outside the
+	// migration's transaction, where incremental_vacuum can run.
+	if len(res.Applied) > 0 {
+		if err := d.vacuum(ctx); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
 }
 

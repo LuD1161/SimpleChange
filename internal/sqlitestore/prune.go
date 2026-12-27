@@ -34,7 +34,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, _ time.Dura
 		if res.RowMonths, res.Rows, err = monthCounts(ctx, q, `SELECT occurred_at AS t FROM sc_timeline_rows WHERE occurred_at < ?`, startN); err != nil {
 			return err
 		}
-		if res.SessionMonths, res.Sessions, err = monthCounts(ctx, q, `SELECT issued_at AS t FROM sc_sts_sessions WHERE issued_at < ?`, cutN); err != nil {
+		if res.SessionMonths, res.Sessions, err = monthCounts(ctx, q, `SELECT issued_at AS t FROM sc_sessions WHERE issued_at < ?`, cutN); err != nil {
 			return err
 		}
 		if res.DroppedWrites, err = count(ctx, q, `SELECT count(*) FROM sc_dropped_writes WHERE occurred_at < ?`, startN); err != nil {
@@ -96,7 +96,7 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, _ time.Dura
 				at  int64
 			}{
 				{`DELETE FROM sc_timeline_rows WHERE org_id = ? AND occurred_at < ?`, startN},
-				{`DELETE FROM sc_sts_sessions WHERE org_id = ? AND issued_at < ?`, cutN},
+				{`DELETE FROM sc_sessions WHERE org = (SELECT id FROM sc_session_strings WHERE value = ?) AND issued_at < ?`, cutN},
 				{`DELETE FROM sc_dropped_writes WHERE org_id = ? AND occurred_at < ?`, startN},
 				{`DELETE FROM sc_raw_records WHERE org_id = ? AND occurred_at < ?`, startN},
 			} {

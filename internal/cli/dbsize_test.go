@@ -19,7 +19,7 @@ import (
 const (
 	changeBudget  = 2000
 	copyBudget    = 2500 // with --raw copy
-	sessionBudget = 620
+	sessionBudget = 300
 )
 
 // writeHeavy is an account that mostly writes: workflow callbacks and starts,
@@ -119,7 +119,7 @@ func storeSize(t *testing.T, raw string, changes, callbacks, sessions int) (size
 	}
 	defer func() { _ = db.Close() }()
 	if err := db.QueryRow(`SELECT (SELECT page_count FROM pragma_page_count) * (SELECT page_size FROM pragma_page_size) - (SELECT freelist_count FROM pragma_freelist_count) * (SELECT page_size FROM pragma_page_size),
-  (SELECT count(*) FROM sc_timeline_rows), (SELECT count(*) FROM sc_sts_sessions)`).Scan(&size, &rows, &kept); err != nil {
+  (SELECT count(*) FROM sc_timeline_rows), (SELECT count(*) FROM sc_sessions)`).Scan(&size, &rows, &kept); err != nil {
 		t.Fatal(err)
 	}
 	return size, rows, kept

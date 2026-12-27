@@ -118,6 +118,10 @@ type DB struct {
 	writeMu sync.Mutex
 
 	closeOnce sync.Once
+
+	// strings caches the ids of sc_session_strings (sessiondict.go).
+	stringsMu sync.Mutex
+	strings   map[string]int64
 }
 
 // maxBusyRetries bounds how often a write transaction is run again after

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/store"
@@ -61,14 +62,17 @@ func (d *DB) SessionsByKey(ctx context.Context, org, accessKeyID string, from, t
 	return out, nil
 }
 
-// SessionsByARN implements store.Store, off the partial (org_id,
-// session_arn, issued_at) index.
+// SessionsByARN implements store.Store, off the partial session ARN index.
 func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to time.Time) ([]timeline.Session, error) {
 	if sessionARN == "" {
 		return nil, nil
 	}
-	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND session_arn = ? AND session_arn <> '' AND issued_at >= ? AND issued_at <= ?`+sessionOrder,
-		org, sessionARN, bound(from), bound(to))
+	// The (org, arn_prefix, arn_tail, issued_at) index serves the ARN's
+	// two parts; a prefix not in sc_session_strings matches nothing.
+	prefix, tail := splitARN(sessionARN)
+	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND arn_tail = ? AND arn_tail <> ''
+AND arn_prefix_ref = (SELECT id FROM sc_session_strings WHERE value = ?) AND issued_at >= ? AND issued_at <= ?`+sessionOrder,
+		org, tail, prefix, bound(from), bound(to))
 	if err != nil {
 		return nil, d.wrap("sessions by arn", err)
 	}
@@ -81,12 +85,12 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 
 // SessionRoles implements store.Store. It lists the distinct roles (and
 // providers) the org's sessions of one kind assumed, sorted bytewise. The
-// (org_id, role_arn, provider) index serves web identity sessions, the only
-// kind attribution asks for.
+// (org, role, provider) index serves web identity sessions, the only kind
+// attribution asks for.
 func (d *DB) SessionRoles(ctx context.Context, org, kind string) ([]store.SessionRole, error) {
 	kindSQL := `kind = ?`
 	if kind == timeline.SessionWebIdentity {
-		kindSQL += ` AND kind = 'web_identity'` // the partial index needs the literal
+		kindSQL += ` AND kind_ref = ` + strconv.Itoa(kindWebIdentity) // the partial index needs the literal
 	}
 	rows, err := d.db.QueryContext(ctx, `SELECT DISTINCT role_arn, coalesce(provider, '') AS p FROM sc_sts_sessions
 WHERE org_id = ? AND `+kindSQL+` AND role_arn <> '' ORDER BY role_arn COLLATE BINARY, p COLLATE BINARY`, org, kind)

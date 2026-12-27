@@ -69,20 +69,6 @@ WHERE (sc_raw_records.record_z, sc_raw_records.bytes, sc_raw_records.truncated, 
 
 const deleteRaw = `DELETE FROM sc_raw_records WHERE org_id = ? AND source = ? AND source_tenant = ? AND source_event_id = ?`
 
-const sessionColumns = `org_id, source_tenant, source_event_id, issued_at, kind, access_key_id, expires, role_arn,
-session_name, session_arn, caller, provider, subject`
-
-const upsertSession = `INSERT INTO sc_sts_sessions (` + sessionColumns + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (org_id, source_tenant, source_event_id, issued_at) DO UPDATE SET
-  kind = excluded.kind, access_key_id = excluded.access_key_id, expires = excluded.expires, role_arn = excluded.role_arn,
-  session_name = excluded.session_name, session_arn = excluded.session_arn, caller = excluded.caller,
-  provider = excluded.provider, subject = excluded.subject
-WHERE (sc_sts_sessions.kind, sc_sts_sessions.access_key_id, sc_sts_sessions.expires, sc_sts_sessions.role_arn,
-  sc_sts_sessions.session_name, sc_sts_sessions.session_arn, sc_sts_sessions.caller, sc_sts_sessions.provider, sc_sts_sessions.subject)
-  IS NOT (excluded.kind, excluded.access_key_id, excluded.expires, excluded.role_arn,
-  excluded.session_name, excluded.session_arn, excluded.caller, excluded.provider, excluded.subject)`
-
 const selectStored = `SELECT subject, occurred_at, facts_hash, normalizer_version FROM sc_timeline_rows
 WHERE org_id = ? AND source = ? AND source_tenant = ? AND source_event_id = ?`
 
@@ -135,25 +121,6 @@ func encodeRow(r *timeline.Row) (encodedRow, error) {
 		r.SourceRegion, r.EventClass, observed, string(r.Outcome), r.ErrorCode, r.Action, r.SourceAction, changed, string(actor),
 		related, r.SubjectPath, r.SubjectFrom, r.CausationID, r.RawRef, r.NormalizerVersion, string(r.IngestMode), bit(r.Unredacted), e.hash}
 	return e, nil
-}
-
-func sessionArgs(org string, s *timeline.Session) ([]any, error) {
-	caller, err := json.Marshal(s.Caller)
-	if err != nil {
-		return nil, err
-	}
-	issued, err := ts(s.IssuedAt)
-	if err != nil {
-		return nil, err
-	}
-	var expires any
-	if !s.Expires.IsZero() {
-		if expires, err = ts(s.Expires); err != nil {
-			return nil, err
-		}
-	}
-	return []any{org, s.Tenant, s.EventID, issued, s.Kind, s.AccessKeyID, expires, s.RoleARN,
-		store.SessionNameColumn(s.SessionName, s.SessionARN), s.SessionARN, string(caller), s.Provider, s.Subject}, nil
 }
 
 // stored is what a batch needs to know of a stored row.
@@ -250,6 +217,8 @@ type stmts struct {
 	ctx context.Context
 	tx  *sql.Tx
 	m   map[string]*sql.Stmt
+	// added are the session strings this transaction added (stringID).
+	added map[string]int64
 }
 
 func newStmts(ctx context.Context, tx *sql.Tx) *stmts {
@@ -288,16 +257,19 @@ func (s *stmts) close() {
 
 func (d *DB) replaceEvents(ctx context.Context, batch []store.EventBatch, enc [][]encodedRow, cur *store.Cursor) ([]store.Result, error) {
 	var results []store.Result
+	var added map[string]int64
 	err := d.write(ctx, "write batch", func(tx *sql.Tx) error {
 		st := newStmts(ctx, tx)
 		defer st.close()
 		var err error
 		results, err = d.replaceTx(st, batch, enc, cur)
+		added = st.added
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	d.mergeStrings(added)
 	return results, nil
 }
 
@@ -312,7 +284,7 @@ func (d *DB) replaceTx(st *stmts, batch []store.EventBatch, enc [][]encodedRow, 
 		b := &batch[i]
 		fail := func(err error) error { return &keepError{&store.EventError{EventID: b.Key.EventID, Err: err}} }
 		for j := range b.Sessions {
-			args, err := sessionArgs(b.Key.Org, &b.Sessions[j])
+			args, err := d.sessionArgs(st, b.Key.Org, &b.Sessions[j])
 			if err != nil {
 				return nil, fail(err)
 			}

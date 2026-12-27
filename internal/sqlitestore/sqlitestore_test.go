@@ -88,7 +88,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Fatalf("fresh file: %v, want ErrSchemaBehind", err)
 	}
 	res, err := d.Migrate(ctx)
-	if err != nil || len(res.Applied) != 4 || res.Version != 20261227020000 || res.Applied[0].File != "20261226000000_initial.sql" ||
+	if err != nil || len(res.Applied) != 5 || res.Version != 20261227030000 || res.Applied[0].File != "20261226000000_initial.sql" ||
 		res.Applied[2].File != "20261227010000_unredacted.sql" {
 		t.Fatalf("migrate: %+v %v", res, err)
 	}
@@ -111,12 +111,15 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Errorf("file mode %v %v, want 0600", fi.Mode(), err)
 	}
 	snap := tel.Snapshot()
-	if snap["migrations_applied"] != uint64(4) || snap["schema_version"] != int64(20261227020000) || snap["sqlite_db_bytes"].(uint64) == 0 {
+	if snap["migrations_applied"] != uint64(5) || snap["schema_version"] != int64(20261227030000) || snap["sqlite_db_bytes"].(uint64) == 0 {
 		t.Errorf("telemetry %v", snap)
 	}
 }
 
-// Every table and every index leads with org_id.
+// Every table and every index leads with org_id. sc_sessions leads with
+// org, the id of its org_id in sc_session_strings; sc_session_strings holds
+// strings, no organisation's rows, and is read only by value or id from a
+// query that has already chosen the organisation (ADR-0020).
 func TestEveryTableAndIndexLeadsWithOrgID(t *testing.T) {
 	d := migrated(t, nil)
 	rows, err := d.db.QueryContext(ctx, `SELECT m.name, i.name, (SELECT name FROM pragma_index_info(i.name) WHERE seqno = 0)
@@ -132,6 +135,9 @@ FROM sqlite_schema m JOIN pragma_index_list(m.name) i WHERE m.type = 'table' AND
 			t.Fatal(err)
 		}
 		n++
+		if table == "sc_session_strings" || table == "sc_sessions" && first == "org" {
+			continue
+		}
 		if first != "org_id" {
 			t.Errorf("%s.%s leads with %s", table, index, first)
 		}
@@ -462,7 +468,9 @@ func TestFailuresInsideTransactions(t *testing.T) {
 	}
 	for _, q := range []string{
 		`INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash) VALUES ('o', 's', 't', 'e', 'bad', 1, 1, 'not json', x'00')`,
-		`INSERT INTO sc_sts_sessions (org_id, source_tenant, source_event_id, issued_at, access_key_id, caller) VALUES ('o', 't', 'e', 1, 'k', 'not json')`,
+		`INSERT INTO sc_session_strings (value) VALUES ('o'), ('t')`,
+		`INSERT INTO sc_sessions (org, tenant, event_id, issued_at, kind, access_key_id, role, arn_prefix, caller, provider)
+SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'), (SELECT id FROM sc_session_strings WHERE value = 't'), 'e', 1, 1, 'k', 1, 1, 'not json', 1`,
 		`INSERT INTO sc_aws_accounts (org_id, account_id, role_arn, external_id, regions, connected_at) VALUES ('o', '111111111111', 'arn:aws:iam::111111111111:role/r', 'x', 'not json', 1)`,
 	} {
 		if _, err := d.db.ExecContext(ctx, q); err != nil {
