@@ -20,6 +20,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -224,6 +225,13 @@ func (p *parallel) writeOne(fr fileResult) error {
 		if err := r.wait(); err != nil {
 			return err
 		}
+		// A damaged file may be skipped; returning nil leaves the writer's
+		// failed flag unset, so later files are still written. A context or
+		// store error is never damage and stops the run as before.
+		var dmg *DamagedInputError
+		if errors.As(fr.err, &dmg) {
+			return r.damaged(dmg)
+		}
 		return fr.err
 	}
 	// endInput's success path: flush the remainder and wait before the input's
@@ -265,29 +273,33 @@ func (r *Run) parseInput(ctx context.Context, in source.Input) fileResult {
 	}
 	f, err := in.Open()
 	if err != nil {
-		fr.err = fmt.Errorf("ingest: %w", err)
+		fr.err = &DamagedInputError{Ref: in.Ref, Err: err}
 		return fr
 	}
 	defer func() { _ = f.Close() }()
 	rd, release, err := in.Decode(f)
 	if err != nil {
-		fr.err = fmt.Errorf("ingest: %s: %w", in.Ref, err)
+		fr.err = &DamagedInputError{Ref: in.Ref, Err: err}
 		return fr
 	}
 	defer release()
-	step := func(refPrefix string) func(cloudtrail.Item) error {
+	stepFn := func(refPrefix string) func(cloudtrail.Item) error {
 		return func(it cloudtrail.Item) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			r.parseItem(&fr, nf, it, refPrefix)
-			return nil
+			return step(func() error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				r.parseItem(&fr, nf, it, refPrefix)
+				return nil
+			})
 		}
 	}
+	// readFault names a damaged file in fr.err and separates it from a context
+	// cancellation the callback raised; the writer decides what to do with it.
 	if in.Format == source.Document {
-		fr.err = cloudtrail.ReadDocument(rd, step(in.Ref+"#"))
+		fr.err = readFault(in.Ref, cloudtrail.ReadDocument(rd, stepFn(in.Ref+"#")))
 	} else {
-		fr.err = cloudtrail.ReadJSONL(rd, step(in.Ref+"#L"))
+		fr.err = readFault(in.Ref, cloudtrail.ReadJSONL(rd, stepFn(in.Ref+"#L")))
 	}
 	return fr
 }

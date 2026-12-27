@@ -1106,3 +1106,249 @@ func TestReadErrorWaitsForBatchInFlight(t *testing.T) {
 		t.Error("JSONL returned before the batch in flight was written")
 	}
 }
+
+// ingestFilesSkip ingests paths with --skip-damaged (Options.SkipDamaged) at
+// the given worker count and batch size. It returns the stored snapshot (sorted
+// so map order does not matter), the ingest counters, the skipped inputs' refs
+// (sorted), the regions coverage was claimed for (sorted), and the run error,
+// which is nil when every damaged file was skipped cleanly.
+func ingestFilesSkip(t *testing.T, paths []string, workers, batch int) (snap string, ingest map[string]uint64, skipped, covRegions []string, err error) {
+	t.Helper()
+	tel := telemetry.NewIngest(now)
+	st := &telemetry.Store{}
+	m := store.NewMemory()
+	r := New(Options{Normalizer: &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill, Tel: tel},
+		Store: store.Instrumented(m, st), Now: func() time.Time { return now }, StoreTel: st, Workers: workers, BatchSize: batch, SkipDamaged: true})
+	src, serr := source.Paths(paths, nil, false)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	err = src.Read(ctx, r.Consumer(nil))
+	if err == nil {
+		err = r.Finish(ctx)
+	}
+	for _, s := range r.Skipped() {
+		skipped = append(skipped, s.Ref)
+	}
+	sort.Strings(skipped)
+	cov, cerr := m.Coverage(ctx, "o")
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	seen := map[string]bool{}
+	for _, iv := range cov {
+		seen[iv.Region] = true
+	}
+	for reg := range seen {
+		covRegions = append(covRegions, reg)
+	}
+	sort.Strings(covRegions)
+	var buf bytes.Buffer
+	if serr := m.Save(&buf); serr != nil {
+		t.Fatal(serr)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	sort.Strings(lines)
+	s := telemetry.Summarize(telemetry.Run{}, now, "", "", "", tel, nil)
+	return strings.Join(lines, "\n"), s.Ingest, skipped, covRegions, err
+}
+
+// --skip-damaged reads past a damaged file instead of stopping: a file after it
+// is still ingested, the damaged file is recorded as skipped, and its span is
+// never claimed as coverage even though the valid prefix it had already written
+// stays in the store. The whole outcome is identical at any worker count: the
+// single writer skips in input order, so no file-completion race can change what
+// is stored, counted, skipped, or covered.
+func TestSkipDamagedContinuesAndIsDeterministic(t *testing.T) {
+	const batch = 2 // small, so the damaged file flushes a prefix before it fails
+	dir := t.TempDir()
+	write := func(name string, recs ...string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(strings.Join(recs, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	rec := func(id, region, name string, minute int) string {
+		return ctRecord(id, fmt.Sprintf("2026-10-01T00:%02d:00Z", minute), region, name, "")
+	}
+	// The good files are us-east-1; the damaged file's records are eu-west-1, so
+	// coverage for eu-west-1 would appear only if the damaged file were wrongly
+	// claimed. good2 is after the damaged file: without skipping it is never read.
+	good1 := write("a-good.jsonl", rec("a1", "us-east-1", "CreateBucket", 1), rec("a2", "us-east-1", "PutBucketPolicy", 2))
+	var badRecs []string
+	for i := range 5 {
+		badRecs = append(badRecs, rec(fmt.Sprintf("b%d", i), "eu-west-1", "CreateBucket", 10+i))
+	}
+	bad := filepath.Join(dir, "b-bad.jsonl.gz")
+	truncatedGzip(t, bad, badRecs)
+	good2 := write("c-good.jsonl", rec("c1", "us-east-1", "CreateBucket", 30), rec("c2", "us-east-1", "PutBucketPolicy", 31))
+	paths := []string{good1, bad, good2}
+
+	wantSnap, wantIngest, wantSkipped, wantCov, err := ingestFilesSkip(t, paths, 1, batch)
+	if err != nil {
+		t.Fatalf("a skip run should not return an error, got %v", err)
+	}
+	if len(wantSkipped) != 1 || wantSkipped[0] != bad {
+		t.Fatalf("skipped = %v, want [%s]", wantSkipped, bad)
+	}
+	if wantIngest["files_skipped"] != 1 {
+		t.Fatalf("files_skipped = %d, want 1", wantIngest["files_skipped"])
+	}
+	// The damaged file's span is not claimed, though its prefix rows are stored.
+	if slices.Contains(wantCov, "eu-west-1") {
+		t.Fatalf("coverage was claimed for the damaged file's region eu-west-1: %v", wantCov)
+	}
+	if !slices.Contains(wantCov, "us-east-1") {
+		t.Fatalf("coverage was not claimed for the good files' region: %v", wantCov)
+	}
+	if !strings.Contains(wantSnap, "eu-west-1") {
+		t.Fatal("the damaged file's valid prefix was not stored; the no-coverage check is weaker than intended")
+	}
+	// Prove the later file was reached: [good1, bad] alone stores less.
+	beforeSnap, _, _, _, err := ingestFilesSkip(t, []string{good1, bad}, 1, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantSnap == beforeSnap {
+		t.Fatal("skipping the damaged file did not let the later file be read")
+	}
+	for _, w := range []int{2, 4, 8, 16} {
+		snap, ingest, skipped, cov, err := ingestFilesSkip(t, paths, w, batch)
+		if err != nil {
+			t.Errorf("workers=%d: %v", w, err)
+		}
+		if snap != wantSnap {
+			t.Errorf("workers=%d stored a different result than workers=1", w)
+		}
+		if !reflect.DeepEqual(ingest, wantIngest) {
+			t.Errorf("workers=%d counters differ:\nworkers=1 %v\nworkers=%d %v", w, wantIngest, w, ingest)
+		}
+		if !reflect.DeepEqual(skipped, wantSkipped) {
+			t.Errorf("workers=%d skipped set differs: %v vs %v", w, skipped, wantSkipped)
+		}
+		if !reflect.DeepEqual(cov, wantCov) {
+			t.Errorf("workers=%d coverage regions differ: %v vs %v", w, cov, wantCov)
+		}
+	}
+}
+
+// Without --skip-damaged a damaged file stops the run, and the error names the
+// file so the operator knows which input to look at. This holds for a file that
+// will not open, one that will not decode, and the sequential and parallel
+// paths alike.
+func TestDamagedInputNamesFile(t *testing.T) {
+	dir := t.TempDir()
+	trunc := filepath.Join(dir, "truncated.jsonl.gz")
+	truncatedGzip(t, trunc, []string{ctRecord("d1", "2026-10-01T00:00:00Z", "us-east-1", "CreateBucket", "")})
+	missing := filepath.Join(dir, "does-not-exist.jsonl")
+	for _, workers := range []int{1, 4} {
+		for _, p := range []string{trunc, missing} {
+			tel := telemetry.NewIngest(now)
+			r, _ := newRun(t, tel, Options{Workers: workers})
+			src, err := source.Paths([]string{p}, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = src.Read(ctx, r.Consumer(nil))
+			if err == nil {
+				err = r.Finish(ctx)
+			}
+			if err == nil {
+				t.Fatalf("workers=%d %s: a damaged input was accepted", workers, p)
+			}
+			if !strings.Contains(err.Error(), filepath.Base(p)) {
+				t.Errorf("workers=%d %s: error %q does not name the file", workers, p, err)
+			}
+			var dmg *DamagedInputError
+			if !errors.As(err, &dmg) {
+				t.Errorf("workers=%d %s: error %v is not a DamagedInputError", workers, p, err)
+			}
+			if tel.FilesSkipped.Load() != 0 {
+				t.Errorf("workers=%d %s: a file was skipped without --skip-damaged", workers, p)
+			}
+		}
+	}
+}
+
+// --skip-damaged skips only a damaged file. A store error is never the file's
+// fault, so it stops the run even with the flag set: the data could not be
+// written, and skipping would hide that. (A context cancellation is likewise
+// never skipped; it surfaces as the context error, not a DamagedInputError.)
+func TestSkipDamagedDoesNotSwallowStoreError(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		m := store.NewMemory()
+		r := New(Options{Normalizer: &normalize.Normalizer{Rules: rules.MustDefault(), Org: "o", Mode: timeline.ModeBackfill},
+			Store: failStore{m}, Now: func() time.Time { return now }, BatchSize: 1, SkipDamaged: true, Workers: workers})
+		dir := t.TempDir()
+		p := filepath.Join(dir, "good.jsonl")
+		if err := os.WriteFile(p, []byte(create+"\n"+policy+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		src, err := source.Paths([]string{p}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = src.Read(ctx, r.Consumer(nil))
+		if err == nil {
+			err = r.Finish(ctx)
+		}
+		if err == nil {
+			t.Fatalf("workers=%d: a store error was swallowed by --skip-damaged", workers)
+		}
+		var dmg *DamagedInputError
+		if errors.As(err, &dmg) {
+			t.Errorf("workers=%d: a store error was classified as damage: %v", workers, err)
+		}
+		if len(r.Skipped()) != 0 {
+			t.Errorf("workers=%d: a store error was recorded as a skipped file: %v", workers, r.Skipped())
+		}
+	}
+}
+
+// readFault is the crux of damaged-file handling: it must call a reader's own
+// failure damage, and never mistake a context or store error (which the step
+// callback tags as a stepFault) or an interrupt for damage.
+func TestReadFaultClassify(t *testing.T) {
+	store := errors.New("store down")
+	// step tags a callback error so readFault can tell it from reader damage.
+	tagged := step(func() error { return store })
+	if tagged == nil || !errors.Is(tagged, store) {
+		t.Fatalf("step did not tag and preserve the callback error: %v", tagged)
+	}
+	if step(func() error { return nil }) != nil {
+		t.Error("step tagged a nil callback error")
+	}
+	cases := []struct {
+		name string
+		in   error
+		want func(error) bool
+	}{
+		{"nil", nil, func(e error) bool { return e == nil }},
+		{"callback store error is not damage", tagged, func(e error) bool {
+			var d *DamagedInputError
+			return errors.Is(e, store) && !errors.As(e, &d)
+		}},
+		{"wrapped callback error is not damage", fmt.Errorf("cloudtrail: reading line 3: %w", tagged), func(e error) bool {
+			var d *DamagedInputError
+			return errors.Is(e, store) && !errors.As(e, &d)
+		}},
+		{"interrupt is not damage", fmt.Errorf("cloudtrail: %w", ErrInterrupted), func(e error) bool {
+			var d *DamagedInputError
+			return errors.Is(e, ErrInterrupted) && !errors.As(e, &d)
+		}},
+		{"context cancel is not damage", fmt.Errorf("cloudtrail: %w", context.Canceled), func(e error) bool {
+			var d *DamagedInputError
+			return errors.Is(e, context.Canceled) && !errors.As(e, &d)
+		}},
+		{"reader failure is damage naming the file", errors.New("cloudtrail: unexpected EOF"), func(e error) bool {
+			var d *DamagedInputError
+			return errors.As(e, &d) && d.Ref == "file.jsonl.gz" && strings.Contains(e.Error(), "file.jsonl.gz")
+		}},
+	}
+	for _, c := range cases {
+		if got := readFault("file.jsonl.gz", c.in); !c.want(got) {
+			t.Errorf("%s: readFault returned %v", c.name, got)
+		}
+	}
+}

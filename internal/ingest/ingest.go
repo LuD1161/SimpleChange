@@ -51,6 +51,13 @@ type Options struct {
 	// Zero or one keeps the run sequential; it only applies to file inputs,
 	// never to a stream (stdin) or a checkpointed read, which stay sequential.
 	Workers int
+	// SkipDamaged lets the run skip a damaged input (one that will not open,
+	// will not decode, or whose CloudTrail stream is truncated or corrupt)
+	// instead of stopping. Each skipped input is recorded (Run.Skipped) and
+	// claims no coverage; a malformed record is still skipped per-record as
+	// before, with the rest of its file read. A context cancellation and a
+	// store error are never treated as damage and always stop the run.
+	SkipDamaged bool
 }
 
 // DefaultBatchSize is the events per store batch when Options leaves it
@@ -106,6 +113,10 @@ type Run struct {
 	// per-file telemetry counts ignored calls under the same indexes as the
 	// run's and the two merge cleanly (TrackIgnored).
 	ignoredNames []string
+	// skipped are the damaged inputs skipped under Options.SkipDamaged, in the
+	// order the writer reached them. Only the writer goroutine appends to it
+	// (sequential input, or the parallel writeLoop), so it needs no lock.
+	skipped []SkippedInput
 }
 
 // inflight is one ReplaceEvents call running beside the read.
@@ -255,7 +266,7 @@ func (c runConsumer) Input(ctx context.Context, in source.Input) error {
 func (r *Run) input(ctx context.Context, in source.Input, cp *Checkpoints, stop <-chan struct{}) error {
 	f, err := in.Open()
 	if err != nil {
-		return fmt.Errorf("ingest: %w", err)
+		return r.damaged(&DamagedInputError{Ref: in.Ref, Err: err})
 	}
 	defer func() { _ = f.Close() }()
 	var rd io.Reader = f
@@ -269,7 +280,7 @@ func (r *Run) input(ctx context.Context, in source.Input, cp *Checkpoints, stop 
 	}
 	rd, release, err := in.Decode(rd)
 	if err != nil {
-		return fmt.Errorf("ingest: %s: %w", in.Ref, err)
+		return r.damaged(&DamagedInputError{Ref: in.Ref, Err: err})
 	}
 	defer release()
 	if in.Format == source.Document {
@@ -353,14 +364,18 @@ func (r *Run) Checkpoint(ctx context.Context, grace time.Duration) error {
 
 // JSONL ingests JSON lines as one input. ref names the input in raw_ref.
 func (r *Run) JSONL(ctx context.Context, rd io.Reader, ref string) error {
-	err := cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error { return r.stepItem(ctx, it, ref+"#L") })
-	return r.endInput(ctx, err)
+	err := cloudtrail.ReadJSONL(rd, func(it cloudtrail.Item) error {
+		return step(func() error { return r.stepItem(ctx, it, ref+"#L") })
+	})
+	return r.endInput(ctx, ref, err)
 }
 
 // Document ingests one JSON document as one input.
 func (r *Run) Document(ctx context.Context, rd io.Reader, ref string) error {
-	err := cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error { return r.stepItem(ctx, it, ref+"#") })
-	return r.endInput(ctx, err)
+	err := cloudtrail.ReadDocument(rd, func(it cloudtrail.Item) error {
+		return step(func() error { return r.stepItem(ctx, it, ref+"#") })
+	})
+	return r.endInput(ctx, ref, err)
 }
 
 // stepItem ingests one item, then checkpoints when one is due.
@@ -376,7 +391,10 @@ func (r *Run) stepItem(ctx context.Context, it cloudtrail.Item, refPrefix string
 
 // endInput claims coverage for the input just read. An input that failed
 // part-way claims nothing: what it would have held is unknown.
-func (r *Run) endInput(ctx context.Context, readErr error) error {
+func (r *Run) endInput(ctx context.Context, ref string, readErr error) error {
+	// Tell the reader's own failure on a damaged file apart from a context or
+	// store error the step callback raised; an interrupt is neither.
+	readErr = readFault(ref, readErr)
 	if r.cp != nil && errors.Is(readErr, ErrInterrupted) {
 		// What was read is kept, claimed with the grace held back.
 		if err := r.checkpoint(ctx); err != nil {
@@ -394,6 +412,13 @@ func (r *Run) endInput(ctx context.Context, readErr error) error {
 		r.pending, r.pendingRows = nil, 0
 		if err := r.wait(); err != nil {
 			return err
+		}
+		// A damaged file (bad bytes) may be skipped; a context or store error
+		// never is. The valid prefix already written stays in the store, and
+		// the file's spans were dropped above, so it claims no coverage.
+		var dmg *DamagedInputError
+		if errors.As(readErr, &dmg) {
+			return r.damaged(dmg)
 		}
 		return readErr
 	}

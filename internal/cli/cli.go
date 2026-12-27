@@ -103,6 +103,7 @@ type ingestOpts struct {
 	noRedact       bool
 	workers        int
 	progress       string
+	skipDamaged    bool
 }
 
 type showOpts struct {
@@ -234,6 +235,7 @@ func Commands() []*Command {
 				fs.IntVar(&o.sqliteCacheMB, "sqlite-cache-mb", defaultSQLiteCacheMB, "SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine")
 				fs.IntVar(&o.workers, "workers", 0, "parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 0 (the default) uses one worker per CPU, capped at 8; 1 reads sequentially. Applies to file inputs only, not a stream on - ")
 				fs.StringVar(&o.progress, "progress", "auto", "print progress to stderr while reading: auto (only when stderr is a terminal), on or off")
+				fs.BoolVar(&o.skipDamaged, "skip-damaged", false, "skip an input that cannot be read to its end because the file itself is damaged (will not open, will not decode, or its CloudTrail stream is truncated or corrupt) and go on to the next, instead of stopping the run; a malformed record is skipped per-record with a warning either way. Each skipped file is listed on stderr and no coverage is claimed for it, and the run exits non-zero so a caller notices that not every input was read")
 				return o
 			},
 			run: runIngest,
@@ -788,7 +790,7 @@ func runIngest(e *env, o any) (err error) {
 	}
 	defer e.noteNoPointer(&opts.rawFlags, n)
 	r := ingest.New(ingest.Options{Normalizer: n, Store: store.Instrumented(st, e.storeTel), Now: e.now, Log: e.log,
-		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel, Workers: opts.workers})
+		WindowFrom: opts.windowFromTime, WindowTo: opts.windowToTime, BatchSize: opts.batchSize, StoreTel: e.storeTel, Workers: opts.workers, SkipDamaged: opts.skipDamaged})
 	// Progress goes to stderr while reading: on when asked, or when stderr is
 	// a terminal under the default. It samples atomics off the hot path, so it
 	// does not change the numbers the run measures. A checkpointed stream
@@ -849,7 +851,28 @@ func runIngest(e *env, o any) (err error) {
 			tel.EventsDropped.Load())
 		printIgnored(e.stderr, tel)
 	}
+	// A --skip-damaged run that skipped a file lists each one and exits
+	// non-zero: the writes and coverage it did make are saved, but the caller
+	// is told that not every input was read.
+	if sk := r.Skipped(); len(sk) > 0 {
+		for _, s := range sk {
+			_, _ = fmt.Fprintf(e.stderr, "simple-change: skipped damaged input %s: %v\n", s.Ref, s.Err)
+		}
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: %d damaged input file(s) skipped; no coverage was claimed for them\n", len(sk))
+		return skippedDamagedError{len(sk)}
+	}
 	return nil
+}
+
+// skippedDamagedError reports that ingest finished but skipped one or more
+// damaged inputs under --skip-damaged. What it read is saved; the non-zero exit
+// flags that not every input was read, so a caller (a cron backfill) notices
+// instead of trusting a clean exit. The skipped files are listed before it is
+// returned.
+type skippedDamagedError struct{ n int }
+
+func (e skippedDamagedError) Error() string {
+	return fmt.Sprintf("completed but skipped %d damaged input file(s); their coverage was not claimed (see the list above)", e.n)
 }
 
 // defaultIngestWorkers is the default --workers: one per allowed CPU

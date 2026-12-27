@@ -116,6 +116,10 @@ type Ingest struct {
 	Checkpoints atomic.Uint64
 	// events_seen intervals recorded as trail-stop evidence (Finish)
 	TrailEvidence atomic.Uint64
+	// FilesSkipped counts damaged input files skipped under --skip-damaged
+	// (ingest). A skipped file stores nothing it had not already written and
+	// claims no coverage.
+	FilesSkipped  atomic.Uint64
 	firstRowNanos atomic.Int64 // time from run start to the first stored row
 
 	evidence [numEvidence]atomic.Uint64
@@ -217,6 +221,7 @@ func (t *Ingest) Merge(o *Ingest) {
 		{&t.SecretsHinted, &o.SecretsHinted}, {&t.SecretsNotInLog, &o.SecretsNotInLog},
 		{&t.SessionsRecorded, &o.SessionsRecorded}, {&t.CoverageInputsJoined, &o.CoverageInputsJoined},
 		{&t.Checkpoints, &o.Checkpoints}, {&t.TrailEvidence, &o.TrailEvidence},
+		{&t.FilesSkipped, &o.FilesSkipped},
 	} {
 		p[0].Add(p[1].Load())
 	}
@@ -547,7 +552,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"rows_removed": ing.RowsRemoved.Load(), "events_skipped_older_rules": ing.EventsSkippedOlderRules.Load(), "rows_success": ing.RowsSuccess.Load(),
 			"rows_failed_outcome": ing.RowsFailedOutcome.Load(), "rows_after_unknown": ing.RowsAfterUnknown.Load(),
 			"secrets_hinted": ing.SecretsHinted.Load(), "secrets_not_in_log": ing.SecretsNotInLog.Load(),
-			"sessions_recorded": ing.SessionsRecorded.Load(),
+			"sessions_recorded": ing.SessionsRecorded.Load(), "files_skipped": ing.FilesSkipped.Load(),
 		}
 		s.Evidence = map[string]uint64{}
 		for i, n := range EvidenceNames {

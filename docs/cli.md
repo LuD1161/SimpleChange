@@ -61,6 +61,8 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	what to keep of each change's CloudTrail record. pointer: the source IP, user agent and main request fields, plus where the full record is, which is read back from the log file when someone opens it. copy: the full record as well, for piped input, offline use or logs that are deleted early. Secrets are replaced in both. Empty takes raw_records.mode from the config file (default pointer)
   -session-grace duration
     	how long an STS session that no stored change uses is kept after it expired, counted back from the newest event in the store; at the end of the run every other unused session is deleted (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired stays unattributed, its caller ARN still shown. 0 takes retention.session_grace from the config file (default 24h)
+  -skip-damaged
+    	skip an input that cannot be read to its end because the file itself is damaged (will not open, will not decode, or its CloudTrail stream is truncated or corrupt) and go on to the next, instead of stopping the run; a malformed record is skipped per-record with a warning either way. Each skipped file is listed on stderr and no coverage is claimed for it, and the run exits non-zero so a caller notices that not every input was read
   -sqlite-cache-mb int
     	SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine (default 256)
   -state string
