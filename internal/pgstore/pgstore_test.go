@@ -34,7 +34,8 @@ const (
 	unredFile     = "20261227010000_unredacted.sql"
 	rolesFile     = "20261227020000_session_roles_index.sql"
 	stringsFile   = "20261227030000_session_strings.sql"
-	latestVersion = int64(20261227030000)
+	pruneFile     = "20261227051500_session_prune_state.sql"
+	latestVersion = int64(20261227051500)
 )
 
 func account(o, id string, regions ...string) Account {
@@ -59,13 +60,13 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Applied) != 9 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
+	if len(res.Applied) != 10 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
 		res.Applied[1].File != timelineFile || res.Applied[2].File != droppedFile || res.Applied[3].File != sessionsFile ||
 		res.Applied[4].File != rawFile || res.Applied[5].File != summaryFile || res.Applied[6].File != unredFile || res.Applied[7].File != rolesFile ||
-		res.Applied[8].File != stringsFile || res.Version != latestVersion {
+		res.Applied[8].File != stringsFile || res.Applied[9].File != pruneFile || res.Version != latestVersion {
 		t.Fatalf("first run: %+v", res)
 	}
-	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_session_strings", "sc_sessions", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
+	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_session_prune", "sc_session_strings", "sc_sessions", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
 	if !slices.Equal(res.Granted, wantGrants) {
 		t.Errorf("granted %v, want %v", res.Granted, wantGrants)
 	}
@@ -83,7 +84,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	snap := tel.Snapshot()
 	// 9 tables and the sc_sts_sessions view, the migrations table, EXECUTE
 	// on sc_ensure_month and SELECT on the two DEFAULT partitions.
-	if snap["migrations_applied"] != uint64(9) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(14) {
+	if snap["migrations_applied"] != uint64(10) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(15) {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -108,8 +109,8 @@ func TestConcurrentMigrateAppliesOnce(t *testing.T) {
 		}
 		total += len(results[i].Applied)
 	}
-	if total != 9 {
-		t.Errorf("%d migrations applied, want each of the 9 once", total)
+	if total != 10 {
+		t.Errorf("%d migrations applied, want each of the 10 once", total)
 	}
 }
 
@@ -155,8 +156,8 @@ SELECT c.relname, a.attname
 	rows.Close()
 	// 9 tables plus the two DEFAULT partitions (monthly partitions are
 	// created by ingest, not by migrate).
-	if tables != 11 {
-		t.Errorf("%d sc_ tables, want 11", tables)
+	if tables != 12 {
+		t.Errorf("%d sc_ tables, want 12", tables)
 	}
 	idx, err := d.pool.Query(ctx, `
 SELECT i.indexrelid::regclass::text, a.attname

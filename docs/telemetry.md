@@ -100,7 +100,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.gc_cycles` | Garbage collections completed from the moment the command set store.gc_percent until the summary was written. |
 | `store.entity_read_latency_us_histogram.<le>` | EntityRows calls by latency, power-of-two microsecond buckets. |
 | `store.entity_read_latency_us_sum` | Total EntityRows time in microseconds. |
-| `store.session_prune.before` | Ingest and store-mode backfill: the org's STS sessions before the end-of-run prune (docs/adr/0015-prune-unused-sessions.md). |
+| `store.session_prune.before` | Ingest and store-mode backfill: the org's STS sessions before the end-of-run prune (docs/adr/0015-prune-unused-sessions.md). 0 when the prune was skipped (the two skipped_ counters), since a skipped prune counts nothing. |
 | `store.session_prune.pruned` | Sessions the prune deleted: none of the rules below kept them. |
 | `store.session_prune.kept` | Sessions left after the prune. |
 | `store.session_prune.kept_recent` | Kept because they expired less than the grace window before the newest event in the store, so a change still to come can find them. |
@@ -110,6 +110,13 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.session_prune.kept_roles` | Kept as the newest session of a role and identity provider no other kept session names, so the roles attribution lists (CI roles) stay the same. |
 | `store.session_prune.grace_seconds` | The grace window, from `--session-grace` or `retention.session_grace`. |
 | `store.session_prune.duration_us` | Time the prune took, in microseconds. |
+| `store.session_prune.skipped_nothing_expired` | 1 when the prune returned after its first check: no session was issued and expired more than the grace before the newest event, so none could be deleted. 0 otherwise. |
+| `store.session_prune.skipped_too_soon` | 1 when the prune skipped its full pass because the org gained fewer than a quarter as many sessions as the last full pass kept; the sessions it would delete wait for a later run. 0 otherwise. |
+| `store.session_prune.consecutive_interrupted` | When interrupted: how many full passes in a row (this one included) another writer has stopped before they finished, each repeating the reads (SQLite and Postgres keep the count in `sc_session_prune`; a finished pass sets it to 0). A count that keeps growing means a concurrent writer is starving the cleanup. |
+| `store.session_prune.read_us` | Time the full pass spent reading to plan the deletes, outside any write transaction, in microseconds (SQLite and Postgres; 0 when skipped or on the JSONL store). |
+| `store.session_prune.delete_us` | Time the full pass spent in its delete transactions, in microseconds. |
+| `store.session_prune.delete_batches` | Delete transactions the full pass committed (at most 2,000 sessions each); another writer waits for one of them at most. |
+| `store.session_prune.interrupted` | 1 when another writer changed the store while the prune deleted, so it stopped early; pruned counts what it deleted. 0 otherwise. |
 | `prune.applied` | 1 when the run dropped (`--yes`), 0 for a dry run, which only counts. |
 | `prune.retention_months` | The retention window in months (`retention.months` or `--months`); 0 means retention is off and nothing was read. |
 | `prune.window_start_unix` | Start of the window, Unix seconds: rows before it are dropped, sessions from one month earlier. |

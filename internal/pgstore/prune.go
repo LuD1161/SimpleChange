@@ -173,6 +173,14 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, lockWait ti
 		return res, err
 	}
 	res.Applied = true
+	// The session prune's growth gate compares the org's session count
+	// with what its last full pass kept; dropped months lower the count
+	// and would hold the gate shut far longer, so the next session prune
+	// runs its full pass (ADR-0015). Its own statement: losing it only
+	// costs an extra full pass.
+	if _, err := d.pool.Exec(ctx, `DELETE FROM sc_session_prune`); err != nil {
+		return res, d.wrap("prune: reset session prune state", err)
+	}
 	return res, nil
 }
 

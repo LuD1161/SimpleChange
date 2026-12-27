@@ -88,7 +88,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Fatalf("fresh file: %v, want ErrSchemaBehind", err)
 	}
 	res, err := d.Migrate(ctx)
-	if err != nil || len(res.Applied) != 5 || res.Version != 20261227030000 || res.Applied[0].File != "20261226000000_initial.sql" ||
+	if err != nil || len(res.Applied) != 6 || res.Version != 20261227051500 || res.Applied[0].File != "20261226000000_initial.sql" ||
 		res.Applied[2].File != "20261227010000_unredacted.sql" {
 		t.Fatalf("migrate: %+v %v", res, err)
 	}
@@ -111,7 +111,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Errorf("file mode %v %v, want 0600", fi.Mode(), err)
 	}
 	snap := tel.Snapshot()
-	if snap["migrations_applied"] != uint64(5) || snap["schema_version"] != int64(20261227030000) || snap["sqlite_db_bytes"].(uint64) == 0 {
+	if snap["migrations_applied"] != uint64(6) || snap["schema_version"] != int64(20261227051500) || snap["sqlite_db_bytes"].(uint64) == 0 {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -485,6 +485,23 @@ SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'), (SELECT id FROM sc
 	}
 	if _, err := d.Accounts(ctx, "o"); err == nil {
 		t.Error("corrupt regions read")
+	}
+	// No session expired a grace before the newest event (all are at 1ns),
+	// so the prune returns before reading any row.
+	if st, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{}); err != nil || st.Skipped != store.PruneSkippedNothingExpired {
+		t.Errorf("session prune with nothing expired: %+v %v", st, err)
+	}
+	// A change three days later makes the corrupt session old, and a
+	// change that uses its key makes the prune read it whole.
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash)
+VALUES ('o', 's', 't', 'e2', 'later', 259200000000000, 1, '{"access_key_id":"k"}', x'00')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{}); err == nil {
+		t.Error("session prune over a corrupt actor succeeded")
+	}
+	if _, err := d.db.ExecContext(ctx, `DELETE FROM sc_timeline_rows WHERE subject = 'bad'`); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{}); err == nil {
 		t.Error("session prune over a corrupt caller succeeded")

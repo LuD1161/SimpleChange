@@ -156,3 +156,50 @@ func TestIsTerminal(t *testing.T) {
 		t.Error("a regular file is not a terminal")
 	}
 }
+
+// While a phase runs (the session cleanup after the last record), the live
+// line names it and its elapsed time instead of a 0 rec/s rate, and its end
+// prints the outcome and how long it took. A nil Progress ignores phases.
+func TestProgressPhase(t *testing.T) {
+	sb := &syncBuf{}
+	p := NewProgress(sb, fakeSampler{files: 1, records: 10}, 1, time.Millisecond, nil)
+	end := p.Phase("cleaning up sessions")
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(sb.String(), "simple-change: cleaning up sessions… ") {
+		if time.Now().After(deadline) {
+			t.Fatal("no phase line was printed")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	end("removed 3")
+	at := len(sb.String())
+	time.Sleep(20 * time.Millisecond)
+	p.Stop()
+	out := sb.String()
+	if !strings.Contains(out, "simple-change: cleaning up sessions: removed 3, took ") {
+		t.Fatalf("missing phase end line:\n%s", out)
+	}
+	if strings.Contains(out[at:], "cleaning up sessions…") {
+		t.Fatalf("phase printed after it ended:\n%s", out)
+	}
+	if !strings.Contains(out[at:], "rec/s") {
+		t.Fatalf("rate not back after the phase:\n%s", out)
+	}
+	// Between the phase start and its end no rate line is printed.
+	phase := out[strings.Index(out, "cleaning up sessions…"):strings.Index(out, "cleaning up sessions: removed")]
+	if strings.Contains(phase, "rec/s") {
+		t.Fatalf("rate printed during the phase:\n%s", phase)
+	}
+
+	var none *Progress
+	none.Phase("x")("y")
+
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{{1234567 * time.Microsecond, "1.2s"}, {4321 * time.Microsecond, "4ms"}, {83 * time.Second, "1m23s"}} {
+		if got := roundDuration(c.d).String(); got != c.want {
+			t.Errorf("roundDuration(%v) = %s, want %s", c.d, got, c.want)
+		}
+	}
+}

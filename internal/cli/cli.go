@@ -795,8 +795,9 @@ func runIngest(e *env, o any) (err error) {
 	// a terminal under the default. It samples atomics off the hot path, so it
 	// does not change the numbers the run measures. A checkpointed stream
 	// prints its own state, so progress stays off there.
+	var pr *ingest.Progress
 	if cp := opts.checkpoint; (opts.progress == "on" || (opts.progress == "auto" && ingest.IsTerminal(e.stderr))) && cp == 0 && opts.checkpointRecs == 0 {
-		pr := ingest.NewProgress(e.stderr, r, countIngestFiles(opts.in), 0, e.now)
+		pr = ingest.NewProgress(e.stderr, r, countIngestFiles(opts.in), 0, e.now)
 		defer pr.Stop()
 	}
 	var cp *ingest.Checkpoints
@@ -817,7 +818,7 @@ func runIngest(e *env, o any) (err error) {
 	}
 	if err == nil {
 		// Before the save, so the snapshot written is the pruned one.
-		err = e.pruneSessions(&opts.common, opts.sessionGrace, st, opts.org)
+		err = e.pruneSessions(&opts.common, opts.sessionGrace, st, opts.org, pr)
 	}
 	if err == nil {
 		if err = save(); err != nil {

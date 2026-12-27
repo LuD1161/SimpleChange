@@ -2,9 +2,6 @@ package sqlitestore
 
 import (
 	"fmt"
-	"math/rand/v2"
-	"reflect"
-	"sort"
 	"testing"
 	"time"
 
@@ -13,116 +10,13 @@ import (
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
-// PruneSessions reads only the old sessions the planner could keep. On
-// random session graphs (role chains, shared session ARNs, Identity Center
-// sign-ins, roles with and without recent sessions, sessions without an
-// expiry) it must keep exactly the sessions, with exactly the counts, that
-// the in-memory store keeps when it hands every session to the planner.
+// PruneSessions reads only the old sessions the planner could keep, with
+// small delete batches so the deletes span several transactions
+// (storetest.PruneSessionsMatchesMemory).
 func TestPruneSessionsMatchesMemory(t *testing.T) {
-	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	var total store.SessionPruneStats
-	for seed := uint64(1); seed <= 40; seed++ {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			r := rand.New(rand.NewPCG(seed, 7))
-			sessions, rows := randomGraph(r, base)
-			mem := store.NewMemory()
-			d := migrated(t, nil)
-			for _, s := range []store.Store{mem, d} {
-				for _, se := range sessions {
-					if err := s.PutSession(ctx, "o", se); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for _, row := range rows {
-					if _, err := s.ReplaceEvent(ctx, row.EventKey(), row.NormalizerVersion, []timeline.Row{row}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			for _, dry := range []bool{true, false} {
-				o := store.SessionPruneOptions{Grace: time.Duration(r.IntN(48)+1) * time.Hour, DryRun: dry}
-				want, err := mem.PruneSessions(ctx, "o", o)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, err := d.PruneSessions(ctx, "o", o)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want.Newest, got.Newest = want.Newest.UTC(), got.Newest.UTC()
-				if !dry {
-					total.Pruned += got.Pruned
-					total.KeptReferenced += got.KeptReferenced
-					total.KeptSSO += got.KeptSSO
-					total.KeptChain += got.KeptChain
-					total.KeptRoles += got.KeptRoles
-					total.KeptRecent += got.KeptRecent
-				}
-				if got != want {
-					t.Fatalf("dry=%v stats\n got %+v\nwant %+v", dry, got, want)
-				}
-				if a, b := keptIDs(t, mem, sessions), keptIDs(t, d, sessions); !reflect.DeepEqual(a, b) {
-					t.Fatalf("dry=%v kept\n got %v\nwant %v", dry, b, a)
-				}
-			}
-			if g, _ := d.Generation(ctx, "o"); g == 0 {
-				t.Error("an applied prune did not bump the generation")
-			}
-		})
-	}
-	// The graphs must exercise every rule, or the comparison proves little.
-	if total.Pruned == 0 || total.KeptReferenced == 0 || total.KeptSSO == 0 || total.KeptChain == 0 || total.KeptRoles == 0 || total.KeptRecent == 0 {
-		t.Errorf("a rule never fired: %+v", total)
-	}
-}
-
-// randomGraph builds sessions whose callers sign with other sessions' keys
-// or name their session ARNs, and changes that use some of them.
-func randomGraph(r *rand.Rand, base time.Time) ([]timeline.Session, []timeline.Row) {
-	n := 30 + r.IntN(60)
-	roles := []string{"", "arn:aws:iam::111111111111:role/ci", "arn:aws:iam::111111111111:role/deploy", "arn:aws:iam::111111111111:role/read"}
-	kinds := []string{timeline.SessionAssumeRole, timeline.SessionAssumeRole, timeline.SessionWebIdentity, timeline.SessionSSORoleCredentials}
-	var out []timeline.Session
-	key := func(i int) string { return fmt.Sprintf("ASIAEXAMPLE%05d", i) }
-	arn := func(i int) string { return fmt.Sprintf("arn:aws:sts::111111111111:assumed-role/deploy/s%d", i%7) }
-	for i := 0; i < n; i++ {
-		s := storetest.Session(fmt.Sprintf("ev-%03d", i), key(i), 0)
-		s.IssuedAt = base.Add(time.Duration(r.IntN(30*24)) * time.Hour)
-		s.Kind = kinds[r.IntN(len(kinds))]
-		s.RoleARN = roles[r.IntN(len(roles))]
-		if r.IntN(3) == 0 {
-			s.Provider = "arn:aws:iam::111111111111:oidc-provider/token.actions.example.com"
-		}
-		if r.IntN(4) > 0 {
-			s.Expires = s.IssuedAt.Add(time.Duration(r.IntN(12)+1) * time.Hour)
-		}
-		if r.IntN(2) == 0 {
-			s.SessionARN = arn(i)
-		}
-		s.Caller = timeline.Actor{}
-		switch r.IntN(4) {
-		case 0:
-			s.Caller.AccessKeyID = key(r.IntN(n))
-		case 1:
-			s.Caller.SourceIdentity = arn(r.IntN(n))
-		case 2:
-			s.Caller.AccessKeyID = "AKIAEXAMPLEUSER"
-		}
-		out = append(out, s)
-	}
-	var rows []timeline.Row
-	for i := 0; i < n/3; i++ {
-		row := storetest.Row("111111111111", fmt.Sprintf("ch-%03d", i), fmt.Sprintf("subj-%d", i%5), 0)
-		row.OccurredAt = base.Add(time.Duration(r.IntN(31*24)) * time.Hour)
-		switch r.IntN(3) {
-		case 0:
-			row.Actor.AccessKeyID = key(r.IntN(n))
-		case 1:
-			row.Actor.SourceIdentity = arn(r.IntN(n))
-		}
-		rows = append(rows, row)
-	}
-	return out, rows
+	defer func(b int) { pruneBatch = b }(pruneBatch)
+	pruneBatch = 3
+	storetest.PruneSessionsMatchesMemory(t, func(t *testing.T) store.Store { return migrated(t, nil) })
 }
 
 // The prune builds its list of session ARN pairs once per run. Joined
@@ -210,27 +104,6 @@ func TestPruneTimeScalesWithSessions(t *testing.T) {
 	}
 }
 
-// keptIDs lists the event IDs of the given sessions still stored.
-func keptIDs(t *testing.T, s store.Store, all []timeline.Session) []string {
-	t.Helper()
-	seen := map[string]bool{}
-	for _, se := range all {
-		got, err := s.SessionsByKey(ctx, "o", se.AccessKeyID, time.Time{}, storetest.FarFuture)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, g := range got {
-			seen[g.EventID] = true
-		}
-	}
-	var ids []string
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
 // A session prune that frees most of the file gives the space back, so a
 // backfill's file does not stay at the size of every session it read.
 func TestSessionPruneShrinksFile(t *testing.T) {
@@ -263,4 +136,100 @@ func TestSessionPruneShrinksFile(t *testing.T) {
 	if after := FileBytes(d.path); after*2 > before || tel.VacuumedPages.Load() == 0 {
 		t.Errorf("file %d -> %d bytes, %d pages vacuumed", before, after, tel.VacuumedPages.Load())
 	}
+}
+
+// A change stored while the prune deletes stops it before it deletes the
+// session the change uses (storetest.PruneSessionsInterrupted).
+func TestPruneSessionsInterrupted(t *testing.T) {
+	hook, batch := PruneTestHooks()
+	storetest.PruneSessionsInterrupted(t, migrated(t, nil), hook, batch)
+}
+
+// Each step of the prune reports a failing read or write instead of
+// carrying on: a missing table, a stored caller that is not JSON, and
+// writes a trigger refuses. Each case starts from the same database, which
+// has old sessions (one reached by a recent chained session's key, one by
+// its session ARN), a recent Identity Center call, and a change.
+func TestPruneSessionsFailures(t *testing.T) {
+	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	build := func(t *testing.T) *DB {
+		t.Helper()
+		d := migrated(t, nil)
+		old0 := storetest.Session("old-0", "ASIAOLD0", 0) // chained: its caller is stored inline
+		old0.Caller = timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIAOTHER"}
+		old1 := storetest.Session("old-1", "ASIAOLD1", 0)
+		old1.SessionARN = "arn:aws:sts::111111111111:assumed-role/svc/old-1"
+		old2 := storetest.Session("old-2", "ASIAOLD2", 0)
+		recent := storetest.Session("recent-0", "ASIARECENT0", 0)
+		recent.Caller = timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIAOLD0", SourceIdentity: old1.SessionARN}
+		sso := storetest.Session("recent-1", "ASIARECENT1", 0)
+		sso.Caller = timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIASSO",
+			IssuerARN:        "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_0123456789abcdef",
+			OnBehalfOfUserID: "user-0001", SessionCreatedAt: t0}
+		plain := storetest.Session("recent-2", "ASIARECENT2", 0) // its caller goes to the dictionary
+		for i, s := range []timeline.Session{old0, old1, old2, recent, sso, plain} {
+			s.IssuedAt = t0
+			if i >= 3 {
+				s.IssuedAt = t0.Add(72 * time.Hour)
+			}
+			s.Expires = s.IssuedAt.Add(time.Hour)
+			if err := d.PutSession(ctx, "o", s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := storetest.Row("111111111111", "chg-1", "arn:aws:s3:::example-bucket", 0)
+		r.OccurredAt = t0.Add(72 * time.Hour)
+		if _, err := d.ReplaceEvent(ctx, r.EventKey(), r.NormalizerVersion, []timeline.Row{r}); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	t.Run("healthy", func(t *testing.T) {
+		st, err := build(t).PruneSessions(ctx, "o", store.SessionPruneOptions{Growth: 0.25})
+		if err != nil || st.Pruned != 1 || st.KeptChain != 2 {
+			t.Fatalf("%+v %v", st, err)
+		}
+	})
+	for _, c := range []struct {
+		name, sql string
+		growth    float64
+	}{
+		{"no timeline table", `DROP TABLE sc_timeline_rows`, 0},
+		{"no generation table", `DROP TABLE sc_org_generation`, 0},
+		{"no prune state table", `DROP TABLE sc_session_prune`, 0.25},
+		{"dictionary caller not JSON", `UPDATE sc_session_strings SET value = '{' WHERE id IN (SELECT caller FROM sc_sessions WHERE typeof(caller) = 'integer')`, 0},
+		{"sign-in caller not JSON", `UPDATE sc_sessions SET caller = '{"on_behalf_of_user_id": 1' WHERE access_key_id = 'ASIARECENT1'`, 0},
+		{"old caller not JSON", `UPDATE sc_sessions SET caller = '[1]' WHERE access_key_id = 'ASIAOLD0'`, 0},
+		{"no sessions view", `DROP VIEW sc_sts_sessions`, 0},
+		{"no session strings", `ALTER TABLE sc_session_strings RENAME TO sc_session_strings_gone`, 0},
+		{"delete refused", `CREATE TRIGGER no_delete BEFORE DELETE ON sc_sessions BEGIN SELECT RAISE(ABORT, 'refused'); END`, 0},
+		{"state write refused", `CREATE TRIGGER no_state BEFORE INSERT ON sc_session_prune BEGIN SELECT RAISE(ABORT, 'refused'); END`, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := build(t)
+			if _, err := d.db.ExecContext(ctx, c.sql); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{Growth: c.growth}); err == nil {
+				t.Fatalf("no error: %+v", st)
+			}
+		})
+	}
+}
+
+// A write during the reads stops the prune before its first delete
+// (storetest.PruneSessionsInterruptedBeforeDeletes).
+func TestPruneSessionsInterruptedBeforeDeletes(t *testing.T) {
+	storetest.PruneSessionsInterruptedBeforeDeletes(t, migrated(t, nil), &testHookBeforeDelete, &pruneBatch)
+}
+
+// db prune resets the growth gate (storetest.PruneSessionsGateAfterDBPrune):
+// it deletes the lowest rowids, so the high-water mark alone would not
+// notice.
+func TestPruneSessionsGateAfterDBPrune(t *testing.T) {
+	d := migrated(t, nil)
+	storetest.PruneSessionsGateAfterDBPrune(t, d, func(start time.Time) error {
+		_, err := d.Prune(ctx, start, true, 0)
+		return err
+	})
 }

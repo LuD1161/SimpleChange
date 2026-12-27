@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,7 +138,8 @@ func TestSessionPruneSessionBeforeItsChange(t *testing.T) {
 	state, tel := filepath.Join(dir, "s.jsonl"), filepath.Join(dir, "tel.jsonl")
 	first := append([]string{assumeRoleRec("sess-fwd", pruneT0, "ASIAEXAMPLEFWD00001", "deploy-2")}, noise("b", pruneT0, 20)...)
 	sp := pruneRun(t, state, tel, writeRecs(t, dir, "1.jsonl", first...))
-	if num(sp, "before") != 21 || num(sp, "pruned") != 0 || num(sp, "kept_recent") != 21 {
+	// Nothing expired yet: the prune returns after its first check.
+	if num(sp, "skipped_nothing_expired") != 1 || num(sp, "before") != 0 || num(sp, "pruned") != 0 {
 		t.Fatalf("first run %v", sp)
 	}
 	later := pruneT0.Add(3 * 24 * time.Hour)
@@ -227,5 +230,59 @@ func TestSessionPruneChangeBeforeItsSessionPostgres(t *testing.T) {
 	}
 	if ev := attributeOf(t, state, "chg-1"); !joined(ev, "sess-keep") {
 		t.Errorf("change not joined to its session: %+v", ev.Attribution)
+	}
+}
+
+// With progress on, the cleanup after the last record prints that it runs
+// and, at its end, what it did and how long it took, instead of a rate
+// that would read 0 rec/s; the summary line gives the time too.
+func TestSessionPruneProgress(t *testing.T) {
+	dir := t.TempDir()
+	state, tel := filepath.Join(dir, "s.jsonl"), filepath.Join(dir, "tel.jsonl")
+	r := sc(t, "timeline", "ingest", "--state", state, "--telemetry", tel, "--progress", "on",
+		"--in", writeRecs(t, dir, "1.jsonl", noise("p", pruneT0, 3)...))
+	if r.code != 0 || !strings.Contains(r.stderr, "simple-change: cleaning up sessions: nothing expired, took ") {
+		t.Fatalf("first run (%d):\n%s", r.code, r.stderr)
+	}
+	r = sc(t, "timeline", "ingest", "--state", state, "--telemetry", tel, "--progress", "on",
+		"--in", writeRecs(t, dir, "2.jsonl", noise("q", pruneT0.Add(72*time.Hour), 2)...))
+	if r.code != 0 || !strings.Contains(r.stderr, "simple-change: cleaning up sessions: removed 3 of 5, took ") ||
+		!strings.Contains(r.stderr, "removed 3 that no stored change uses, in ") {
+		t.Fatalf("second run (%d):\n%s", r.code, r.stderr)
+	}
+	s := readSummaries(t, tel)
+	sp, _ := s[len(s)-1].Store["session_prune"].(map[string]any)
+	if num(sp, "pruned") != 3 || num(sp, "skipped_nothing_expired") != 0 || num(sp, "skipped_too_soon") != 0 || num(sp, "interrupted") != 0 {
+		t.Fatalf("session_prune %v", sp)
+	}
+}
+
+// fixedPruner returns a set result from PruneSessions.
+type fixedPruner struct {
+	store.Store
+	res store.SessionPruneStats
+	err error
+}
+
+func (f fixedPruner) PruneSessions(context.Context, string, store.SessionPruneOptions) (store.SessionPruneStats, error) {
+	return f.res, f.err
+}
+
+// A failed cleanup fails the run; an interrupted one says so, and that the
+// next run finishes it.
+func TestSessionPruneFailedAndInterrupted(t *testing.T) {
+	var out strings.Builder
+	e := &env{ctx: context.Background(), stderr: &out}
+	c := &common{telemetry: "off"}
+	boom := errors.New("boom")
+	if err := e.pruneSessions(c, time.Hour, fixedPruner{store.NewMemory(), store.SessionPruneStats{}, boom}, "o", nil); !errors.Is(err, boom) {
+		t.Fatalf("error %v", err)
+	}
+	res := store.SessionPruneStats{Before: 10, Pruned: 4, KeptRecent: 6, Interrupted: true}
+	if err := e.pruneSessions(c, time.Hour, fixedPruner{store.NewMemory(), res, nil}, "o", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "removed 4 that no stored change uses") || !strings.Contains(out.String(), "session cleanup stopped early") {
+		t.Fatalf("stderr:\n%s", out.String())
 	}
 }

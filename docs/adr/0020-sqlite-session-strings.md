@@ -35,6 +35,7 @@ On a busy account, STS sessions are the largest part of the SQLite store: every 
 
 - Strings are never removed from `sc_session_strings`. They are bounded by the number of roles, accounts, providers and non-chained callers, not by the number of sessions.
 - Follow-up: shorter keys in the access-key index.
+- The session prune over this layout (an early check on the issue-time index, a growth gate, reads outside the write lock, short delete batches) is recorded with the prune itself: [ADR-0015, Cost on a long-lived database](0015-prune-unused-sessions.md#cost-on-a-long-lived-database).
 
 ## Postgres
 

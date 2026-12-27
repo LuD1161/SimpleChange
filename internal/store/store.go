@@ -301,6 +301,10 @@ type sessionTable struct {
 	byARN map[string][]*timeline.Session
 	// roles counts sessions per (kind, role, provider), for SessionRoles.
 	roles map[roleKey]int
+	// pruned is set by the first full session prune, and keptAtPrune is
+	// how many sessions the last one left (SessionPruneOptions.Growth).
+	pruned      bool
+	keptAtPrune int
 }
 
 type sessionKey struct{ tenant, eventID string }

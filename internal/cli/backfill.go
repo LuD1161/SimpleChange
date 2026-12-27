@@ -234,7 +234,7 @@ func runBackfill(e *env, o any) (err error) {
 		if err := bs.ClaimCoverage(e.ctx); err != nil {
 			return err
 		}
-		return e.pruneSessions(&opts.common, opts.sessionGrace, db, opts.org)
+		return e.pruneSessions(&opts.common, opts.sessionGrace, db, opts.org, nil)
 	}
 
 	e.backend = "none" // pipe mode: the records go to --out, into no store

@@ -82,7 +82,8 @@ days apart) raises `--session-grace`.
 The prune runs once per run, never per record.
 
 - **Memory:** one pass over the org's rows and sessions, in the process.
-- **Postgres:** one transaction under the org's write lock. It reads the
+- **Postgres:** (as first built; see the next section for how it reads and
+  deletes now) one transaction under the org's write lock. It reads the
   distinct actor references of the org's rows (proportional to stored
   changes, which are the small side), groups the recent sessions in SQL,
   and reads whole only the old sessions the planner could keep: those
@@ -103,11 +104,205 @@ sessions, 0.97 s; the next run, nothing to delete, 0.07 s. With 200,000
 stored changes and the synthetic week, a run that adds 100 records spent
 0.26 to 0.60 s in the prune (first version; the reference scan is unchanged).
 
+### Cost on a long-lived database
+
+Added 2026-12-27. The prune above runs at the end of every ingest and, before
+it can tell whether anything is old, reads every stored change's actor and
+groups every recent session. On a database that ingests every hour that work
+grows with the database, and on a database younger than the grace it is all
+for nothing: no session can be old yet. On a synthetic SQLite database of
+5 million sessions issued over one day, the prune deleted nothing and took
+25.7 s; with three days of changes stored, each hourly prune took 15
+minutes, against 75 s with one day.
+
+The prune now does, in order:
+
+1. **An early check.** A session is old (rule 3 fails) when it was issued
+   and expired more than the grace before the newest event. A session
+   cannot expire before it was issued, so "issued before the cutoff" is a
+   necessary condition, and the `(org, issued_at)` index answers
+   `EXISTS (old session)` by reading at most the index range before the
+   cutoff. If there is none, the prune returns (`skipped: nothing_expired`).
+   The newest event comes from the same index and from the timeline rows'
+   time index. On SQLite both indexes already existed; on Postgres the
+   migration `20261227051500_session_prune_state.sql` adds
+   `sc_sessions (org_id, issued_at)` and `sc_timeline_rows (org_id,
+   occurred_at)`.
+2. **A growth gate.** After the first day the early check almost always
+   finds an old session, because rule 1 and 2 keep old sessions for good.
+   So the full pass runs only once the organisation has gained a quarter as
+   many sessions as the last full pass kept (`SessionPruneOptions.Growth`,
+   0.25 from the CLI; `skipped: too_soon` otherwise). SQLite counts the
+   sessions added by the rowid high-water mark recorded after the last
+   pass's deletes; Postgres compares the organisation's session count with
+   the count the last pass kept. Both are kept in a new table,
+   `sc_session_prune`. SQLite's high-water mark is the table's, not the
+   organisation's, so other organisations' sessions advance it too: that
+   can only bring a full pass sooner, never later, and a per-organisation
+   count would walk the organisation's index entries on every run.
+   `db prune` deletes every `sc_session_prune` row (in its own transaction,
+   after its own), because the sessions it deletes would skew the count:
+   on Postgres a dropped month lowers it and would hold the gate shut far
+   longer, and on SQLite deleting the highest rowids lowers the mark. Both
+   stores also run the full pass when the count is below what the last
+   pass left (a deletion they were not told about). The gate makes the
+   cost per ingested hour follow what
+   is new: a full pass costs about one grace window of sessions (what it
+   keeps), and it runs once per a quarter of that window's worth of new
+   sessions, so an hour costs about the same on a 1-day and on a 3-day
+   database. A run that adds nothing is never charged a full pass.
+3. **Reads outside the write lock.** The full pass reads, as before, the
+   distinct references of the stored changes, the recent sessions grouped
+   in SQL, and only the old sessions the planner could keep. SQLite reads
+   outside any write transaction; Postgres reads in one `REPEATABLE READ
+   READ ONLY` transaction, which takes no lock. The chained callers of
+   recent sessions (stored inline, one per session) are no longer all sent
+   to the process: only their access keys and session ARNs that some old
+   session carries are, plus the few callers that carry an Identity Center
+   sign-in, because the planner uses those seeds only to reach old
+   sessions.
+4. **Short delete batches.** The old sessions are deleted in issue-time
+   order, about 2,000 per write transaction (SQLite by rowid, Postgres by
+   issue-time slice and primary key, under the organisation's writer
+   lock). Every transaction first checks that the organisation's generation
+   is the one read before the reads. Every write batch that stores a change
+   or a session bumps it, so an unchanged generation means nothing was
+   stored since the plan was made, and every planned session is still
+   unused; a changed generation stops the deletes (`interrupted`), and the
+   next run plans again. A deleted session is always still old: the cutoff
+   only moves forward. An interrupted pass records nothing for the gate,
+   so the next run tries the full pass again and repeats its reads; a
+   writer that commits during every pass can starve the cleanup. Each
+   interruption is counted in `sc_session_prune.interrupted` (reset by a
+   finished pass) and reported as `consecutive_interrupted`, so a count
+   that keeps growing shows up in telemetry. Ingest runs write from one
+   process and prune at their end, so this needs a second writer
+   ingesting into the same organisation at the same time; deleting
+   without the check would risk removing a session a just-stored change
+   uses, so the check stays and the counter makes the cost visible.
+
+**What "old" means.** Rule 3 used to read "expired less than the grace
+before the newest event". It now also keeps a session issued less than the
+grace before the newest event. The two differ only for a session whose
+recorded expiry is earlier than its issue time, which a well-formed trail
+never has; such a session is now kept one grace window longer. The
+in-memory store (`store.SessionRecent`) and both SQL stores use the same
+definition, and the shared store tests compare them.
+
+**Correctness.** The rules and the planner are unchanged, so the sessions a
+full pass keeps are the ones it kept before. The gate only postpones
+deletes: a session kept by rule 1, 2 or 3 at any moment is never deleted
+while it is, because every full pass applies all four rules to everything
+stored. The shared store tests (Memory, JSONL, SQLite, Postgres) add: a
+four-day steady state fed one hour at a time with the gate on, with role
+chains, changes naming a session by ARN, an Identity Center sign-in and
+late files (a day-old change arriving with its session and that session's
+parent); every needed and every recent session must survive every hour,
+and a final full pass must leave exactly what pruning in full every hour
+leaves. A random-graph test (40 seeds, delete batches of 3) checks the SQL
+stores against the in-memory store with chained callers, ARNs and sign-ins
+in recent sessions. Others store a change, or only a session assumed with
+an old session's key, between the reads and the deletes (before the first
+delete transaction and between two) and check the prune stops before
+deleting a session the write made needed. Another checks that a gated
+prune after `db prune` runs its full pass. Failure-path tests check that
+every step reports a failing read or write.
+
+**Not chosen.**
+
+- *Run on event time* (for example once per 24 hours of newest event): a
+  backfill that reads newest day first never moves the newest event, so it
+  would never prune, and sessions would pile up run after run.
+- *Fully incremental* (look only at what is new or newly expired): rules 1
+  and 2 need reverse lookups, from a session to the changes and the
+  sessions that name it, that no index serves, and a session's status
+  changes when a later change references it or a chain above it is kept.
+  An exact incremental prune would need a reference index written on the
+  ingest path; the gate gives the same steady-state cost without it.
+- *One long transaction* (as before): it held the writer lock for the
+  whole prune, so a concurrent ingest waited minutes.
+
+**Measurements.** The harness is `TestPruneScale` in
+`internal/sqlitestore/sessionprune_scale_test.go` and
+`internal/pgstore/sessionprune_scale_test.go`, skipped unless its variable
+is set. It builds the database with bulk SQL (synthetic: account
+111111111111, 300 roles, one session in five chained from another, one in
+fifty used by ten changes), then times the prune at the end of an ingest:
+
+- `nothing-expired`: one day of sessions, so nothing can be deleted.
+- `steady-1day`: the window a database holds after hourly prunes (26 hours of
+  sessions) and one day of changes, then the next hour added and pruned
+  again: what every hourly ingest pays.
+- `steady-3day`: the same, plus two earlier days of changes and the sessions
+  they use.
+
+"Before" is origin/main `12ca9a3` with the same harness files. Every run
+went one after another on one machine (AMD Ryzen 7 8845HS, 16 threads,
+28 GB, Linux 6.1, go1.27.4, `GOMAXPROCS=4`), SQLite files on an NVMe disk,
+Postgres 15 in Docker (`-c fsync=off`). Commands:
+
+```
+SIMPLE_CHANGE_PRUNE_SCALE=5000000,1000000 SIMPLE_CHANGE_PRUNE_SCALE_DIR=<dir> \
+  [SIMPLE_CHANGE_PRUNE_SCALE_GROWTH=0.25] go test -run 'TestPruneScale$' -v -timeout 6h ./internal/sqlitestore/
+SIMPLE_CHANGE_TEST_DATABASE_URL=<url> SIMPLE_CHANGE_PRUNE_SCALE_PG=500000,100000 \
+  [SIMPLE_CHANGE_PRUNE_SCALE_GROWTH=0.25] go test -run 'TestPruneScale$' -v -timeout 6h ./internal/pgstore/
+```
+
+SQLite, 5 million sessions a day, 1 million changes a day (prune time, and
+for "after" the split into reads and deletes):
+
+| Scenario | Stored | Before | After, full pass | After, gated (0.25) |
+|---|---|---:|---:|---:|
+| nothing-expired | 5.0 M sessions, 1.0 M changes | 25.7 s | 0.003 s (skipped) | 0.003 s |
+| steady-1day, first prune | 5.4 M, 1.1 M | 75.1 s | 26.7 s (reads 19.6 s, deletes 7.1 s in 101 transactions) | 25.9 s (full pass) |
+| steady-1day, next hour | 5.5 M, 1.1 M | 84.4 s | 25.6 s | 0.0002 s (skipped) |
+| steady-3day, first prune | 5.6 M, 3.1 M | 917.5 s | 35.5 s (29.3 s, 6.2 s) | 36.6 s (full pass) |
+| steady-3day, next hour | 5.7 M, 3.1 M | 918.3 s | 37.1 s | 0.0003 s (skipped) |
+
+Every pass deleted as many sessions before as after (173,772, then
+160,429; which ones is what the random-graph and steady-state tests check).
+Peak RSS of the harness process by the end of the scenario (one process
+runs the scenarios in order, builds included): 1.99 GB before and 1.24 GB
+after by the end of steady-1day, 2.31 GB and 1.66 GB by the end of
+steady-3day.
+
+With the gate, a full pass runs after about a quarter of a day's sessions,
+so at this rate about every six hours: about 4.4 s per ingested hour on the
+1-day database and 6.1 s on the 3-day one, against 84 s and 918 s before.
+The 15 minutes before were mostly one query: the lookup of old sessions by
+session ARN matched every old session against an automatic index on the
+ARN prefix alone, comparing it with every ARN of its role; the list now
+drives the join, one ARN-index lookup per ARN. The full pass still grows
+with stored changes (it reads every change's distinct references): 26.7 s
+with one day of changes, 35.5 s with three.
+
+Postgres, 500,000 sessions a day, 100,000 changes a day:
+
+| Scenario | Before | After, full pass | After, gated (0.25) |
+|---|---:|---:|---:|
+| nothing-expired | 1.92 s | 0.002 s (skipped) | |
+| steady-1day, first prune | 3.81 s | 3.34 s (reads 3.27 s, deletes 0.07 s in 11 transactions) | 3.37 s |
+| steady-1day, next hour | 2.41 s | 3.45 s | 0.055 s (skipped) |
+| steady-3day, first prune | 2.88 s | 4.19 s | 4.82 s |
+| steady-3day, next hour | 3.08 s | 3.59 s | 0.032 s (skipped) |
+
+On Postgres a full pass costs about what it did (it was not the slow part
+at this size), now without holding the organisation's writer lock for its
+reads; the gains are the early check and the gate. The gate's check counts
+the organisation's sessions, so it grows with them: 32 to 55 ms at half a
+million.
+
 ### Telemetry
 
 `store.session_prune`: `before`, `pruned`, `kept`, `kept_recent`,
 `kept_referenced`, `kept_sso`, `kept_chain`, `kept_roles`,
-`grace_seconds`, `duration_us`. Stderr gets one line with the same counts.
+`grace_seconds`, `duration_us`, and since 2026-12-27
+`skipped_nothing_expired` and `skipped_too_soon` (1 when the run skipped the
+full pass for that reason; `before` is then 0), `interrupted`,
+`consecutive_interrupted`, `read_us`,
+`delete_us` and `delete_batches`. Stderr gets one line with the same counts;
+while the prune runs, the progress line reads `cleaning up sessions…` with
+the time spent, and it ends with what the prune did and how long it took.
 
 ### JSONL size limit
 

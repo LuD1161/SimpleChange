@@ -32,6 +32,13 @@ type Progress struct {
 	stop     chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
+
+	// phase, when set, is a step after the records were read (the session
+	// cleanup): the loop prints it and how long it has run instead of a
+	// rate that would read 0 rec/s and look like a hang.
+	mu         sync.Mutex
+	phase      string
+	phaseStart time.Time
 }
 
 // DefaultProgressInterval is how often progress prints when NewProgress is
@@ -67,6 +74,9 @@ func (p *Progress) loop() {
 		case <-p.stop:
 			return
 		case now := <-t.C:
+			if p.printPhase(now) {
+				continue
+			}
 			files, records := p.src.Stats()
 			dt := now.Sub(last).Seconds()
 			var rate float64
@@ -107,6 +117,56 @@ func (p *Progress) print(now time.Time, files int64, records uint64, rate float6
 		b = append(b, '\n')
 	}
 	_, _ = p.w.Write(b)
+}
+
+// Phase marks the start of a step that reads no records, such as the
+// session cleanup at the end of an ingest: until the returned function is
+// called, each tick prints "simple-change: <label>… <elapsed>" in place of
+// the rate. The returned function ends the phase and prints
+// "simple-change: <label>: <outcome>, <time>" (outcome may be empty). A nil
+// Progress does nothing, so callers need not check whether progress is on.
+func (p *Progress) Phase(label string) func(outcome string) {
+	if p == nil {
+		return func(string) {}
+	}
+	p.mu.Lock()
+	p.phase, p.phaseStart = label, p.now()
+	start := p.phaseStart
+	p.mu.Unlock()
+	return func(outcome string) {
+		// Under the lock, so no tick prints the phase after its end line.
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.phase = ""
+		took := p.now().Sub(start)
+		if outcome != "" {
+			outcome += ", "
+		}
+		_, _ = fmt.Fprintf(p.w, "simple-change: %s: %stook %s\n", label, outcome, roundDuration(took))
+	}
+}
+
+// printPhase prints the running phase, if any, and reports whether it did.
+func (p *Progress) printPhase(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.phase == "" {
+		return false
+	}
+	_, _ = fmt.Fprintf(p.w, "simple-change: %s… %s\n", p.phase, now.Sub(p.phaseStart).Round(time.Second))
+	return true
+}
+
+// roundDuration keeps a short step readable: milliseconds under a second,
+// tenths under a minute, whole seconds above.
+func roundDuration(d time.Duration) time.Duration {
+	switch {
+	case d < time.Second:
+		return d.Round(time.Millisecond)
+	case d < time.Minute:
+		return d.Round(100 * time.Millisecond)
+	}
+	return d.Round(time.Second)
 }
 
 // eta estimates the time left from the share of files done. It is a rough

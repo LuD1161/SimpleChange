@@ -237,6 +237,12 @@ func (m *Memory) Prune(_ context.Context, start time.Time, apply bool) (PruneRes
 	if !apply {
 		return res, nil
 	}
+	// The session prune's growth gate counts from its last full pass; the
+	// sessions deleted here would skew that count, so the next session
+	// prune runs its full pass (ADR-0015).
+	for _, t := range m.sessions {
+		t.pruned = false
+	}
 	for _, k := range oldRows {
 		m.drop(k)
 		ek := k.EventKey

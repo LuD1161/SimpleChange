@@ -137,6 +137,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, org, iv.Source, iv.Tenant, iv.Region, iv.Ev
 		return res, err
 	}
 	res.Applied = true
+	if err := d.resetSessionPruneGate(ctx); err != nil {
+		return res, err
+	}
 	if err := d.vacuum(ctx); err != nil {
 		return res, err
 	}

@@ -31,6 +31,24 @@ import (
 // DefaultSessionGrace is SessionPruneOptions.Grace's default.
 const DefaultSessionGrace = 24 * time.Hour
 
+// DefaultSessionPruneGrowth is the SessionPruneOptions.Growth that ingest
+// and backfill use: a full pass runs once the org has gained a quarter as
+// many sessions as the last full pass left, so its cost is spread over the
+// sessions added since, and the session table stays within about a quarter
+// of its pruned size (docs/adr/0015-prune-unused-sessions.md, "Cost").
+const DefaultSessionPruneGrowth = 0.25
+
+// Why a prune returned without reading the org's changes and sessions
+// (SessionPruneStats.Skipped).
+const (
+	// PruneSkippedNothingExpired: no session expired more than the grace
+	// before the newest event, so no session can be deleted.
+	PruneSkippedNothingExpired = "nothing_expired"
+	// PruneSkippedTooSoon: the org gained fewer sessions since the last
+	// full pass than SessionPruneOptions.Growth asks for.
+	PruneSkippedTooSoon = "too_soon"
+)
+
 // SessionPruneOptions tunes PruneSessions.
 type SessionPruneOptions struct {
 	// Grace is how long after a session expired, measured back from the
@@ -40,6 +58,12 @@ type SessionPruneOptions struct {
 	Grace time.Duration
 	// DryRun counts without deleting.
 	DryRun bool
+	// Growth, when positive, skips the full pass until the org has gained
+	// at least Growth times as many sessions as the last full pass left
+	// (the first pass always runs). Deleting later never deletes anything
+	// the rules keep: an unused session only stays longer. Zero runs the
+	// full pass every time.
+	Growth float64
 }
 
 // SessionPruneStats counts what PruneSessions kept and deleted. Each kept
@@ -54,6 +78,28 @@ type SessionPruneStats struct {
 	KeptChain      int       `json:"kept_chain"`      // rule 2
 	KeptRoles      int       `json:"kept_roles"`      // rule 4
 	Newest         time.Time `json:"newest"`          // the newest event time the grace is measured from
+	// Skipped is set (PruneSkippedNothingExpired, PruneSkippedTooSoon) when
+	// the prune returned before its full pass; the counts are then zero.
+	Skipped string `json:"skipped,omitempty"`
+	// Interrupted is set when another writer changed the org's data while
+	// the prune deleted; Pruned then counts what was deleted before it
+	// stopped, and the next prune plans again.
+	Interrupted bool `json:"interrupted,omitempty"`
+	// ConsecutiveInterrupted is, when Interrupted, how many full passes in
+	// a row (this one included) another writer has stopped; a SQL store
+	// keeps the count, and a finished pass sets it back to zero.
+	ConsecutiveInterrupted int `json:"consecutive_interrupted,omitempty"`
+	// Timing is where a SQL store's full pass spent its time; zero for the
+	// in-memory store and for a skipped prune.
+	Timing PruneTiming `json:"timing"`
+}
+
+// PruneTiming splits a full pass: the reads that plan it, outside any
+// write transaction, and the delete transactions.
+type PruneTiming struct {
+	Read    time.Duration `json:"read"`
+	Delete  time.Duration `json:"delete"`
+	Batches int           `json:"batches"` // delete transactions committed
 }
 
 // Kept is the number of sessions left.
@@ -104,9 +150,14 @@ func SessionExpiry(s *timeline.Session) time.Time {
 }
 
 // SessionRecent reports whether s is kept by rule 3 for the newest event
-// time and grace.
+// time and grace: it did not both start and expire more than the grace
+// before the newest event. Credentials cannot expire before they were
+// issued, so this is the expiry test alone; also asking for the issue time
+// lets the stores find the sessions that are not recent through their
+// issue-time index.
 func SessionRecent(s *timeline.Session, newest time.Time, grace time.Duration) bool {
-	return !SessionExpiry(s).Before(newest.Add(-grace))
+	cutoff := newest.Add(-grace)
+	return !s.IssuedAt.Before(cutoff) || !SessionExpiry(s).Before(cutoff)
 }
 
 // SessionRoleKey names the (kind, role, provider) a session counts toward
@@ -216,20 +267,39 @@ func (m *Memory) PruneSessions(_ context.Context, org string, o SessionPruneOpti
 	if t == nil {
 		return st, nil
 	}
-	st.Before = len(t.byEvent)
-	refs := NewSessionRefs()
 	for _, r := range m.rows {
-		if r.OrgID != org {
-			continue
-		}
-		refs.AddActor(&r.Actor)
-		if r.OccurredAt.After(st.Newest) {
+		if r.OrgID == org && r.OccurredAt.After(st.Newest) {
 			st.Newest = r.OccurredAt
 		}
 	}
 	for _, s := range t.byEvent {
 		if s.IssuedAt.After(st.Newest) {
 			st.Newest = s.IssuedAt
+		}
+	}
+	// The same early returns as the SQL stores: nothing old enough to
+	// delete, or too few sessions added since the last full pass.
+	anyOld := false
+	for _, s := range t.byEvent {
+		// Not recent: what the SQL stores' early check finds by issue time.
+		if !SessionRecent(s, st.Newest, o.Grace) {
+			anyOld = true
+			break
+		}
+	}
+	if !anyOld {
+		st.Skipped = PruneSkippedNothingExpired
+		return st, nil
+	}
+	if o.Growth > 0 && t.pruned && float64(len(t.byEvent)-t.keptAtPrune) < o.Growth*float64(t.keptAtPrune) {
+		st.Skipped = PruneSkippedTooSoon
+		return st, nil
+	}
+	st.Before = len(t.byEvent)
+	refs := NewSessionRefs()
+	for _, r := range m.rows {
+		if r.OrgID == org {
+			refs.AddActor(&r.Actor)
 		}
 	}
 	seeds := NewSessionRefs()
@@ -257,5 +327,6 @@ func (m *Memory) PruneSessions(_ context.Context, org string, o SessionPruneOpti
 			delete(t.byEvent, sessionKey{s.Tenant, s.EventID})
 		}
 	}
+	t.pruned, t.keptAtPrune = true, len(t.byEvent)
 	return st, nil
 }
