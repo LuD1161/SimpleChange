@@ -16,10 +16,11 @@ import (
 // unique, so a hit names the record that leaked it.
 func plantedSecret(n int) string { return fmt.Sprintf("plantedS%02dQ7vXk2Lm9", n) }
 
-// secretShapeRecords writes 20 synthetic records holding 21 unique secrets
+// secretShapeRecords writes 22 synthetic records holding 23 unique secrets
 // where AWS APIs carry them: free text (a command's script, a workflow's
 // JSON input), a generic map of environment variables, snake_case key
-// names, a tag whose key names a secret, and the request and response
+// names, a tag whose key names a secret, EC2 user data in both of
+// ModifyInstanceAttribute's request forms, and the request and response
 // fields of secrets, passwords, keys and tokens across services. It
 // returns the --in arguments and every record's event id.
 func secretShapeRecords(t *testing.T, dir string) ([]string, []string) {
@@ -46,6 +47,8 @@ func secretShapeRecords(t *testing.T, dir string) ([]string, []string) {
 		{"glue.amazonaws.com", "CreateConnection", `"requestParameters":{"connectionInput":{"name":"example-conn","connectionType":"JDBC","connectionProperties":{"USERNAME":"app","PASSWORD":"` + s(19) + `"}}}`},
 		{"cloudformation.amazonaws.com", "CreateStack", `"requestParameters":{"stackName":"example-stack","parameters":[{"parameterKey":"DbPassword","parameterValue":"` + s(20) + `"},{"parameterKey":"Env","parameterValue":"prod"}]},"responseElements":{"stackId":"arn:aws:cloudformation:us-east-1:111111111111:stack/example-stack/00000000-0000-4000-8000-000000000020"}`},
 		{"amplify.amazonaws.com", "CreateApp", `"requestParameters":{"name":"example-app-2","repository":"https://example.com/repo","accessToken":"` + s(21) + `"}`},
+		{"ec2.amazonaws.com", "ModifyInstanceAttribute", `"requestParameters":{"instanceId":"i-0example0000001","attribute":"userData","value":"` + s(22) + `"},"responseElements":{"_return":true}`},
+		{"ec2.amazonaws.com", "ModifyInstanceAttribute", `"requestParameters":{"instanceId":"i-0example0000001","userData":{"value":"` + s(23) + `"}},"responseElements":{"_return":true}`},
 	}
 	var args, ids []string
 	for i, r := range recs {
@@ -64,10 +67,13 @@ func secretShapeRecords(t *testing.T, dir string) ([]string, []string) {
 	return args, ids
 }
 
+// plantedSecrets is how many secrets secretShapeRecords plants.
+const plantedSecrets = 23
+
 // leaked names the planted secrets text holds.
 func leaked(text string) []string {
 	var out []string
-	for n := 1; n <= 21; n++ {
+	for n := 1; n <= plantedSecrets; n++ {
 		if strings.Contains(text, plantedSecret(n)) {
 			out = append(out, plantedSecret(n))
 		}
@@ -75,7 +81,7 @@ func leaked(text string) []string {
 	return out
 }
 
-// None of the 21 secrets reaches any table of the default SQLite store, the
+// None of the 23 secrets reaches any table of the default SQLite store, the
 // telemetry, an export, the attribution output, or any way of reading a
 // stored record back; the records are still kept, with what is not secret.
 func TestSecretShapesNotPersistedSQLite(t *testing.T) {

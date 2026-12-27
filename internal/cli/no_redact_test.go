@@ -46,7 +46,7 @@ func countWhere(t *testing.T, dir, query string) int {
 // raw copies, each marked unredacted; the run warns and says so in its
 // telemetry, and timeline raw says so. Reading the same input again with
 // redaction on replaces every row and copy: the secrets and the markers
-// are gone. Copy mode keeps every record whole, so all 21 secrets are in
+// are gone. Copy mode keeps every record whole, so every planted secret is in
 // the store; TestNoRedactPointerReadsBackAsLogged covers pointer mode.
 func TestNoRedactStoresSecretsVerbatim(t *testing.T) {
 	dir := t.TempDir()
@@ -60,8 +60,8 @@ func TestNoRedactStoresSecretsVerbatim(t *testing.T) {
 	if !strings.Contains(r.stderr, "WARNING: redaction is off") {
 		t.Errorf("no warning on stderr: %s", r.stderr)
 	}
-	if got := leaked(storeDump(t, dir)); len(got) != 21 {
-		t.Errorf("the store holds %d of the 21 secrets verbatim: %v", len(got), got)
+	if got := leaked(storeDump(t, dir)); len(got) != plantedSecrets {
+		t.Errorf("the store holds %d of the %d secrets verbatim: %v", len(got), plantedSecrets, got)
 	}
 	// No fingerprint is computed, so no key file is created for one.
 	if _, err := os.Stat(filepath.Join(dir, "fingerprint.key")); !os.IsNotExist(err) {
@@ -127,8 +127,8 @@ func TestNoRedactConfigKey(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.stderr, "WARNING: redaction is off") {
 		t.Fatalf("ingest: %d %s", r.code, r.stderr)
 	}
-	if got := leaked(storeDump(t, dir)); len(got) != 21 {
-		t.Errorf("the store holds %d of the 21 secrets verbatim", len(got))
+	if got := leaked(storeDump(t, dir)); len(got) != plantedSecrets {
+		t.Errorf("the store holds %d of the %d secrets verbatim", len(got), plantedSecrets)
 	}
 	if err := os.WriteFile(cfg, []byte(`{"redaction": {"disabled": "yes"}}`), 0o600); err != nil {
 		t.Fatal(err)

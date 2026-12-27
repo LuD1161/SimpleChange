@@ -21,7 +21,7 @@
     "changes": 2
   },
   "attribution_engine": "attrib",
-  "rules_version": "aws.cloudtrail/v21+dcda3171d845",
+  "rules_version": "aws.cloudtrail/v22+6c257d4fb8b7",
   "read_from": "2026-10-13T09:00:00Z",
   "read_to": "2026-10-29T14:04:01Z",
   "read_seconds": 1209600
