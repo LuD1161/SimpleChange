@@ -224,6 +224,7 @@ func (e *Engine) Attribute(in Input) Result {
 		e.tel.ChainHops.Add(uint64(w.hops))
 		e.tel.SessionJoins.Add(uint64(w.joins))
 		e.tel.SessionMisses.Add(uint64(w.misses))
+		e.tel.SessionRoleMismatches.Add(uint64(w.roleMismatches))
 		e.tel.SessionARNJoins.Add(uint64(w.arnJoins))
 		e.tel.SessionARNAgreed.Add(uint64(w.arnAgreed))
 		e.tel.SessionARNAmbiguous.Add(uint64(w.arnAmbiguous))
@@ -331,7 +332,8 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 	case "IAMUser":
 		return e.iamUser(firstNonEmpty(a.SourceIdentity, a.IssuerARN), "")
 	}
-	if s, ok := e.session(a.AccessKeyID, at); ok {
+	s, ok, other := e.session(a.AccessKeyID, a.IssuerARN, at)
+	if ok {
 		r := e.fromSession(a, s, depth)
 		r.walk.joins++
 		if n := lateNote(&s, at); n != "" {
@@ -344,8 +346,30 @@ func (e *Engine) actor(a *timeline.Actor, at time.Time, depth int) Result {
 		r.walk.misses++
 	}
 	if !r.Attributed() && a.Type == "AssumedRole" && strings.Contains(a.SourceIdentity, ":assumed-role/") {
-		return e.sessionByARN(a, at, depth, r)
+		r = e.sessionByARN(a, at, depth, r)
 	}
+	if other != nil {
+		r = otherRoleNote(r, a, other)
+	}
+	return r
+}
+
+// otherRoleNote explains, on the result for a call whose access key was
+// issued only to sessions of another role, why the key was not joined. The
+// miss wording the other rules use ("no session ... was read") is narrowed
+// to the call's role, since a session for the key was read.
+func otherRoleNote(r Result, a *timeline.Actor, s *timeline.Session) Result {
+	r.walk.roleMismatches++
+	ev := make([]string, 0, len(r.Evidence)+1)
+	ev = append(ev, fmt.Sprintf("access key %s was also issued by %s (event %s, %s) for the role %s, but the call was made by the role %s; "+
+		"an access key ID can appear again on a later, unrelated session, so the call is not joined to that session",
+		s.AccessKeyID, stsCall[s.Kind], s.EventID, s.IssuedAt.UTC().Format(time.RFC3339), s.RoleARN, a.IssuerARN))
+	for _, x := range r.Evidence {
+		x = strings.Replace(x, "no session that issued access key "+a.AccessKeyID+" was read", "no session of the call's role that issued access key "+a.AccessKeyID+" was read", 1)
+		x = strings.Replace(x, "no AssumeRole record for access key "+a.AccessKeyID+" was read", "no AssumeRole record of the call's role for access key "+a.AccessKeyID+" was read", 1)
+		ev = append(ev, x)
+	}
+	r.Evidence = ev
 	return r
 }
 
@@ -534,36 +558,78 @@ func (e *Engine) iamUser(arn, via string) Result {
 	return unattributed(ReasonIAMUserNoOwner, append(ev, "IAM user "+arn+" has no owner or email tag that names a person")...)
 }
 
-// session returns the session that issued key. STS access key ids are
-// unique, so a key names one session: the call must not precede the issue
-// (beyond clock skew), and when several records claim the key the latest
-// issued before the call wins. A call after the session's expiration is
-// still joined, with a note in the evidence (lateNote): AWS refuses expired
-// credentials, so such a record points at a clock or data problem, not at
-// another caller.
+// session returns the session that issued key for a call made by the role
+// issuer at time at. The call must not precede the issue (beyond clock
+// skew), and when several records claim the key the latest issued before
+// the call wins.
+//
+// An AWS access key ID can appear again on a later, unrelated session, so
+// the key alone does not name one session. A session that assumed a role
+// other than issuer (the call's sessionIssuer) did not sign the call and is
+// set aside before the latest is chosen; the newest one set aside is
+// returned as other, for the evidence, when no session is left. Sessions
+// that assume no role (GetSessionToken, GetFederationToken) and calls with
+// no issuer are not checked. A call after its session's expiration by the
+// same role is still joined, with a note in the evidence (lateNote): AWS
+// refuses expired credentials, so such a record points at a clock or data
+// problem.
 //
 // The lookup first asks for the sessions that could have signed the call
-// (issued within MaxSessionLifetime plus skew before it); only when there
-// are none does it ask again with no lower bound, to find an expired
+// (issued within MaxSessionLifetime plus skew before it); only when none of
+// those is left does it ask again with no lower bound, to find an expired
 // session. Any session in the first window is later than every session
 // outside it, so the answer is the same as one unbounded lookup.
-func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
+func (e *Engine) session(key, issuer string, at time.Time) (s timeline.Session, ok bool, other *timeline.Session) {
 	if key == "" {
-		return timeline.Session{}, false
+		return timeline.Session{}, false, nil
 	}
 	to := at.Add(sessionSkew)
-	cands := e.lookupSessions(key, at.Add(-store.MaxSessionLifetime-sessionSkew), to, false)
-	if len(cands) == 0 {
-		cands = e.lookupSessions(key, time.Time{}, to, true)
+	s, ok, other = latestOfRole(e.lookupSessions(key, at.Add(-store.MaxSessionLifetime-sessionSkew), to, false), issuer)
+	if ok {
+		return s, true, nil
 	}
-	var best timeline.Session
-	found := false
+	s, ok, older := latestOfRole(e.lookupSessions(key, time.Time{}, to, true), issuer)
+	if ok {
+		return s, true, nil
+	}
+	if other == nil {
+		other = older
+	}
+	return timeline.Session{}, false, other
+}
+
+// latestOfRole picks the latest session in cands that assumed issuer (see
+// sameRole), and returns the latest of the others as other.
+func latestOfRole(cands []timeline.Session, issuer string) (best timeline.Session, found bool, other *timeline.Session) {
 	for i := range cands {
-		if !found || cands[i].IssuedAt.After(best.IssuedAt) {
-			best, found = cands[i], true
+		c := &cands[i]
+		if !sameRole(c.RoleARN, issuer) {
+			if other == nil || c.IssuedAt.After(other.IssuedAt) {
+				other = c
+			}
+			continue
+		}
+		if !found || c.IssuedAt.After(best.IssuedAt) {
+			best, found = *c, true
 		}
 	}
-	return best, found
+	return best, found, other
+}
+
+// sameRole reports whether a session that assumed role could have signed a
+// call whose sessionIssuer is issuer. Either side empty means there is
+// nothing to compare (a session that assumes no role, or a record without
+// a session issuer), so it is not a mismatch. Role names are unique within
+// an account regardless of case, and an AssumeRole request may name the
+// role without its path, so the account and the role name decide, without
+// case or path.
+func sameRole(role, issuer string) bool {
+	if role == "" || issuer == "" || strings.EqualFold(role, issuer) {
+		return true
+	}
+	r, _, okR := entitykey.SplitIAMPath(role)
+	i, _, okI := entitykey.SplitIAMPath(issuer)
+	return okR && okI && strings.EqualFold(r, i)
 }
 
 // serviceAccountSubject starts the token subject of a Kubernetes service
@@ -585,7 +651,7 @@ func (e *Engine) ServiceAccount(a *timeline.Actor, at time.Time) string {
 	if a.Type != "AssumedRole" || !e.podRoles[a.IssuerARN] {
 		return ""
 	}
-	s, ok := e.session(a.AccessKeyID, at)
+	s, ok, _ := e.session(a.AccessKeyID, a.IssuerARN, at)
 	if !ok || s.Kind != timeline.SessionWebIdentity || s.Provider == "" || lateNote(&s, at) != "" {
 		return ""
 	}

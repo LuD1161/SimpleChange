@@ -36,7 +36,7 @@ func TestOutOfOrder(t *testing.T) {
 		t.Fatalf("after: %+v", after)
 	}
 	// A call dated before the session was issued is not joined; one dated
-	// after it expired is, with a note (key ids are unique).
+	// after it expired is, with a note, when the session's role is the call's.
 	early := in
 	early.OccurredAt = t0.Add(-time.Hour)
 	if r := New(Options{Sessions: []timeline.Session{ghSession("ASIAEXAMPLE1", "repo:o/r:ref:x")}}).Attribute(early); r.Rule != RuleCIRole {

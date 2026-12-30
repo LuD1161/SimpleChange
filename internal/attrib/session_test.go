@@ -56,20 +56,20 @@ func TestSessionWindow(t *testing.T) {
 		{"ASIAEXAMPLENONE", "", false},
 	}
 	for _, c := range cases {
-		s, ok := byStore.session(c.key, at)
+		s, ok, _ := byStore.session(c.key, "", at)
 		if ok != (c.want != "") || s.EventID != c.want {
 			t.Errorf("%s: got %q %v, want %q", c.key, s.EventID, ok, c.want)
 		}
 		if ok && (lateNote(&s, at) != "") != c.late {
 			t.Errorf("%s: late note %q", c.key, lateNote(&s, at))
 		}
-		s2, ok2 := bySlice.session(c.key, at)
+		s2, ok2, _ := bySlice.session(c.key, "", at)
 		if ok2 != ok || !reflect.DeepEqual(s, s2) {
 			t.Errorf("%s: store engine %+v, slice engine %+v", c.key, s, s2)
 		}
 	}
 	// A call just inside the skew before the issue still joins.
-	if s, ok := byStore.session("ASIAEXAMPLEFUTURE", t0.Add(100*time.Hour-sessionSkew)); !ok || s.EventID != "future" {
+	if s, ok, _ := byStore.session("ASIAEXAMPLEFUTURE", "", t0.Add(100*time.Hour-sessionSkew)); !ok || s.EventID != "future" {
 		t.Error("skew not allowed for")
 	}
 	if !byStore.ciRoles["arn:aws:iam::111111111111:role/ci"] || len(byStore.ciRoles) != 1 {

@@ -40,7 +40,10 @@ type Telemetry struct {
 	PlannedInCode  atomic.Uint64 // writes by CI to resources managed in code
 	SessionJoins   atomic.Uint64 // access keys joined to the STS call that issued them
 	SessionMisses  atomic.Uint64 // access keys looked up with no issuing STS call read
-	ChainHops      atomic.Uint64 // session hops walked back to an earlier caller
+	// SessionRoleMismatches counts calls whose access key was found only on
+	// sessions of another role, which are not joined (see Engine.session).
+	SessionRoleMismatches atomic.Uint64
+	ChainHops             atomic.Uint64 // session hops walked back to an earlier caller
 	// SessionARNLookups counts fallback lookups by session ARN (made when
 	// no session issued a role session's access key and no other rule named
 	// an actor); SessionARNJoins the calls joined to the one session with
@@ -166,7 +169,7 @@ func (t *Telemetry) Snapshot() map[string]map[string]uint64 {
 			"clickops_medium":  t.ClickOpsMedium.Load(),
 			"clickops_on_code": t.ClickOpsOnCode.Load(), "managed_unknown": t.ManagedUnknown.Load(),
 			"planned_in_code": t.PlannedInCode.Load(), "session_joins": t.SessionJoins.Load(),
-			"session_misses": t.SessionMisses.Load(), "chain_hops": t.ChainHops.Load(),
+			"session_misses": t.SessionMisses.Load(), "session_role_mismatches": t.SessionRoleMismatches.Load(), "chain_hops": t.ChainHops.Load(),
 			"session_arn_lookups": t.SessionARNLookups.Load(), "session_arn_joins": t.SessionARNJoins.Load(),
 			"session_arn_agreed": t.SessionARNAgreed.Load(), "session_arn_ambiguous": t.SessionARNAmbiguous.Load(),
 			"session_lookups": t.SessionLookups.Load(), "session_lookup_rows": t.SessionLookupRows.Load(),
@@ -206,13 +209,14 @@ func TelemetryFields() [][2]string {
 		{"attribution.totals.planned_in_code", "Writes by CI to resources in Terraform state."},
 		{"attribution.totals.session_joins", "Access keys joined to the STS call that issued them."},
 		{"attribution.totals.session_misses", "Access keys looked up whose issuing STS call was not read (outside the window, or not yet delivered)."},
+		{"attribution.totals.session_role_mismatches", "Of session_misses, calls whose access key was found only on sessions that assumed a different role than the one that made the call. An access key ID can appear again on a later, unrelated session, so those sessions are not joined; the evidence names the one set aside."},
 		{"attribution.totals.chain_hops", "Session hops walked back to an earlier caller (AssumeRole, GetFederationToken)."},
 		{"attribution.totals.session_arn_lookups", "Fallback lookups by session ARN (store.SessionsByARN): made for a role session whose access key no stored session issued, when no other rule named an actor."},
 		{"attribution.totals.session_arn_joins", "Of those, calls joined to the only session with their exact ARN valid at their time (rule session_arn_match, at most low)."},
 		{"attribution.totals.session_arn_agreed", "Calls more than one session with their exact ARN could have signed, all attributed to the same actor: named under rule session_arn_agree, at most low."},
 		{"attribution.totals.session_arn_ambiguous", "Calls left unattributed because more than one session with their ARN could have been valid and they do not all lead to the same actor (reason ambiguous_session_arn)."},
 		{"attribution.totals.session_lookups", "Session lookups by access key and issue-time window (store.SessionsByKey): sessions are read per access key as events are attributed, never loaded whole. Includes one lookup per Identity Center session for its management-account sign-in."},
-		{"attribution.totals.session_lookup_rows", "Sessions those lookups returned (STS access key ids are unique, so about one per lookup that finds its session)."},
+		{"attribution.totals.session_lookup_rows", "Sessions those lookups returned (about one per lookup that finds its session; an access key ID can appear again on a later, unrelated session, so sometimes more)."},
 		{"attribution.totals.session_lookups_unbounded", "Of session_lookups, second lookups with no lower time bound, made when no session issued within 36 hours before the call was found (to join an expired session, or to confirm a miss)."},
 		{"attribution.totals.session_lookup_errors", "Session lookups that failed; the command then fails."},
 		{"attribution.totals.session_lookup_us_sum", "Total session lookup latency in microseconds (divide by session_lookups for the mean)."},

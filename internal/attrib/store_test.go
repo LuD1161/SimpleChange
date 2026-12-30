@@ -77,7 +77,7 @@ func TestOwnersAndStore(t *testing.T) {
 	if p, _, _ := eng.owners.Owner("arn:aws:iam::111111111111:user/old"); p != "old@example.com" {
 		t.Errorf("inventory owner %s", p)
 	}
-	if s, ok := eng.session("ASIAEXAMPLE", t0); !ok || s.EventID != "s" {
+	if s, ok, _ := eng.session("ASIAEXAMPLE", "", t0); !ok || s.EventID != "s" {
 		t.Error("sessions not loaded")
 	}
 	evs, err := AttributeStore(ctx, m, "o", eng)
@@ -110,7 +110,7 @@ func TestOwnersAndStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := eng.session("ASIAEXAMPLE", t0); ok || eng.Err() == nil {
+	if _, ok, _ := eng.session("ASIAEXAMPLE", "", t0); ok || eng.Err() == nil {
 		t.Error("lookup error not kept")
 	}
 	if tel.SessionLookupErrors.Load() == 0 {

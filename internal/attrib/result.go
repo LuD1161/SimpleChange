@@ -136,13 +136,14 @@ type Result struct {
 // on the result and reach telemetry once, for the result returned, so
 // candidates resolved and set aside (agreeingSessions) are not counted.
 type walkCounts struct {
-	hops, joins, misses, arnJoins, arnAgreed, arnAmbiguous int
+	hops, joins, misses, roleMismatches, arnJoins, arnAgreed, arnAmbiguous int
 }
 
 func (w *walkCounts) add(o walkCounts) {
 	w.hops += o.hops
 	w.joins += o.joins
 	w.misses += o.misses
+	w.roleMismatches += o.roleMismatches
 	w.arnJoins += o.arnJoins
 	w.arnAgreed += o.arnAgreed
 	w.arnAmbiguous += o.arnAmbiguous
