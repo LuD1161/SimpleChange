@@ -58,6 +58,8 @@ func TestInvalid(t *testing.T) {
 		`{"database":{"runtime_role":"x; DROP TABLE y"}}`:                                                     "runtime_role",
 		`{"retention":{"session_grace":"0s"}}`:                                                                "session_grace",
 		`{"retention":{"session_grace":"a day"}}`:                                                             "session_grace",
+		`{"retention":{"session_prune_min_expired":1}}`:                                                       "session_prune_min_expired",
+		`{"retention":{"session_prune_min_expired":-0.1}}`:                                                    "session_prune_min_expired",
 		`{"ignored_calls":{"add":[{"event_source":"states","event_name":"StartExecution"}]}}`:                 "event_source",
 		`{"ignored_calls":{"add":[{"event_source":"states.amazonaws.com","event_name":"Start Execution"}]}}`:  "event_name",
 		`{"ignored_calls":{"add":[{"event_source":"states.amazonaws.com","event_name":""}]}}`:                 "event_name",
@@ -71,7 +73,7 @@ func TestInvalid(t *testing.T) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
-	if len(Fields()) != 15 {
+	if len(Fields()) != 16 {
 		t.Error("fields")
 	}
 }
@@ -87,6 +89,18 @@ func TestSessionGrace(t *testing.T) {
 	c, err = Load(write(t, `{"retention":{"session_grace":"72h"}}`), true)
 	if err != nil || c.Retention.Grace() != 72*time.Hour {
 		t.Fatalf("72h: %v %v", c.Retention.Grace(), err)
+	}
+}
+
+func TestSessionPruneMinExpired(t *testing.T) {
+	if m := (Retention{}).MinExpired(); m != DefaultSessionPruneMinExpired {
+		t.Errorf("default: %v", m)
+	}
+	for body, want := range map[string]float64{Example: 0.1, `{"retention":{"session_prune_min_expired":0}}`: 0, `{"retention":{"session_prune_min_expired":0.25}}`: 0.25} {
+		c, err := Load(write(t, body), true)
+		if err != nil || c.Retention.MinExpired() != want {
+			t.Errorf("%s: %v %v, want %v", body, c.Retention.MinExpired(), err, want)
+		}
 	}
 }
 

@@ -38,6 +38,14 @@ const DefaultSessionGrace = 24 * time.Hour
 // of its pruned size (docs/adr/0015-prune-unused-sessions.md, "Cost").
 const DefaultSessionPruneGrowth = 0.25
 
+// DefaultSessionPruneMinExpired is the SessionPruneOptions.MinExpired that
+// ingest and backfill use. A full pass reads every stored change's
+// references and every recent session whatever it ends up deleting, so a
+// pass that can delete only a sliver costs nearly as much as one that
+// halves the table: it should wait until about a tenth of the org's
+// sessions can go (docs/adr/0015-prune-unused-sessions.md, "Few expired").
+const DefaultSessionPruneMinExpired = 0.10
+
 // Why a prune returned without reading the org's changes and sessions
 // (SessionPruneStats.Skipped).
 const (
@@ -47,6 +55,9 @@ const (
 	// PruneSkippedTooSoon: the org gained fewer sessions since the last
 	// full pass than SessionPruneOptions.Growth asks for.
 	PruneSkippedTooSoon = "too_soon"
+	// PruneSkippedFewExpired: fewer of the org's sessions could be deleted
+	// than SessionPruneOptions.MinExpired asks for.
+	PruneSkippedFewExpired = "few_expired"
 )
 
 // SessionPruneOptions tunes PruneSessions.
@@ -64,6 +75,29 @@ type SessionPruneOptions struct {
 	// the rules keep: an unused session only stays longer. Zero runs the
 	// full pass every time.
 	Growth float64
+	// MinExpired, when positive, also skips the full pass until the
+	// sessions that could be deleted are at least MinExpired of the org's
+	// sessions. They are counted from the issue-time index, without
+	// reading a session: the sessions issued more than the grace before
+	// the newest event, less the old sessions the last full pass kept
+	// (ExpiredEstimate). It counts sessions issued before the cutoff that
+	// have not expired yet, which only brings the pass sooner; it can
+	// undercount only by old sessions the last pass kept as their role's
+	// newest (rule 4, at most one per role) that a newer one has since
+	// replaced. Like Growth it only postpones deletes.
+	MinExpired float64
+}
+
+// ExpiredEstimate is what SessionPruneOptions.MinExpired compares: of the
+// org's total sessions, issuedBefore were issued before the grace cutoff,
+// and the last full pass kept keptOld old sessions (all still stored and
+// still old, as the cutoff only moves forward). It reports whether the
+// difference is too small a share for a full pass.
+func ExpiredEstimate(issuedBefore, keptOld, total int64, minExpired float64) (few bool) {
+	if minExpired <= 0 || total <= 0 {
+		return false
+	}
+	return float64(max(issuedBefore-keptOld, 0)) < minExpired*float64(total)
 }
 
 // SessionPruneStats counts what PruneSessions kept and deleted. Each kept
@@ -78,7 +112,12 @@ type SessionPruneStats struct {
 	KeptChain      int       `json:"kept_chain"`      // rule 2
 	KeptRoles      int       `json:"kept_roles"`      // rule 4
 	Newest         time.Time `json:"newest"`          // the newest event time the grace is measured from
-	// Skipped is set (PruneSkippedNothingExpired, PruneSkippedTooSoon) when
+	// ExpiredEstimate is, when MinExpired was checked, the count it
+	// compared: sessions issued before the cutoff less the old ones the
+	// last full pass kept.
+	ExpiredEstimate int `json:"expired_estimate,omitempty"`
+	// Skipped is set (PruneSkippedNothingExpired, PruneSkippedTooSoon,
+	// PruneSkippedFewExpired) when
 	// the prune returned before its full pass; the counts are then zero.
 	Skipped string `json:"skipped,omitempty"`
 	// Interrupted is set when another writer changed the org's data while
@@ -100,6 +139,13 @@ type PruneTiming struct {
 	Read    time.Duration `json:"read"`
 	Delete  time.Duration `json:"delete"`
 	Batches int           `json:"batches"` // delete transactions committed
+	// The reads, split: the stored changes' references, the recent
+	// sessions, and the old sessions the planner could keep (Candidates
+	// of them). Their sum is about Read.
+	ReadChanges    time.Duration `json:"read_changes"`
+	ReadRecent     time.Duration `json:"read_recent"`
+	ReadCandidates time.Duration `json:"read_candidates"`
+	Candidates     int           `json:"candidates"`
 }
 
 // Kept is the number of sessions left.
@@ -295,6 +341,24 @@ func (m *Memory) PruneSessions(_ context.Context, org string, o SessionPruneOpti
 		st.Skipped = PruneSkippedTooSoon
 		return st, nil
 	}
+	if o.MinExpired > 0 {
+		cutoff := st.Newest.Add(-o.Grace)
+		var before int64
+		for _, s := range t.byEvent {
+			if s.IssuedAt.Before(cutoff) {
+				before++
+			}
+		}
+		keptOld := int64(0)
+		if t.pruned {
+			keptOld = int64(t.oldKeptAtPrune)
+		}
+		st.ExpiredEstimate = int(max(before-keptOld, 0))
+		if ExpiredEstimate(before, keptOld, int64(len(t.byEvent)), o.MinExpired) {
+			st.Skipped = PruneSkippedFewExpired
+			return st, nil
+		}
+	}
 	st.Before = len(t.byEvent)
 	refs := NewSessionRefs()
 	for _, r := range m.rows {
@@ -328,5 +392,6 @@ func (m *Memory) PruneSessions(_ context.Context, org string, o SessionPruneOpti
 		}
 	}
 	t.pruned, t.keptAtPrune = true, len(t.byEvent)
+	t.oldKeptAtPrune = len(cands) - st.Pruned
 	return st, nil
 }

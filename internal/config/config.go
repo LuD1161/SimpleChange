@@ -139,6 +139,11 @@ type Retention struct {
 	// kept after it expired, as a Go duration; absent means
 	// DefaultSessionGrace. `--session-grace` overrides it for one run.
 	SessionGrace string `json:"session_grace"`
+	// SessionPruneMinExpired is the share of an org's sessions that must
+	// be deletable before the end-of-run cleanup runs its full pass;
+	// absent means DefaultSessionPruneMinExpired, 0 runs it whenever any
+	// session expired.
+	SessionPruneMinExpired *float64 `json:"session_prune_min_expired"`
 }
 
 // Redaction sets how values that may be secrets are stored
@@ -159,6 +164,21 @@ const DefaultSessionGrace = 24 * time.Hour
 func (r Retention) Grace() time.Duration {
 	g, _ := durationOr(r.SessionGrace, DefaultSessionGrace)
 	return g
+}
+
+// DefaultSessionPruneMinExpired is retention.session_prune_min_expired's
+// default (store.DefaultSessionPruneMinExpired): a full pass costs about
+// the same whatever it deletes, so it waits until a tenth of the sessions
+// can go (docs/adr/0015-prune-unused-sessions.md, "Few expired").
+const DefaultSessionPruneMinExpired = 0.10
+
+// MinExpired returns retention.session_prune_min_expired, the default
+// filled in.
+func (r Retention) MinExpired() float64 {
+	if r.SessionPruneMinExpired == nil {
+		return DefaultSessionPruneMinExpired
+	}
+	return *r.SessionPruneMinExpired
 }
 
 // DefaultRetentionMonths is the window when the config names none: one
@@ -184,6 +204,9 @@ func (r Retention) validate() error {
 	}
 	if _, err := durationOr(r.SessionGrace, DefaultSessionGrace); err != nil {
 		return fmt.Errorf("retention.session_grace %q: %w", r.SessionGrace, err)
+	}
+	if m := r.SessionPruneMinExpired; m != nil && (*m < 0 || *m >= 1) {
+		return fmt.Errorf("retention.session_prune_min_expired %v: want 0 (off) up to, not including, 1", *m)
 	}
 	return nil
 }
@@ -277,6 +300,7 @@ func Fields() [][3]string {
 		{"database.migrate_lock_timeout", "duration", "How long `db migrate` waits for another `db migrate` on the same database to finish (they take a Postgres advisory lock). Default `1m`."},
 		{"retention.months", "integer", "How many whole months of history `simple-change db prune` keeps, counted back from the current month (UTC): 13 on 2026-12-19 keeps everything from 2025-11-01. Older months of timeline rows are dropped whole, sessions one month later, and coverage is trimmed to the window start. Default 13; 0 turns retention off. The window applies to every org in the database, since a monthly partition holds every org's rows of that month."},
 		{"retention.session_grace", "duration", "How long `timeline ingest` and store-mode `backfill` keep an STS session that no stored change uses after the session expired, counted back from the newest event in the store, as a Go duration (`24h`, `72h`). At the end of each run every other unused session is deleted, so the store does not grow with AssumeRole traffic that never signed a change (docs/adr/0015-prune-unused-sessions.md). A change whose record arrives later than this after its session expired loses the link and stays unattributed, its caller ARN still shown. Default `24h`; `--session-grace` overrides it for one run."},
+		{"retention.session_prune_min_expired", "number", "The share of an org's sessions that must have expired, unused, before that end-of-run cleanup runs its full pass, from 0 up to (not including) 1. The full pass reads every stored change's references and every recent session whatever it deletes, so on a large store a pass that can delete only a few sessions costs about as much as one that halves the table; it waits instead, and the sessions stay until a later run. The share is estimated from the issue-time index without reading a session. Default `0.1`; 0 runs the full pass whenever any session expired (docs/adr/0015-prune-unused-sessions.md)."},
 		{"raw_records.mode", "string", "What `timeline ingest` and store-mode `backfill` keep of each change's CloudTrail record, secrets replaced. `pointer`: the source IP, user agent and main request fields, plus where the full record is; opening the raw record reads it back from the log file, so it needs the file (or read access to the S3 bucket) then. `copy`: the full record as well, for piped input, offline use or logs that are deleted early. Default `pointer`; `--raw` overrides it for one run (docs/adr/0017-record-summary-and-pointer.md)."},
 		{"redaction.disabled", "boolean", "Store every value as the CloudTrail record logged it, secrets included, in rows and in each change's raw record copy, as `--no-redact` does for one run of `timeline ingest` or store-mode `backfill`. For a store that is meant to hold secrets: a search for leaked credentials, or a full audit copy. Every row and copy written so is marked unredacted, each such run warns on stderr, and the pages and `timeline raw` say when they show unredacted data. Default `false`: secrets are replaced by hints (docs/secret-hints.md)."},
 		{"update_check", "boolean", "Whether a release build checks once per run for a newer simple-change (one `GET` that sends only the version and OS/arch; docs/adr/0007-update-check.md). Default `true`; `false` turns it off for runs that use this file. `SIMPLE_CHANGE_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1` or `CI` turn it off for every run. Builds without a linked-in endpoint (`go install`, `go build`) never check."},
@@ -354,7 +378,8 @@ const Example = `{
   },
   "retention": {
     "months": 13,
-    "session_grace": "24h"
+    "session_grace": "24h",
+    "session_prune_min_expired": 0.1
   },
   "ignored_calls": {
     "add": [

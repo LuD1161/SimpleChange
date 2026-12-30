@@ -216,8 +216,69 @@ func testPruneSessionsSkips(t *testing.T, m store.Store) {
 	}
 }
 
+// testPruneSessionsFewExpired: with MinExpired set the prune skips its full
+// pass while the sessions issued before the cutoff, less the old ones the
+// last full pass kept, are under that share of the org's sessions; the
+// sessions it would delete wait, untouched, and a later full pass deletes
+// exactly what one without the gate deletes.
+func testPruneSessionsFewExpired(t *testing.T, m store.Store) {
+	p, ok := m.(store.SessionPruner)
+	if !ok {
+		t.Skip("backend does not prune sessions")
+	}
+	t0 := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	recent := t0.Add(72 * time.Hour)
+	var keys []string
+	put := func(id string, at time.Time) {
+		s := timeline.Session{Tenant: "111111111111", EventID: id, Kind: timeline.SessionAssumeRole, AccessKeyID: "ASIA" + id,
+			IssuedAt: at, Expires: at.Add(time.Hour), Caller: timeline.Actor{SourceIdentity: "ecs-tasks.amazonaws.com"}}
+		must(t, m.PutSession(ctx, "o", s))
+		keys = append(keys, s.AccessKeyID)
+	}
+	left := func() int {
+		ss, err := sessionsOf(m, "o", keys...)
+		must(t, err)
+		return len(ss)
+	}
+	for i := range 18 {
+		put(fmt.Sprintf("rec%02d", i), recent.Add(time.Duration(i)*time.Minute))
+	}
+	// A change uses old0, so every full pass keeps it.
+	put("old0", t0)
+	r := Row("111111111111", "chg-0001", "arn:aws:s3:::example-bucket", 0)
+	r.OccurredAt, r.Actor = recent, timeline.Actor{Type: "AssumedRole", AccessKeyID: "ASIAold0"}
+	_, err := m.ReplaceEvent(ctx, r.EventKey(), r.NormalizerVersion, []timeline.Row{r})
+	must(t, err)
+	o := store.SessionPruneOptions{Grace: 24 * time.Hour, MinExpired: 0.1}
+
+	// Before any full pass the kept count is zero: one old of 19 is under
+	// a tenth, so the pass waits.
+	st, err := p.PruneSessions(ctx, "o", o)
+	must(t, err)
+	if st.Skipped != store.PruneSkippedFewExpired || st.ExpiredEstimate != 1 || st.Pruned != 0 || left() != 19 {
+		t.Fatalf("one old of 19: %+v, %d left", st, left())
+	}
+	// Two of 20: a tenth, so the full pass runs and keeps old0.
+	put("old1", t0.Add(time.Minute))
+	if st, err = p.PruneSessions(ctx, "o", o); err != nil || st.Skipped != "" || st.ExpiredEstimate != 2 || st.Pruned != 1 || left() != 19 {
+		t.Fatalf("two old of 20: %+v %v, %d left", st, err, left())
+	}
+	// old0 stays old and kept, so it is not counted again: one deletable
+	// of 21 waits even though two sessions were issued before the cutoff.
+	put("old2", t0.Add(2*time.Minute))
+	put("rec18", recent.Add(18*time.Minute))
+	if st, err = p.PruneSessions(ctx, "o", o); err != nil || st.Skipped != store.PruneSkippedFewExpired || st.ExpiredEstimate != 1 || left() != 21 {
+		t.Fatalf("one deletable of 21: %+v %v, %d left", st, err, left())
+	}
+	// MinExpired zero runs the full pass whatever is old.
+	if st, err = p.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: 24 * time.Hour}); err != nil || st.Skipped != "" || st.Pruned != 1 || left() != 20 {
+		t.Fatalf("min expired zero: %+v %v, %d left", st, err, left())
+	}
+}
+
 // testPruneSessionsSteadyState: a long-lived store fed an hour at a time
-// for four days, with the cleanup ingest runs (Growth set) after every
+// for four days, with the cleanup ingest runs (Growth and MinExpired set,
+// at their defaults) after every
 // hour. It covers role chains (a session assumed with another session's
 // credentials), changes that name a session by ARN, Identity Center
 // sign-ins, and late files (an hour that brings a day-old change together
@@ -320,7 +381,8 @@ func testPruneSessionsSteadyState(t *testing.T, m store.Store) {
 				IssuerARN:      issuer, OnBehalfOfUserID: "user-0001", SessionCreatedAt: at})
 			mark(sso.AccessKeyID)
 		}
-		st, err := p.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: 24 * time.Hour, Growth: store.DefaultSessionPruneGrowth})
+		st, err := p.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: 24 * time.Hour, Growth: store.DefaultSessionPruneGrowth,
+			MinExpired: store.DefaultSessionPruneMinExpired})
 		must(t, err)
 		if _, err := ref.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: 24 * time.Hour}); err != nil {
 			t.Fatal(err)
@@ -329,7 +391,7 @@ func testPruneSessionsSteadyState(t *testing.T, m store.Store) {
 		case "":
 			ran++
 			pruned += st.Pruned
-		case store.PruneSkippedTooSoon:
+		case store.PruneSkippedTooSoon, store.PruneSkippedFewExpired:
 			skipped++
 		}
 		// Checked every sixth hour (and the last): a lookup per session

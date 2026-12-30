@@ -26,6 +26,7 @@ import (
 //	SIMPLE_CHANGE_PRUNE_SCALE_OUT=<file the JSON results are appended to> (optional)
 //	SIMPLE_CHANGE_PRUNE_SCALE_ONLY=<comma-separated scenario names> (optional)
 //	SIMPLE_CHANGE_PRUNE_SCALE_GROWTH=<SessionPruneOptions.Growth> (optional; ignored by a store without it)
+//	SIMPLE_CHANGE_PRUNE_SCALE_USED_EVERY=<n> (optional, default 50: one session in n is used by changes)
 //
 // Scenarios, all with newest event T:
 //
@@ -36,6 +37,12 @@ import (
 //     issued in the first hour expired more than the grace before T.
 //   - steady-3day: the same window, plus two earlier days of changes and
 //     the sessions those changes use (what earlier cleanups kept).
+//   - backlog: sessions issued in [T-33h, T] and one earlier day of
+//     changes and the sessions they use: a database whose cleanup was put
+//     off for nine hours, so about a quarter of its sessions can go.
+//
+// SIMPLE_CHANGE_PRUNE_SCALE_BUILD_ONLY=1 builds the files without pruning
+// them (with SIMPLE_CHANGE_PRUNE_SCALE_KEEP=1, for TestPruneScaleFile).
 //
 // Each steady scenario then adds the next hour (sessions and changes) and
 // runs the cleanup again: what every hourly ingest of a long-lived database
@@ -83,6 +90,7 @@ func TestPruneScale(t *testing.T) {
 		{name: "nothing-expired", from: 24 * time.Hour},
 		{name: "steady-1day", from: 26 * time.Hour, nextHour: true},
 		{name: "steady-3day", from: 26 * time.Hour, keptDays: 2, nextHour: true},
+		{name: "backlog", from: 33 * time.Hour, keptDays: 1},
 	} {
 		if len(only) > 0 && !only[sc.name] {
 			continue
@@ -154,6 +162,9 @@ func TestPruneScale(t *testing.T) {
 					res[label+"_skipped"] = v.Interface()
 				}
 			}
+			if os.Getenv("SIMPLE_CHANGE_PRUNE_SCALE_BUILD_ONLY") != "" {
+				return
+			}
 			prune("first")
 			if sc.nextHour {
 				g.add(T, T.Add(time.Hour), false)
@@ -185,6 +196,7 @@ type scaleGen struct {
 	d             *DB
 	perDay        int
 	changesPerDay int
+	usedEvery     int   // one session in usedEvery is used by changes
 	next          int64 // the next session number
 	nextChange    int64
 }
@@ -192,7 +204,14 @@ type scaleGen struct {
 const scaleRoles = 300
 
 func newScaleGen(t *testing.T, d *DB, perDay, changesPerDay int) *scaleGen {
-	g := &scaleGen{t: t, d: d, perDay: perDay, changesPerDay: changesPerDay}
+	g := &scaleGen{t: t, d: d, perDay: perDay, changesPerDay: changesPerDay, usedEvery: 50}
+	if v := os.Getenv("SIMPLE_CHANGE_PRUNE_SCALE_USED_EVERY"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			t.Fatalf("SIMPLE_CHANGE_PRUNE_SCALE_USED_EVERY: %q", v)
+		}
+		g.usedEvery = n
+	}
 	g.exec(`INSERT OR IGNORE INTO sc_session_strings (value) VALUES ('o'), ('111111111111'),
 ('arn:aws:iam::111111111111:oidc-provider/token.actions.example.com')`)
 	g.exec(`CREATE TABLE IF NOT EXISTS temp.scale_role (k INTEGER PRIMARY KEY, role INTEGER, prefix INTEGER)`)
@@ -219,8 +238,9 @@ func (g *scaleGen) exec(q string, args ...any) {
 }
 
 // add writes the sessions issued in [from, to) at perDay a day, and the
-// changes that use one in fifty of them, ten changes each, five minutes
-// after the session was issued (changesPerDay a day). Of the sessions, one
+// changes that use one in usedEvery of them (fifty by default, ten changes
+// each at the default rates), five minutes after the session was issued
+// (changesPerDay a day). Of the sessions, one
 // in five is chained from the one before it (its caller signs with that
 // session's key and names its ARN), one in fifty is a web identity session
 // from the OIDC provider, half reuse a session name (so their session ARN
@@ -234,7 +254,7 @@ func (g *scaleGen) add(from, to time.Time, usedOnly bool) {
 	first := g.next
 	usedFilter := ""
 	if usedOnly {
-		usedFilter = "WHERE (first + i) % 50 = 0"
+		usedFilter = "WHERE (first + i) % " + strconv.Itoa(g.usedEvery) + " = 0"
 	}
 	tx, err := g.d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -265,11 +285,13 @@ FROM s JOIN temp.scale_role r ON r.k = s.j % ` + strconv.Itoa(scaleRoles)
 		_ = tx.Rollback()
 		g.t.Fatalf("%v\n%s", err, q)
 	}
-	// Changes: ten per used session (j % 50 == 0), so changesPerDay a day.
+	// Changes: spread over the used sessions (j % usedEvery == 0), so
+	// changesPerDay a day.
+	u, u1 := strconv.Itoa(g.usedEvery), strconv.Itoa(g.usedEvery-1)
 	nc := int64(float64(g.changesPerDay) * to.Sub(from).Hours() / 24)
 	cq := `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ? - 1),
 p AS (SELECT ? AS first, ? AS t0, ? AS step, ? AS used, ? AS c0),
-c AS (SELECT c0 + i AS id, ((first + 49) / 50 + (i % used)) * 50 AS j FROM n, p)
+c AS (SELECT c0 + i AS id, ((first + ` + u1 + `) / ` + u + ` + (i % used)) * ` + u + ` AS j FROM n, p)
 INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at,
     entity_key, entity_type, action, source_action, actor, facts_hash)
 SELECT 'o', 'cloudtrail', '111111111111', printf('chg-%012d', c.id),
@@ -283,7 +305,7 @@ SELECT 'o', 'cloudtrail', '111111111111', printf('chg-%012d', c.id),
                    'evidence', json_array('userIdentity.arn', 'userIdentity.accessKeyId', 'sessionContext.sessionIssuer.arn')),
        x'00'
 FROM c, p`
-	used := (n + 49) / 50
+	used := (n + int64(g.usedEvery) - 1) / int64(g.usedEvery)
 	if nc > 0 && used > 0 {
 		if _, err := tx.ExecContext(ctx, cq, nc, first, from.UnixNano(), step, used, g.nextChange); err != nil {
 			_ = tx.Rollback()

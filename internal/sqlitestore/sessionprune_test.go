@@ -199,7 +199,7 @@ func TestPruneSessionsFailures(t *testing.T) {
 		{"no prune state table", `DROP TABLE sc_session_prune`, 0.25},
 		{"dictionary caller not JSON", `UPDATE sc_session_strings SET value = '{' WHERE id IN (SELECT caller FROM sc_sessions WHERE typeof(caller) = 'integer')`, 0},
 		{"sign-in caller not JSON", `UPDATE sc_sessions SET caller = '{"on_behalf_of_user_id": 1' WHERE access_key_id = 'ASIARECENT1'`, 0},
-		{"old caller not JSON", `UPDATE sc_sessions SET caller = '[1]' WHERE access_key_id = 'ASIAOLD0'`, 0},
+		{"old caller not JSON", `UPDATE sc_sessions SET caller = '{' WHERE access_key_id = 'ASIAOLD0'`, 0},
 		{"no sessions view", `DROP VIEW sc_sts_sessions`, 0},
 		{"no session strings", `ALTER TABLE sc_session_strings RENAME TO sc_session_strings_gone`, 0},
 		{"delete refused", `CREATE TRIGGER no_delete BEFORE DELETE ON sc_sessions BEGIN SELECT RAISE(ABORT, 'refused'); END`, 0},

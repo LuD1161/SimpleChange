@@ -62,6 +62,7 @@ func Run(t *testing.T, open Open, o Options) {
 		{"DroppedWrites", testDroppedWrites},
 		{"PruneSessions", testPruneSessions},
 		{"PruneSessionsSkips", testPruneSessionsSkips},
+		{"PruneSessionsFewExpired", testPruneSessionsFewExpired},
 		{"PruneSessionsSteadyState", testPruneSessionsSteadyState},
 		{"RawRecords", testRawRecords},
 		{"Unredacted", testUnredacted},

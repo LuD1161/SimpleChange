@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unique"
 
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -34,8 +35,20 @@ var oldSession = `issued_at < ?cutoff AND ` + sessionExpiry + ` < ?cutoff`
 
 // pruneBatch is how many old sessions one delete transaction looks at, so
 // a writer waiting for the lock waits for one batch, not the whole prune.
-// Tests lower it.
-var pruneBatch = 2000
+// The deletes touch random pages of the access-key and ARN indexes, and
+// each commit writes every page it dirtied to the WAL, so fewer, larger
+// transactions write less: on a synthetic 7.5-million-session database,
+// deleting 1.4 million sessions took 17.1 s in 82 transactions of 20,000
+// against 19.3 s in 810 of 2,000, about 0.2 s per transaction
+// (docs/adr/0015-prune-unused-sessions.md). Tests lower it.
+var pruneBatch = 20000
+
+// pruneReadCacheKiB is the page cache the session prune's reads run with
+// (PRAGMA cache_size, per connection). They scan the stored changes and
+// sessions once, so a larger cache only holds pages that are not read
+// again: on a synthetic 7.5-million-session database the pass took as
+// long with 64 MiB as with 256 MiB (docs/adr/0015-prune-unused-sessions.md).
+const pruneReadCacheKiB = 32 * 1024
 
 // testHookAfterMerge, when set by a test, runs after PruneSessions merged
 // the staged sessions and before it reads.
@@ -171,37 +184,87 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 			return st, nil
 		}
 	}
+	if o.MinExpired > 0 {
+		// Both counts walk the issue-time index only (org, issued_at,
+		// rowid), never a row. A row from an interrupted first pass, or
+		// none, gives kept_old 0: the estimate is only larger.
+		var before, keptOld, total int64
+		if err := d.db.QueryRowContext(ctx, `SELECT
+  (SELECT count(*) FROM sc_sessions INDEXED BY sc_sessions_time WHERE org = ?1 AND issued_at < ?2),
+  coalesce((SELECT kept_old FROM sc_session_prune WHERE org_id = ?3), 0),
+  (SELECT count(*) FROM sc_sessions INDEXED BY sc_sessions_time WHERE org = ?1)`, orgID, cutoff, org).Scan(&before, &keptOld, &total); err != nil {
+			return st, d.wrap("session prune: expired estimate", err)
+		}
+		st.ExpiredEstimate = int(max(before-keptOld, 0))
+		if store.ExpiredEstimate(before, keptOld, total, o.MinExpired) {
+			st.Skipped = store.PruneSkippedFewExpired
+			return st, nil
+		}
+	}
 
 	readStart := time.Now()
+	// Every read of the plan runs on one connection, with a small page
+	// cache. cache_size is per connection, and ingest sets it large (256
+	// MiB by default) for its writes; the plan's reads are scans of whole
+	// tables and indexes that read each page about once, so on a large
+	// store they filled every connection they ran on to that size, for
+	// no gain (pruneReadCacheKiB). The connection gets its cache size
+	// back, and is released, before the deletes, which take the writer's
+	// connection, so a pool of one still works.
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return st, d.wrap("session prune", err)
+	}
+	defer func() { _ = conn.Close() }()
+	var cacheSize int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil {
+		return st, d.wrap("session prune: cache size", err)
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA cache_size = -`+strconv.Itoa(pruneReadCacheKiB)); err != nil {
+		return st, d.wrap("session prune: cache size", err)
+	}
+	restored := false
+	restore := func() error {
+		if restored {
+			return nil
+		}
+		restored = true
+		_, err := conn.ExecContext(ctx, `PRAGMA cache_size = `+strconv.FormatInt(cacheSize, 10))
+		return err
+	}
+	defer func() { _ = restore() }()
+	var q rowQuerier = conn
 	refs := store.NewSessionRefs()
-	ar, err := d.db.QueryContext(ctx, `SELECT DISTINCT `+actorRefs("actor")+` FROM sc_timeline_rows WHERE org_id = ?`, org)
+	ar, err := q.QueryContext(ctx, `SELECT DISTINCT `+actorRefs("actor")+` FROM sc_timeline_rows WHERE org_id = ?`, org)
 	if err != nil {
 		return st, d.wrap("session prune: change references", err)
 	}
 	if err := addRefs(ar, refs); err != nil {
 		return st, d.wrap("session prune: change references", err)
 	}
-	seeds, covered, recent, err := d.recentSessionRefs(ctx, orgID, old)
+	st.Timing.ReadChanges = time.Since(readStart)
+	t := time.Now()
+	seeds, covered, recent, err := d.recentSessionRefs(ctx, q, orgID, old)
 	if err != nil {
 		return st, d.wrap("session prune: recent sessions", err)
 	}
 	st.KeptRecent = recent
+	st.Timing.ReadRecent = time.Since(t)
+	t = time.Now()
 	var nOld int
-	if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions WHERE org = ? AND `+old, orgID).Scan(&nOld); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions WHERE org = ? AND `+old, orgID).Scan(&nOld); err != nil {
 		return st, d.wrap("session prune: old sessions", err)
 	}
 	st.Before = st.KeptRecent + nOld
-	cands, sids, err := d.pruneCandidates(ctx, orgID, old, refs, seeds)
+	kept, nCands, err := d.planKept(ctx, q, orgID, old, refs, seeds, covered, &st)
 	if err != nil {
 		return st, d.wrap("session prune: candidates", err)
 	}
-	keep := store.PlanSessionPrune(cands, refs, seeds, covered, &st)
-	kept := map[int64]bool{}
-	for i, k := range keep {
-		if k {
-			kept[sids[i]] = true
-		}
+	st.Timing.ReadCandidates, st.Timing.Candidates = time.Since(t), nCands
+	if err := restore(); err != nil {
+		return st, d.wrap("session prune: cache size", err)
 	}
+	_ = conn.Close()
 	st.Pruned = nOld - len(kept)
 	st.Timing.Read = time.Since(readStart)
 	if o.DryRun {
@@ -235,44 +298,85 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 // keys and session ARNs that some old session carries are returned; the
 // rest, nearly all of them, stay in SQLite. Dictionary callers, a few
 // strings, are decoded whole.
-func (d *DB) recentSessionRefs(ctx context.Context, orgID int64, old string) (store.SessionRefs, map[[3]string]bool, int, error) {
+func (d *DB) recentSessionRefs(ctx context.Context, q rowQuerier, orgID int64, old string) (store.SessionRefs, map[[3]string]bool, int, error) {
 	seeds := store.NewSessionRefs()
 	covered := map[[3]string]bool{}
-	rows, err := d.db.QueryContext(ctx, `SELECT g.caller, k.value, r.value, p.value, g.n
-FROM (SELECT CASE WHEN typeof(caller) = 'integer' THEN caller END AS caller, kind, role, provider, count(*) AS n FROM sc_sessions
-  WHERE org = ? AND NOT (`+old+`) GROUP BY 1, 2, 3, 4) g
-JOIN sc_session_strings k ON k.id = g.kind
-JOIN sc_session_strings r ON r.id = g.role
-JOIN sc_session_strings p ON p.id = g.provider`, orgID)
+	// Grouped here, on the stored string ids, rather than with GROUP BY:
+	// there are a few hundred groups, and SQLite groups by sorting every
+	// recent session (millions on a large store), which took most of
+	// this read; a map of the groups costs a scan.
+	type group struct{ caller, kind, role, provider int64 }
+	groups := map[group]int{}
+	rows, err := q.QueryContext(ctx, `SELECT CASE WHEN typeof(caller) = 'integer' THEN caller ELSE 0 END, kind, role, provider
+FROM sc_sessions WHERE org = ? AND NOT (`+old+`)`, orgID)
 	if err != nil {
 		return seeds, nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 	var n int
-	var dict []int64
-	seen := map[int64]bool{}
 	for rows.Next() {
-		var caller sql.NullInt64
-		var s timeline.Session
-		var c int
-		if err := rows.Scan(&caller, &s.Kind, &s.RoleARN, &s.Provider, &c); err != nil {
+		var g group
+		if err := rows.Scan(&g.caller, &g.kind, &g.role, &g.provider); err != nil {
 			return seeds, nil, 0, err
 		}
-		n += c
-		if k, ok := store.SessionRoleKey(&s); ok {
-			covered[k] = true
-		}
-		if caller.Valid && !seen[caller.Int64] {
-			seen[caller.Int64] = true
-			dict = append(dict, caller.Int64)
-		}
+		groups[g]++
+		n++
 	}
 	if err := rows.Err(); err != nil {
 		return seeds, nil, 0, err
 	}
 	_ = rows.Close()
-	addJSON := func(q string, args ...any) error {
-		rs, err := d.db.QueryContext(ctx, q, args...)
+	want := map[int64]bool{}
+	for g := range groups {
+		want[g.kind], want[g.role], want[g.provider] = true, true, true
+	}
+	ids := make([]int64, 0, len(want))
+	for id := range want {
+		ids = append(ids, id)
+	}
+	names := map[int64]string{}
+	ij, err := json.Marshal(ids)
+	if err != nil {
+		return seeds, nil, 0, err
+	}
+	ns, err := q.QueryContext(ctx, `SELECT id, value FROM sc_session_strings WHERE id IN (SELECT value FROM json_each(?))`, string(ij))
+	if err != nil {
+		return seeds, nil, 0, err
+	}
+	for ns.Next() {
+		var id int64
+		var v string
+		if err := ns.Scan(&id, &v); err != nil {
+			_ = ns.Close()
+			return seeds, nil, 0, err
+		}
+		names[id] = v
+	}
+	if err := ns.Err(); err != nil {
+		_ = ns.Close()
+		return seeds, nil, 0, err
+	}
+	_ = ns.Close()
+	var dict []int64
+	seen := map[int64]bool{}
+	for g := range groups {
+		for _, id := range []int64{g.kind, g.role, g.provider} {
+			if _, ok := names[id]; !ok {
+				return seeds, nil, 0, fmt.Errorf("session string %d missing", id)
+			}
+		}
+		s := timeline.Session{Kind: names[g.kind], RoleARN: names[g.role], Provider: names[g.provider]}
+		if k, ok := store.SessionRoleKey(&s); ok {
+			covered[k] = true
+		}
+		if g.caller != 0 && !seen[g.caller] {
+			seen[g.caller] = true
+			dict = append(dict, g.caller)
+		}
+	}
+	_ = rows.Close()
+	addJSON := func(query string, args ...any) error {
+		rs, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -310,7 +414,7 @@ JOIN sc_session_strings p ON p.id = g.provider`, orgID)
 	// One scan of them, materialised once for the three branches: 'c' is a
 	// whole caller with a sign-in, 'k' an access key and 'a' a session ARN
 	// that an old session carries.
-	rs, err := d.db.QueryContext(ctx, chainedRefs(old), orgID)
+	rs, err := q.QueryContext(ctx, chainedRefs(old), orgID)
 	if err != nil {
 		return seeds, nil, 0, err
 	}
@@ -399,10 +503,11 @@ func (d *DB) deleteOld(ctx context.Context, org string, orgID int64, old, oldNoI
 				// The high-water mark is read after the deletes, so a
 				// rowid SQLite hands out again later still counts as
 				// added.
-				if _, err := stm.exec(`INSERT INTO sc_session_prune (org_id, rowid_mark, kept, newest)
-VALUES (?, (SELECT coalesce(max(rowid), 0) FROM sc_sessions), ?, ?)
-ON CONFLICT (org_id) DO UPDATE SET rowid_mark = excluded.rowid_mark, kept = excluded.kept, newest = excluded.newest, interrupted = 0`,
-					org, before-pruned-int(n), newest); err != nil {
+				if _, err := stm.exec(`INSERT INTO sc_session_prune (org_id, rowid_mark, kept, newest, kept_old)
+VALUES (?, (SELECT coalesce(max(rowid), 0) FROM sc_sessions), ?, ?, ?)
+ON CONFLICT (org_id) DO UPDATE SET rowid_mark = excluded.rowid_mark, kept = excluded.kept, newest = excluded.newest,
+  kept_old = excluded.kept_old, interrupted = 0`,
+					org, before-pruned-int(n), newest, len(kept)); err != nil {
 					return err
 				}
 			}
@@ -472,45 +577,61 @@ WHERE org = ? AND `+old+` AND (issued_at, rowid) > (?, ?) ORDER BY issued_at, ro
 	return del, seen, rows.Err()
 }
 
-// pruneCandidates reads the old sessions that store.PlanSessionPrune
-// could keep, with their rowids: every one reachable from refs and seeds
-// by access key or session ARN, following callers until nothing new is
-// found (rules 1 and 2), and the newest old session of each role (rule 4).
-// The planner gives the same answer on this subset as on all old
-// sessions, since every session it can keep is in it.
-func (d *DB) pruneCandidates(ctx context.Context, orgID int64, old string, refs, seeds store.SessionRefs) ([]*timeline.Session, []int64, error) {
-	var out []*timeline.Session
-	var sids []int64
-	seen := map[int64]bool{}
-	const sel = `SELECT sid, source_tenant, source_event_id, issued_at, kind, access_key_id, expires, role_arn,
-session_name, session_arn, caller, provider, subject FROM `
+// planKept decides which old sessions the full pass keeps, as
+// store.PlanSessionPrune would on every old session, and returns their
+// rowids and how many old sessions it read. It reads only the old sessions
+// the planner could keep: every one reachable from refs and seeds by
+// access key or session ARN, following callers until nothing new is found
+// (rules 1 and 2), and the newest old session of each role (rule 4).
+//
+// Everything reachable is kept, so the closure is the planner's rules 1
+// and 2 already: a session is counted as referenced (or as an Identity
+// Center sign-in) when a stored change names it, as chain otherwise. Rule
+// 4 keeps a role's newest old session when no recent or kept session
+// covers the role. Nothing is held per session but its rowid: the
+// sessions stored changes use grow with the database, so holding each one
+// whole (as timeline.Session, caller decoded) made the pass's memory grow
+// with it. The callers are reduced to the fields SessionRefs.AddActor
+// reads in SQL (actorRefs), decoded and dropped row by row.
+func (d *DB) planKept(ctx context.Context, q rowQuerier, orgID int64, old string, refs, seeds store.SessionRefs,
+	covered map[[3]string]bool, st *store.SessionPruneStats) (map[int64]bool, int, error) {
+	kept := map[int64]bool{}
+	have := map[[3]string]bool{}
+	for k := range covered {
+		have[k] = true
+	}
+	read := 0
+	next := store.NewSessionRefs()
 	add := func(rows *sql.Rows) error {
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var sid int64
 			var s timeline.Session
-			var issued int64
-			var expires sql.NullInt64
-			var caller string
-			if err := rows.Scan(&sid, &s.Tenant, &s.EventID, &issued, &s.Kind, &s.AccessKeyID, &expires, &s.RoleARN,
-				&s.SessionName, &s.SessionARN, &caller, &s.Provider, &s.Subject); err != nil {
+			var raw string
+			if err := rows.Scan(&sid, &s.Kind, &s.AccessKeyID, &s.SessionARN, &s.RoleARN, &s.Provider, &raw); err != nil {
 				return err
 			}
-			if seen[sid] {
+			read++
+			if kept[sid] {
 				continue
 			}
-			seen[sid] = true
-			s.SessionName = store.SessionNameFrom(s.SessionName, s.SessionARN)
-			s.IssuedAt = fromTS(issued)
-			if expires.Valid {
-				s.Expires = fromTS(expires.Int64)
+			kept[sid] = true
+			switch {
+			case !refs.Keys[s.AccessKeyID] && (s.SessionARN == "" || !refs.ARNs[s.SessionARN]):
+				st.KeptChain++
+			case s.Kind == timeline.SessionSSOFederate || s.Kind == timeline.SessionSSORoleCredentials:
+				st.KeptSSO++
+			default:
+				st.KeptReferenced++
 			}
-			if err := json.Unmarshal([]byte(caller), &s.Caller); err != nil {
+			if k, ok := store.SessionRoleKey(&s); ok && !have[k] {
+				have[[3]string{unique.Make(k[0]).Value(), unique.Make(k[1]).Value(), unique.Make(k[2]).Value()}] = true
+			}
+			var a timeline.Actor
+			if err := json.Unmarshal([]byte(raw), &a); err != nil {
 				return fmt.Errorf("caller: %w", err)
 			}
-			store.InternSession(&s)
-			out = append(out, &s)
-			sids = append(sids, sid)
+			next.AddActor(&a)
 		}
 		return rows.Err()
 	}
@@ -543,7 +664,7 @@ session_name, session_arn, caller, provider, subject FROM `
 		}
 		kj, err := json.Marshal(keys)
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
 		// A session ARN is matched by its two stored parts, so the ARN
 		// index serves it (sessiondict.go).
@@ -553,41 +674,55 @@ session_name, session_arn, caller, provider, subject FROM `
 		}
 		aj, err := json.Marshal(pairs)
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
-		n := len(out)
-		rows, err := d.db.QueryContext(ctx, sel+candidatesByKey(old), orgID, string(kj))
+		next = store.NewSessionRefs()
+		rows, err := q.QueryContext(ctx, candidateCols+candidatesByKey(old), orgID, string(kj))
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
 		if err := add(rows); err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
-		rows, err = d.db.QueryContext(ctx, candidatesByARN(sel, old), string(aj), orgID)
+		rows, err = q.QueryContext(ctx, candidatesByARN(candidateCols, old), string(aj), orgID)
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
 		if err := add(rows); err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
-		frontier = store.NewSessionRefs()
-		for _, c := range out[n:] {
-			frontier.AddActor(&c.Caller)
-		}
+		frontier = next
 	}
-	rows, err := d.db.QueryContext(ctx, sel+`(
-  SELECT *, row_number() OVER (PARTITION BY kind, role_arn, provider
+	// Rule 4: the newest old session of each role that no recent or kept
+	// session covers. One row per role, so no comparison is needed here.
+	rows, err := q.QueryContext(ctx, `SELECT sid, kind, role_arn, provider FROM (
+  SELECT sid, kind, role_arn, provider, row_number() OVER (PARTITION BY kind, role_arn, provider
     ORDER BY issued_at DESC, source_event_id COLLATE BINARY DESC, source_tenant COLLATE BINARY DESC) AS rn
   FROM sc_sts_sessions WHERE org_ref = ? AND role_arn <> '' AND `+old+`)
 WHERE rn = 1`, orgID)
 	if err != nil {
-		return nil, nil, err
+		return nil, 0, err
 	}
-	if err := add(rows); err != nil {
-		return nil, nil, err
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var sid int64
+		var k [3]string
+		if err := rows.Scan(&sid, &k[0], &k[1], &k[2]); err != nil {
+			return nil, 0, err
+		}
+		read++
+		if kept[sid] || have[k] {
+			continue
+		}
+		kept[sid] = true
+		st.KeptRoles++
 	}
-	return out, sids, nil
+	return kept, read, rows.Err()
 }
+
+// candidateCols selects, for planKept, a session's rowid, the fields the
+// planner tests and its caller reduced to what SessionRefs.AddActor reads.
+var candidateCols = `SELECT sid, kind, access_key_id, session_arn, role_arn, provider, ` + actorRefs("caller") + ` FROM `
 
 // addRefs adds the actor references rows returns (one JSON object per row,
 // as actorRefs builds them) to refs.

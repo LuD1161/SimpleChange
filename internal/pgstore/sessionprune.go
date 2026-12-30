@@ -110,6 +110,23 @@ FROM sc_session_prune p WHERE p.org_id = $1`, org).Scan(&kept, &now)
 			return st, nil
 		}
 	}
+	if o.MinExpired > 0 {
+		// Both counts are answered from the (org_id, issued_at) index. No
+		// row, or one from an interrupted first pass, gives kept_old 0:
+		// the estimate is only larger.
+		var before, keptOld, total int64
+		if err := d.pool.QueryRow(ctx, `SELECT
+  (SELECT count(*) FROM sc_sessions WHERE org_id = $1 AND issued_at < $2),
+  coalesce((SELECT kept_old FROM sc_session_prune WHERE org_id = $1), 0),
+  (SELECT count(*) FROM sc_sessions WHERE org_id = $1)`, org, cutoff).Scan(&before, &keptOld, &total); err != nil {
+			return st, d.wrap("expired estimate", err)
+		}
+		st.ExpiredEstimate = int(max(before-keptOld, 0))
+		if store.ExpiredEstimate(before, keptOld, total, o.MinExpired) {
+			st.Skipped = store.PruneSkippedFewExpired
+			return st, nil
+		}
+	}
 	readStart := time.Now()
 	p, err := d.planPrune(ctx, org, cutoff, &st)
 	if err != nil {
@@ -325,7 +342,7 @@ AND issued_at > $3`, org, cutoff, lo).Scan(&hi); err != nil {
 		if testHookBeforeDelete != nil {
 			testHookBeforeDelete(batch)
 		}
-		n, err := d.deleteSlice(ctx, org, cutoff, lo, end, keep, &gen, hi == nil, before-pruned, newest)
+		n, err := d.deleteSlice(ctx, org, cutoff, lo, end, keep, &gen, hi == nil, before-pruned, newest, len(p.kept))
 		pruned += n
 		if err == nil {
 			*batches++
@@ -341,9 +358,9 @@ AND issued_at > $3`, org, cutoff, lo).Scan(&hi); err != nil {
 // sessions issued in [lo, end) (from the first when lo is nil) except the
 // kept ones, after checking the generation is still *gen. With last it
 // also records the full pass; count is the org's sessions before this
-// slice.
+// slice, and keptOld the old sessions the whole pass keeps.
 func (d *DB) deleteSlice(ctx context.Context, org string, cutoff time.Time, lo *time.Time, end time.Time,
-	keep []keptSession, gen *int64, last bool, count int, newest time.Time) (int, error) {
+	keep []keptSession, gen *int64, last bool, count int, newest time.Time, keptOld int) (int, error) {
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return 0, d.wrap("begin session prune", err)
@@ -386,8 +403,9 @@ AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::bytea[], $5::timestamptz[])
 		}
 	}
 	if last {
-		if _, err := tx.Exec(ctx, `INSERT INTO sc_session_prune (org_id, kept, newest) VALUES ($1, $2, $3)
-ON CONFLICT (org_id) DO UPDATE SET kept = excluded.kept, newest = excluded.newest, interrupted = 0`, org, count-n, newest); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO sc_session_prune (org_id, kept, newest, kept_old) VALUES ($1, $2, $3, $4)
+ON CONFLICT (org_id) DO UPDATE SET kept = excluded.kept, newest = excluded.newest, kept_old = excluded.kept_old, interrupted = 0`,
+			org, count-n, newest, keptOld); err != nil {
 			return 0, d.wrap("record session prune", err)
 		}
 	}

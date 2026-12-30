@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/attrib"
+	"github.com/LuD1161/SimpleChange/internal/config"
 	"github.com/LuD1161/SimpleChange/internal/store"
 )
 
@@ -273,7 +274,7 @@ func (f fixedPruner) PruneSessions(context.Context, string, store.SessionPruneOp
 func TestSessionPruneFailedAndInterrupted(t *testing.T) {
 	var out strings.Builder
 	e := &env{ctx: context.Background(), stderr: &out}
-	c := &common{telemetry: "off"}
+	c := &common{telemetry: "off", config: config.Default}
 	boom := errors.New("boom")
 	if err := e.pruneSessions(c, time.Hour, fixedPruner{store.NewMemory(), store.SessionPruneStats{}, boom}, "o", nil); !errors.Is(err, boom) {
 		t.Fatalf("error %v", err)

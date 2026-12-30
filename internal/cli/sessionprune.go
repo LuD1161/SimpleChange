@@ -33,17 +33,18 @@ func (e *env) pruneSessions(c *common, flagGrace time.Duration, st store.Store, 
 	if !ok {
 		return nil
 	}
+	cfg, err := loadConfig(c.config)
+	if err != nil {
+		return err
+	}
 	grace := flagGrace
 	if grace == 0 {
-		cfg, err := loadConfig(c.config)
-		if err != nil {
-			return err
-		}
 		grace = cfg.Retention.Grace()
 	}
 	end := pr.Phase("cleaning up sessions")
 	began := time.Now()
-	res, err := p.PruneSessions(e.ctx, org, store.SessionPruneOptions{Grace: grace, Growth: store.DefaultSessionPruneGrowth})
+	res, err := p.PruneSessions(e.ctx, org, store.SessionPruneOptions{Grace: grace, Growth: store.DefaultSessionPruneGrowth,
+		MinExpired: cfg.Retention.MinExpired()})
 	took := time.Since(began)
 	if err != nil {
 		end("failed")
@@ -56,11 +57,17 @@ func (e *env) pruneSessions(c *common, flagGrace time.Duration, st store.Store, 
 			"kept_chain": res.KeptChain, "kept_roles": res.KeptRoles, "duration_us": uint64(took.Microseconds()),
 			"skipped_nothing_expired": b2u(res.Skipped == store.PruneSkippedNothingExpired),
 			"skipped_too_soon":        b2u(res.Skipped == store.PruneSkippedTooSoon),
+			"skipped_few_expired":     b2u(res.Skipped == store.PruneSkippedFewExpired),
+			"expired_estimate":        res.ExpiredEstimate,
 			"interrupted":             b2u(res.Interrupted),
 			"consecutive_interrupted": res.ConsecutiveInterrupted,
 			"read_us":                 uint64(res.Timing.Read.Microseconds()),
 			"delete_us":               uint64(res.Timing.Delete.Microseconds()),
 			"delete_batches":          res.Timing.Batches,
+			"read_changes_us":         uint64(res.Timing.ReadChanges.Microseconds()),
+			"read_recent_us":          uint64(res.Timing.ReadRecent.Microseconds()),
+			"read_candidates_us":      uint64(res.Timing.ReadCandidates.Microseconds()),
+			"candidates":              res.Timing.Candidates,
 		}
 	}
 	switch res.Skipped {
@@ -68,6 +75,8 @@ func (e *env) pruneSessions(c *common, flagGrace time.Duration, st store.Store, 
 		end("nothing expired")
 	case store.PruneSkippedTooSoon:
 		end("too few new sessions since the last cleanup")
+	case store.PruneSkippedFewExpired:
+		end("too few expired sessions to clean up yet")
 	default:
 		end(fmt.Sprintf("removed %d of %d", res.Pruned, res.Before))
 	}

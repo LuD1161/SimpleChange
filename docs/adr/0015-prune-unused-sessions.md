@@ -292,6 +292,102 @@ reads; the gains are the early check and the gate. The gate's check counts
 the organisation's sessions, so it grows with them: 32 to 55 ms at half a
 million.
 
+### Few expired, memory and delete batches
+
+Added 2026-12-30. Three costs remained on a large SQLite store fed every
+hour, all measured on a synthetic database (below):
+
+1. **A full pass that can delete almost nothing.** The growth gate counts
+   sessions added, not sessions that can go: a store that gained many
+   sessions in the last hours passes the gate while almost all of them are
+   still recent, and the full pass reads every change's references and
+   every recent session to delete a sliver. A second gate,
+   `SessionPruneOptions.MinExpired` (config
+   `retention.session_prune_min_expired`, default 0.1), skips the full pass
+   (`skipped: few_expired`) until the sessions that could be deleted are at
+   least that share of the organisation's sessions. They are estimated
+   without reading a session: the sessions issued before the cutoff,
+   counted on the `(org, issued_at)` index, less the old sessions the last
+   full pass kept, recorded as `kept_old` in `sc_session_prune` (migration
+   `20261230010000_session_prune_kept_old.sql` on both stores; 0 when
+   unknown). A kept old session stays old and stays kept as long as the
+   change that uses it is stored, so subtracting it is what keeps the
+   estimate from growing with the database. The estimate counts sessions
+   issued before the cutoff that have not expired yet, so it can only run
+   the pass sooner; it can run it later only by the old sessions the last
+   pass kept as their role's newest (rule 4, at most one per role) that a
+   newer session has since replaced. Like the growth gate it only
+   postpones deletes. Why a tenth: the reads cost about the same whatever
+   the pass deletes, so a pass is worth running once it can delete a share
+   of the table comparable to the share it reads to find out. 0 turns the
+   gate off.
+2. **Memory.** Peak RSS of a full pass was about 1.6 GB, two thirds of it
+   outside the Go heap. `cache_size` is per connection, and ingest sets it
+   to 256 MiB for its writes; the pass's reads are scans that read each
+   page about once, yet they filled every connection they ran on to that
+   size. The reads now run on one connection whose cache is set to 32 MiB
+   for the reads and set back before the deletes. In the Go heap, every
+   old session the planner could keep was held as a whole
+   `timeline.Session` with its caller decoded; those are mostly the
+   sessions stored changes use, which grow with the database. The SQLite
+   pass now keeps only the rowids: everything reachable from the changes'
+   and the recent sessions' references is kept (the planner's rules 1 and
+   2 are that closure), so it counts each kept session as referenced or
+   chain as it reads it, reads the callers already reduced in SQL to the
+   fields `SessionRefs.AddActor` reads, and applies rule 4 to the one
+   newest old session per role. The random-graph and steady-state tests
+   check it against the in-memory store's planner. Postgres still hands
+   whole sessions to `store.PlanSessionPrune` (its deletes need each kept
+   session's key, not a rowid).
+3. **Delete transactions.** Deleting a session removes entries from the
+   access-key and ARN indexes at random pages, and every commit writes all
+   the pages it dirtied to the WAL. SQLite now deletes up to 20,000
+   sessions per transaction instead of 2,000 (Postgres keeps 2,000).
+
+Measured with `TestPruneScaleFile`
+(`internal/sqlitestore/sessionprune_file_test.go`): a copy of a database
+built by `TestPruneScale`'s `backlog` scenario (a day and nine hours of
+sessions, one day of changes) is pruned once, with ingest's 256 MiB cache
+and a pool of 4 connections. The database: 7,533,000 sessions, 2,375,000
+changes, 1,400,399 sessions deletable. Files on tmpfs, so the numbers are
+CPU and SQLite, not disk; same machine as above, `GOMAXPROCS=16`, load
+average 0.8 to 2.6 during the runs. Before is origin/main `4d2517d` with
+the same harness files.
+
+```
+SIMPLE_CHANGE_PRUNE_SCALE=5400000,1000000 SIMPLE_CHANGE_PRUNE_SCALE_DIR=<dir> SIMPLE_CHANGE_PRUNE_SCALE_ONLY=backlog \
+  SIMPLE_CHANGE_PRUNE_SCALE_BUILD_ONLY=1 SIMPLE_CHANGE_PRUNE_SCALE_KEEP=1 go test -run 'TestPruneScale$' -timeout 2h ./internal/sqlitestore/
+SIMPLE_CHANGE_PRUNE_SCALE_FILE=<copy of backlog.db> [SIMPLE_CHANGE_PRUNE_SCALE_MIN_EXPIRED=0.1] \
+  go test -run 'TestPruneScaleFile$' -timeout 2h ./internal/sqlitestore/
+```
+
+| Step | Pass | Reads | Deletes | Transactions | Peak RSS | Peak Go heap |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 62.8 s | 43.6 s | 19.2 s | 810 | 1,593 MB | 502 MB |
+| Rowids only, no whole sessions | 57.2 s | 38.1 s | 19.1 s | 810 | 1,393 MB | 180 MB |
+| Plus 32 MiB read cache | 58.1 s | 39.2 s | 18.9 s | 810 | 798 MB | 259 MB |
+| Plus 20,000 per transaction | 56.5 s | 38.8 s | 17.1 s | 82 | 770 MB | 235 MB |
+| Plus recent sessions grouped in Go (after) | 51.5 s | 33.8 s | 17.2 s | 82 | 757 MB | 185 MB |
+
+Every run deleted the same 1,400,399 sessions; before, run again at the
+end, took 61.2 s (42.2 s, 19.0 s) and 1,593 MB. With 64 MiB of cache for
+the whole run the pass took 58.0 s, as with 256 MiB: the cache was not
+buying time. Bytes the process wrote (`wchar`, WAL and temporary sort
+files): 12.3 GB with 2,000 per transaction, 10.8 GB with 20,000; the
+reads alone write 1.3 GB of sort files. The recent sessions (5.8 million) were grouped by role and caller with
+`GROUP BY`, which SQLite does by sorting them all, for a few hundred
+groups; they are now scanned once and grouped in a Go map, 13.2 s instead
+of 18.1 s. After, the reads split into 7.6 s for the changes'
+references, 13.2 s for the recent sessions and 13.0 s for the 470,885
+old sessions the plan walks.
+
+A second prune of the pruned file, with nothing left to delete:
+
+| | Pass | Peak RSS |
+|---|---:|---:|
+| Before (full pass, deletes nothing) | 31.6 s | 1,551 MB |
+| After (`skipped: few_expired`) | 0.38 s | 283 MB |
+
 ### Telemetry
 
 `store.session_prune`: `before`, `pruned`, `kept`, `kept_recent`,
@@ -300,7 +396,9 @@ million.
 `skipped_nothing_expired` and `skipped_too_soon` (1 when the run skipped the
 full pass for that reason; `before` is then 0), `interrupted`,
 `consecutive_interrupted`, `read_us`,
-`delete_us` and `delete_batches`. Stderr gets one line with the same counts;
+`delete_us` and `delete_batches`, and since 2026-12-30
+`skipped_few_expired`, `expired_estimate`, `read_changes_us`,
+`read_recent_us`, `read_candidates_us` and `candidates`. Stderr gets one line with the same counts;
 while the prune runs, the progress line reads `cleaning up sessions…` with
 the time spent, and it ends with what the prune did and how long it took.
 
