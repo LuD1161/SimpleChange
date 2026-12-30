@@ -69,6 +69,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `read.actor_low` | Success rows with only a self-asserted, low-confidence suggestion. |
 | `read.actor_none` | Success rows with no linkable actor. |
 | `read.exported_rows` | Rows written by export. |
+| `read.export_service_account_links` | Exported rows whose actor is linked to the Kubernetes service account that made the change. |
 | `read.export_skipped_failed` | Failed-outcome rows export leaves out (the predictions format has no failed rows). |
 | `shares.after_unknown` | rows_after_unknown / rows_success. |
 | `shares.before_unknown` | (befores - before_known) / befores. |

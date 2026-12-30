@@ -52,7 +52,7 @@ func entities() []*view.Entity {
 
 func TestRows(t *testing.T) {
 	tel := &telemetry.Read{}
-	rows := Rows(entities(), tel)
+	rows := Rows(entities(), nil, tel)
 	if len(rows) != 5 || tel.ExportSkippedFail.Load() != 1 || tel.ExportedRows.Load() != 5 {
 		t.Fatalf("%d rows, counters %d %d", len(rows), tel.ExportSkippedFail.Load(), tel.ExportedRows.Load())
 	}
@@ -77,7 +77,7 @@ func TestRows(t *testing.T) {
 	if d := rows[4].Changed[0]; d.BeforeKnown == nil || !*d.BeforeKnown || d.BeforeFrom != "c" {
 		t.Errorf("before of d %+v", d)
 	}
-	if Rows(nil, nil) != nil {
+	if Rows(nil, nil, nil) != nil {
 		t.Error("no entities gave rows")
 	}
 }
@@ -87,7 +87,7 @@ func TestRows(t *testing.T) {
 // testdata/README.md).
 func TestMatchesSchema(t *testing.T) {
 	var buf bytes.Buffer
-	if err := Write(&buf, Rows(entities(), nil)); err != nil {
+	if err := Write(&buf, Rows(entities(), nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if n := validate(t, buf.Bytes()); n != 5 {
@@ -141,7 +141,7 @@ func (f *failWriter) Write(p []byte) (int, error) {
 }
 
 func TestWriteErrors(t *testing.T) {
-	if err := Write(&failWriter{}, Rows(entities(), nil)); err == nil {
+	if err := Write(&failWriter{}, Rows(entities(), nil, nil)); err == nil {
 		t.Error("write error not returned")
 	}
 	big := make([]Row, 0, 2000)
@@ -166,7 +166,7 @@ func TestAmbiguousBefore(t *testing.T) {
 		mk("c", 0, "create"), mk("w1", 1, "update", pol()), mk("w2", 1, "update", pol()), mk("z", 2, "update", pol()),
 	}, cov, rules.MustDefault(), nil)
 	got := map[string]Changed{}
-	for _, r := range Rows([]*view.Entity{e}, nil) {
+	for _, r := range Rows([]*view.Entity{e}, nil, nil) {
 		if len(r.Changed) > 0 {
 			got[r.SourceEventID] = r.Changed[0]
 		}
@@ -178,7 +178,7 @@ func TestAmbiguousBefore(t *testing.T) {
 		}
 	}
 	var buf bytes.Buffer
-	_ = Write(&buf, Rows([]*view.Entity{e}, nil))
+	_ = Write(&buf, Rows([]*view.Entity{e}, nil, nil))
 	if !strings.Contains(buf.String(), `"before_known":false,"before_candidates":["c","w2"]`) {
 		t.Errorf("wire shape:\n%s", buf.String())
 	}
@@ -203,7 +203,7 @@ func TestCoverageGapBefore(t *testing.T) {
 		mk("c", 0, "create"), mk("w1", 1, "update", pol()), mk("w2", 1, "update", pol()), mk("z", 2, "update", pol()),
 	}, cov, rules.MustDefault(), nil)
 	var buf bytes.Buffer
-	_ = Write(&buf, Rows([]*view.Entity{e}, nil))
+	_ = Write(&buf, Rows([]*view.Entity{e}, nil, nil))
 	if n := strings.Count(buf.String(), `"before_known":false,"before_reason":"coverage_gap"}`); n != 2 {
 		t.Errorf("%d coverage_gap befores, want 2 (w1, w2):\n%s", n, buf.String())
 	}
@@ -226,7 +226,7 @@ func TestIAMPathSubject(t *testing.T) {
 	rows := []timeline.Row{row("u0", 0, "update", ""), row("d0", 1, "delete", ""), row("c1", 2, "create", "/service/"),
 		row("u1", 3, "update", ""), row("d1", 4, "delete", ""), row("c2", 5, "create", "/app/")}
 	got := map[string]string{}
-	for _, r := range Rows([]*view.Entity{view.Build("o", role, rows, view.NewCoverage(nil), nil, nil)}, nil) {
+	for _, r := range Rows([]*view.Entity{view.Build("o", role, rows, view.NewCoverage(nil), nil, nil)}, nil, nil) {
 		got[r.SourceEventID] = r.Subject
 		if r.EntityKey != "aws:"+role {
 			t.Errorf("%s: entity key %s", r.SourceEventID, r.EntityKey)
@@ -247,13 +247,13 @@ func TestIAMPathSubject(t *testing.T) {
 func TestWriteLinesMatchesWrite(t *testing.T) {
 	ents := entities()
 	var want bytes.Buffer
-	if err := Write(&want, Rows(ents, nil)); err != nil {
+	if err := Write(&want, Rows(ents, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	var lines []Line
 	for i := len(ents) - 1; i >= 0; i-- {
 		var err error
-		if lines, err = AppendLines(lines, Append(nil, ents[i], nil)); err != nil {
+		if lines, err = AppendLines(lines, Append(nil, ents[i], nil, nil)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -267,5 +267,31 @@ func TestWriteLinesMatchesWrite(t *testing.T) {
 	}
 	if err := WriteLines(&failWriter{}, lines, nil); err == nil {
 		t.Error("a failed write is not an error")
+	}
+}
+
+// A service account the records prove is the actor's key; a person keeps
+// theirs, and a row nothing proves stays without one.
+func TestServiceAccountLinks(t *testing.T) {
+	const sa = "oidc.eks.example.com/id/A:system:serviceaccount:payments:api"
+	tel := &telemetry.Read{}
+	links := func(_ *timeline.Actor, at time.Time) string {
+		if at.Before(t0.Add(2 * time.Minute)) {
+			return ""
+		}
+		return sa
+	}
+	got := map[string]string{}
+	for _, r := range Rows(entities(), links, tel) {
+		got[r.SourceEventID] = r.Actor.EntityKey
+	}
+	if got["a"] != "" || got["b"] != "" || got["c"] != sa || got["d"] != sa {
+		t.Errorf("links %v", got)
+	}
+	if !strings.HasPrefix(got["i"], "person:") {
+		t.Errorf("the Identity Center row is linked to %q, want its person", got["i"])
+	}
+	if n := tel.ExportServiceAccounts.Load(); n != 2 {
+		t.Errorf("%d service account links counted, want 2", n)
 	}
 }

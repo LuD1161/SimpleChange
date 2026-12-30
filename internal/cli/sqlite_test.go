@@ -243,7 +243,7 @@ func TestAttributeSameWithSessionStaging(t *testing.T) {
 
 // A merge that fails when a command opens the store is logged, and the
 // command goes on; ingest, which must not write past old staged sessions,
-// stops.
+// stops, and so does export, whose links would be missing without a trace.
 func TestMergeStagedFailureWarns(t *testing.T) {
 	path := migratedSQLite(t)
 	db, err := sql.Open("sqlite", path)
@@ -261,6 +261,11 @@ func TestMergeStagedFailureWarns(t *testing.T) {
 	r := sc(t, "timeline", "attribute", "--state", state, "--telemetry", "off", "--out", filepath.Join(dir, "a.jsonl"))
 	if r.code != 0 || !strings.Contains(r.stderr, "could not merge the sessions") {
 		t.Errorf("attribute: code %d, stderr %q", r.code, r.stderr)
+	}
+	pred := filepath.Join(dir, "p.jsonl")
+	r = sc(t, "timeline", "export", "--state", state, "--telemetry", "off", "--out", pred)
+	if _, err := os.Stat(pred); r.code == 0 || !strings.Contains(r.stderr, "actor links would be missing") || !os.IsNotExist(err) {
+		t.Errorf("export: code %d, stderr %q, output file: %v", r.code, r.stderr, err)
 	}
 	args := append([]string{"timeline", "ingest", "--state", state, "--telemetry", "off"}, fixtureInputs(t)...)
 	if r := sc(t, args...); r.code == 0 {

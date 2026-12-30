@@ -80,7 +80,9 @@ type Engine struct {
 	// no session issued a call's access key (sessionByARN).
 	byARN   SessionLookup
 	ciRoles map[string]bool
-	tel     *Telemetry
+	// podRoles are the roles a web identity other than GitHub Actions assumed.
+	podRoles map[string]bool
+	tel      *Telemetry
 	// signIns caches the Identity Center sign-in each SSO session was
 	// joined to, so a session's many calls cost one lookup (one entry per
 	// distinct session).
@@ -162,7 +164,7 @@ type Options struct {
 // New builds an engine.
 func New(o Options) *Engine {
 	e := &Engine{managed: o.Managed, owners: o.Owners, platform: map[string]bool{}, lookup: sliceLookup(o.Sessions, accessKeyOf), byARN: sliceLookup(o.Sessions, sessionARNOf),
-		ciRoles: map[string]bool{}, tel: o.Tel, signIns: map[signInCacheKey]signIn{}}
+		ciRoles: map[string]bool{}, podRoles: map[string]bool{}, tel: o.Tel, signIns: map[signInCacheKey]signIn{}}
 	if e.managed == nil {
 		e.managed = NoState{}
 	}
@@ -177,7 +179,7 @@ func New(o Options) *Engine {
 	for i := range o.Sessions {
 		s := &o.Sessions[i]
 		if s.Kind == timeline.SessionWebIdentity {
-			e.addCIRole(s.RoleARN, s.Provider)
+			e.addWebRole(s.RoleARN, s.Provider)
 		}
 	}
 	return e
@@ -186,10 +188,15 @@ func New(o Options) *Engine {
 func accessKeyOf(s *timeline.Session) string  { return s.AccessKeyID }
 func sessionARNOf(s *timeline.Session) string { return s.SessionARN }
 
-// addCIRole records role as a CI role when GitHub Actions OIDC assumed it.
-func (e *Engine) addCIRole(role, provider string) {
-	if isGitHub(provider) && role != "" {
+// addWebRole records a role a web identity assumed: a CI role when GitHub
+// Actions OIDC did, else one a pod may have (ServiceAccount).
+func (e *Engine) addWebRole(role, provider string) {
+	switch {
+	case role == "":
+	case isGitHub(provider):
 		e.ciRoles[role] = true
+	default:
+		e.podRoles[role] = true
 	}
 }
 
@@ -557,6 +564,36 @@ func (e *Engine) session(key string, at time.Time) (timeline.Session, bool) {
 		}
 	}
 	return best, found
+}
+
+// serviceAccountSubject starts the token subject of a Kubernetes service
+// account: system:serviceaccount:<namespace>:<name>.
+const serviceAccountSubject = "system:serviceaccount:"
+
+// ServiceAccount is the Kubernetes service account that made a call, as
+// <cluster issuer>:system:serviceaccount:<namespace>:<name>, or "" when the
+// records do not prove one. The proof is the call's own access key, issued by
+// an AssumeRoleWithWebIdentity whose token subject, which the cluster signs,
+// names the account. The issuer is part of the name because two clusters can
+// each have the same namespace and account. A session found by its ARN, or a
+// role the service account went on to assume, gives "": Attribute explains
+// those at a lower confidence, and a link has no room for one. So does a call
+// dated after its session expired, which AWS refuses: its record is wrong
+// somewhere. Only calls by a role that a web identity assumed cost a session
+// lookup.
+func (e *Engine) ServiceAccount(a *timeline.Actor, at time.Time) string {
+	if a.Type != "AssumedRole" || !e.podRoles[a.IssuerARN] {
+		return ""
+	}
+	s, ok := e.session(a.AccessKeyID, at)
+	if !ok || s.Kind != timeline.SessionWebIdentity || s.Provider == "" || lateNote(&s, at) != "" {
+		return ""
+	}
+	ns, name, ok := strings.Cut(strings.TrimPrefix(s.Subject, serviceAccountSubject), ":")
+	if !ok || ns == "" || name == "" || !strings.HasPrefix(s.Subject, serviceAccountSubject) {
+		return ""
+	}
+	return webIdentity(s.Provider, s.Subject, "").ActorID
 }
 
 // lookupSessions runs one session lookup and counts it; an error is kept

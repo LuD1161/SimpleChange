@@ -46,6 +46,12 @@ A role that is merely *named* `AWSReservedSSO_...` somewhere else proves nothing
 
 `AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com` gives `repo:<owner>/<repo>:ref:<ref>` or, for repos created, renamed or transferred after 2026-07-15 and for repos that opt in, the immutable `repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:<ref>`. Both forms give the repo as `owner/repo` and the ref, at high confidence. The immutable form also gives `owner_id` and `repo_id`, which GitHub never reuses, so they tell a re-created repo apart from the old one ([real-cloudtrail-shapes.md](real-cloudtrail-shapes.md)); the Unexplained changes API returns them as optional `owner_id` and `repo_id`. If the issuing call was not read, a session name following `gha@<owner>@<repo>@<commit>` gives the repo at medium. Without either, the result is the CI role at medium, as automation.
 
+### Kubernetes service accounts
+
+A pod that uses IAM roles for service accounts opens its session with `AssumeRoleWithWebIdentity`, and the token subject the cluster signed names its account: `system:serviceaccount:<namespace>:<name>`. The actor is `<cluster issuer>:<subject>` under rule `web_identity`, since two clusters can each have the same namespace and account.
+
+`timeline export` links a change to that account (`actor.entity_key`) only when the change's own access key was issued by such a session. A session found by its ARN, a session name, or a role the pod assumed afterwards makes no link; a change whose session began before the logs that were read has none either, nor has one dated after its session expired. Export after an ingest has finished: a running one may have stored a change before the session that made it. Changes by other web identities (GitHub Actions among them) are attributed as above but not linked in the export: the predictions format has no key for them.
+
 ## Your own remediation's changes
 
 If you run remediation automation of your own, register its role by ARN (`--platform-role arn:aws:iam::<account>:role/<name>`, once per account). A session whose issuer is a registered ARN is attributed to that role (actor kind `platform`, rule `platform_role`, high) and the result carries `actor_is_platform: true`, so detection can ignore your remediation's own fixes. The match is on the full ARN: a role with the same name in another account, or under another path, does not match.

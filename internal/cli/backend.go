@@ -149,12 +149,14 @@ func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
 // and backfill see what ingest wrote. A merge with nothing staged is one
 // read. A merge that fails (a write lock held past the busy timeout by a
 // running ingest, whose own merges will move them) is logged and the command
-// goes on: ingest merges again and fails on error (runIngest), and db prune
+// goes on, except timeline export, which would leave out links without a
+// trace and so fails on stagedErr: ingest merges again and fails on error (runIngest), and db prune
 // merges again, and fails on error, in a transaction of its own before it
 // plans and deletes (DB.Prune).
 func (e *env) mergeStaged(d dbStore) dbStore {
 	if s, ok := d.(*sqlitestore.DB); ok {
 		if err := s.MergeSessions(e.ctx); err != nil {
+			e.stagedErr = err
 			e.log.Warn("could not merge the sessions an earlier ingest left staged; going on without them", "err", err)
 		}
 	}

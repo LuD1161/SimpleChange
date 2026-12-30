@@ -328,6 +328,7 @@ type Read struct {
 	ActorNone             atomic.Uint64 // success rows with no linkable actor
 	ExportedRows          atomic.Uint64 // rows written by export
 	ExportSkippedFail     atomic.Uint64 // failed-outcome rows export leaves out
+	ExportServiceAccounts atomic.Uint64 // exported rows linked to a Kubernetes service account
 	// rows of other entities shown with an entity because they name it in
 	// related (an access key's rows on its user's timeline)
 	RelatedRows atomic.Uint64
@@ -513,6 +514,7 @@ func Fields() [][2]string {
 		{"read.actor_low", "Success rows with only a self-asserted, low-confidence suggestion."},
 		{"read.actor_none", "Success rows with no linkable actor."},
 		{"read.exported_rows", "Rows written by export."},
+		{"read.export_service_account_links", "Exported rows whose actor is linked to the Kubernetes service account that made the change."},
 		{"read.export_skipped_failed", "Failed-outcome rows export leaves out (the predictions format has no failed rows)."},
 		{"shares.after_unknown", "rows_after_unknown / rows_success."},
 		{"shares.before_unknown", "(befores - before_known) / befores."},
@@ -603,7 +605,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"before_unknown_log": rd.BeforeUnknownLog.Load(), "before_unknown_gap": rd.BeforeUnknownGap.Load(), "before_ambiguous": rd.BeforeAmbiguous.Load(),
 			"trail_stops": rd.TrailStops.Load(), "trail_stops_recorded": rd.TrailStopsRecorded.Load(),
 			"order_ambiguous": rd.OrderAmbiguous.Load(), "failed_order_ambiguous": rd.FailedOrderAmbiguous.Load(), "failed_outside_lifetime": rd.FailedOutsideLifetime.Load(), "actor_high": rd.ActorHigh.Load(), "actor_low": rd.ActorLow.Load(),
-			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(),
+			"actor_none": rd.ActorNone.Load(), "exported_rows": rd.ExportedRows.Load(), "export_service_account_links": rd.ExportServiceAccounts.Load(),
 			"export_skipped_failed": rd.ExportSkippedFail.Load(), "related_rows": rd.RelatedRows.Load(),
 		}
 		b := rd.Befores.Load()

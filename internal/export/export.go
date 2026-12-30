@@ -14,6 +14,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/telemetry"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -50,27 +51,32 @@ type Changed struct {
 	BeforeReason string `json:"before_reason,omitempty"`
 }
 
-// Actor is who made the change. EntityKey is set only for a high-confidence
-// link: the format's "absent when no automatic link is possible".
+// Actor is who made the change. EntityKey is the person or the Kubernetes
+// service account the records prove made it, and is absent otherwise: the
+// format's "absent when no automatic link is possible".
 type Actor struct {
 	RawIdentity string `json:"raw_identity"`
 	EntityKey   string `json:"entity_key,omitempty"`
 }
 
+// Links names the service account that made a call, or "" when the records
+// do not prove one (attrib.Engine.ServiceAccount). A nil Links names none.
+type Links func(a *timeline.Actor, at time.Time) string
+
 // Rows maps entities to predictions rows, in (occurred_at, source,
 // source_event_id, subject) order. Failed calls are left out: the format
 // states that a call with an errorCode changed nothing and makes no row.
-func Rows(entities []*view.Entity, tel *telemetry.Read) []Row {
+func Rows(entities []*view.Entity, links Links, tel *telemetry.Read) []Row {
 	var out []Row
 	for _, e := range entities {
-		out = Append(out, e, tel)
+		out = Append(out, e, links, tel)
 	}
 	return Sort(out, tel)
 }
 
 // Append adds one entity's rows to out, unsorted, so a caller can read
 // entities one at a time and keep only their rows (Sort orders them).
-func Append(out []Row, e *view.Entity, tel *telemetry.Read) []Row {
+func Append(out []Row, e *view.Entity, links Links, tel *telemetry.Read) []Row {
 	for i := range e.Rows {
 		rv := &e.Rows[i]
 		r := &rv.Row
@@ -85,6 +91,12 @@ func Append(out []Row, e *view.Entity, tel *telemetry.Read) []Row {
 		// create is not in the log (before the oldest log, or after a
 		// delete with no create seen).
 		inc := rv.Incarnation
+		who := rv.Actor.PersonKey
+		if who == "" && links != nil {
+			if who = links(&r.Actor, r.OccurredAt); who != "" && tel != nil {
+				tel.ExportServiceAccounts.Add(1)
+			}
+		}
 		// The subject is the lifetime's full ARN: an IAM role, user or
 		// group is keyed by name, but its ARN carries the path its
 		// create gave, and a role re-created under another path is
@@ -93,7 +105,7 @@ func Append(out []Row, e *view.Entity, tel *telemetry.Read) []Row {
 			Source: r.Source, SourceEventID: r.SourceEventID, Subject: e.ARNOf(inc), EntityKey: r.EntityKey,
 			OccurredAt: view.FormatTime(r.OccurredAt), Action: r.Action, SourceAction: r.SourceAction,
 			Incarnation: inc, Changed: changed(rv), Flags: rv.Flags,
-			Actor: Actor{RawIdentity: r.Actor.SourceIdentity, EntityKey: rv.Actor.PersonKey},
+			Actor: Actor{RawIdentity: r.Actor.SourceIdentity, EntityKey: who},
 		})
 	}
 	return out

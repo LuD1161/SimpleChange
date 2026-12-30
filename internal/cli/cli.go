@@ -357,6 +357,9 @@ type env struct {
 	// attribTel holds the attribution counters of a command that
 	// attributes; nil otherwise.
 	attribTel *attrib.Telemetry
+	// stagedErr is why sessions an earlier ingest left staged could not be
+	// merged when the store was opened (mergeStaged).
+	stagedErr error
 	// rawReads counts the full records read back; rawS3 replaces the S3
 	// client they are read with in tests (nil: the AWS SDK default).
 	rawReads *telemetry.RawReads
@@ -1177,13 +1180,23 @@ func runShow(e *env, o any) (err error) {
 func runExport(e *env, o any) (err error) {
 	opts := o.(*exportOpts)
 	tel := newReadTel(&opts.common)
+	if tel != nil {
+		e.attribTel = &attrib.Telemetry{}
+	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, closeStore, err := e.openStore(&opts.common)
 	if err != nil {
 		return err
 	}
 	defer closeStore()
+	if e.stagedErr != nil {
+		return fmt.Errorf("sessions an earlier ingest left staged could not be merged, so actor links would be missing: %w", e.stagedErr)
+	}
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
+	eng, err := attrib.NewForStore(e.ctx, st, opts.org, attrib.Options{Tel: e.attribTel})
+	if err != nil {
+		return err
+	}
 	// One entity at a time: only the export rows are kept, not every
 	// entity's rows and views.
 	var lines []export.Line
@@ -1191,7 +1204,10 @@ func runExport(e *env, o any) (err error) {
 	nents := 0
 	err = rd.Each(e.ctx, opts.org, func(ent *view.Entity) error {
 		nents++
-		buf = export.Append(buf[:0], ent, tel)
+		buf = export.Append(buf[:0], ent, eng.ServiceAccount, tel)
+		if err := eng.Err(); err != nil {
+			return err
+		}
 		var err error
 		lines, err = export.AppendLines(lines, buf)
 		return err

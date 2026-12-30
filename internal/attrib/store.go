@@ -59,7 +59,7 @@ func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*E
 	o.Sessions, o.Owners = nil, owners
 	e := New(o)
 	for _, r := range roles {
-		e.addCIRole(r.RoleARN, r.Provider)
+		e.addWebRole(r.RoleARN, r.Provider)
 	}
 	byKey := newKeyCache(func(key string) ([]timeline.Session, error) {
 		ss, err := st.SessionsByKey(ctx, org, key, time.Time{}, keyCacheTo)
