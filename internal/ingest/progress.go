@@ -190,11 +190,45 @@ func (p *Progress) Stop() {
 	})
 }
 
+// Locked returns w wrapped so that each Write holds a lock. Progress prints
+// from its own goroutine while the command goes on writing its own lines
+// (warnings, the cleanup result, the run summary) to the same writer; with
+// both going through one Locked writer no line is written over another, and
+// a writer that is not safe for concurrent use (a bytes.Buffer in a test) is
+// not raced on. Wrapping an already locked writer returns it unchanged.
+func Locked(w io.Writer) io.Writer {
+	if _, ok := w.(*lockedWriter); ok {
+		return w
+	}
+	return &lockedWriter{w: w}
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(b)
+}
+
+// Unwrap returns the writer underneath, for IsTerminal.
+func (l *lockedWriter) Unwrap() io.Writer { return l.w }
+
 // IsTerminal reports whether w is a character device (a terminal), so a
 // caller can keep progress off a pipe or a redirected file without taking a
 // new dependency. A writer that is not an *os.File is treated as not a
-// terminal.
+// terminal; a writer from Locked is judged by the writer it wraps.
 func IsTerminal(w io.Writer) bool {
+	for {
+		u, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		w = u.Unwrap()
+	}
 	f, ok := w.(*os.File)
 	if !ok {
 		return false

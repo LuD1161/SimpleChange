@@ -433,6 +433,9 @@ var stdin io.Reader = os.Stdin
 var loadRules = rules.Default
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, now func() time.Time) int {
+	// Ingest progress prints from its own goroutine while the command writes
+	// its own lines, so every write to stderr takes one lock.
+	stderr = ingest.Locked(stderr)
 	rs, err := loadRules()
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "simple-change:", err)

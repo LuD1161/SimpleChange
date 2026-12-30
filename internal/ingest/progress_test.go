@@ -203,3 +203,50 @@ func TestProgressPhase(t *testing.T) {
 		}
 	}
 }
+
+// Progress ticks from its own goroutine while the command writes its own
+// lines to the same writer. Through Locked, a plain bytes.Buffer takes both
+// without a data race (go test -race) and every line arrives whole.
+func TestLockedWriterWithProgress(t *testing.T) {
+	var buf bytes.Buffer
+	w := Locked(&buf)
+	if Locked(w) != w {
+		t.Fatal("Locked wrapped an already locked writer again")
+	}
+	p := NewProgress(w, fakeSampler{files: 1, records: 10}, 1, time.Millisecond, nil)
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				_, _ = w.Write([]byte("simple-change: own line\n"))
+			}
+		}()
+	}
+	wg.Wait()
+	p.Stop()
+	for _, l := range strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n") {
+		if !strings.HasPrefix(l, "simple-change: ") {
+			t.Fatalf("a line was written over another: %q", l)
+		}
+	}
+	if got := strings.Count(buf.String(), "simple-change: own line\n"); got != 800 {
+		t.Fatalf("%d own lines, want 800", got)
+	}
+}
+
+// A writer from Locked is judged by the writer it wraps.
+func TestIsTerminalUnwrapsLocked(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "prog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if IsTerminal(Locked(f)) {
+		t.Error("a locked regular file is not a terminal")
+	}
+	if IsTerminal(Locked(&bytes.Buffer{})) {
+		t.Error("a locked bytes.Buffer is not a terminal")
+	}
+}
