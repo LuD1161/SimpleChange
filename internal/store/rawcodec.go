@@ -26,8 +26,11 @@ const rawCodecV1 = 1
 // (rules.DefaultRawMaxBytes), so a damaged database cannot exhaust memory.
 const maxRawBytes = 16 << 20
 
+// BestSpeed cuts per-record compression CPU sharply while the shared rawDict
+// keeps blobs small; the stored format (first byte + DEFLATE stream) and the
+// dictionary are unchanged, so records written at any level stay readable.
 var rawWriters = sync.Pool{New: func() any {
-	w, err := flate.NewWriterDict(io.Discard, flate.DefaultCompression, rawDict)
+	w, err := flate.NewWriterDict(io.Discard, flate.BestSpeed, rawDict)
 	if err != nil { // only an invalid level fails, and it is a constant
 		panic(err)
 	}
