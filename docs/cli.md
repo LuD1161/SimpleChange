@@ -41,7 +41,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -in value
     	input file, directory (read recursively: .json, .jsonl, optionally .gz; CloudTrail-Digest skipped), or - for stdin; repeat for several (.json is one document, anything else JSONL; .gz is decompressed, and gzip on stdin is detected)
@@ -78,7 +78,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
   -window-to string
     	RFC 3339 end of the span the inputs fully cover; see --window-from
   -workers int
-    	parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 0 (the default) uses one worker per CPU, capped at 8; 1 reads sequentially. Applies to file inputs only, not a stream on - 
+    	parse and normalize this many input files at once (the CPU-heavy part of a backfill); the store is still written by one goroutine in input order, so the change rows, attribution and telemetry are identical at any value (the audit-only observed_at timestamp is wall-clock at parse and varies run-to-run regardless). 0 (the default) uses one worker per CPU the process may use (GOMAXPROCS, which follows a container's CPU limit), capped at 8; 1 reads sequentially. Applies to file inputs only, not a stream on - 
 ```
 
 ## simple-change timeline show
@@ -98,7 +98,7 @@ simple-change timeline show --entity arn:aws:s3:::example-bucket
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -entity string
     	subject as the source names it, for example an ARN (required)
@@ -134,7 +134,7 @@ simple-change timeline export --out pred.jsonl
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
@@ -159,7 +159,7 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -org string
     	org id the rows belong to (default "local")
@@ -188,7 +188,7 @@ simple-change timeline find --fp fp:3f9c
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -fp string
     	fingerprint as timeline show prints it: fp: and at least 4 hex characters; a prefix matches (required)
@@ -213,7 +213,7 @@ simple-change timeline raw --event 3e5d6f70-0000-4000-8000-000000000001
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -event string
     	CloudTrail eventID, as timeline show --verbose or the change page prints it (required)
@@ -244,7 +244,7 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string
     	write a pprof CPU profile to this file
-  -db simple-change db migrate
+  -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -min-confidence string
     	lowest attribution confidence that counts as explained: low, medium or high (default "medium")
@@ -346,7 +346,7 @@ simple-change backfill --role-arn arn:aws:iam::111111111111:role/SimpleChangeRea
     	write a pprof CPU profile to this file
   -days int
     	how many days back to walk (default 90)
-  -db simple-change db migrate
+  -db string
     	database URL of the timeline store (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With either set, backfill writes straight to the database (store mode, docs/adr/0008) and saves each stream's read position so a rerun resumes, instead of printing JSONL. Run simple-change db migrate first. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
   -external-id string
     	the external ID the role's trust policy requires (required). Never logged or written to telemetry; prefer passing it from an environment variable so it does not land in your shell history
