@@ -35,14 +35,28 @@ var scalarRoots = map[string]bool{"partition": true, "recipientAccountId": true,
 // AutomatedDefaultVpcCreation).
 var mapRoots = map[string]bool{"requestParameters": true, "responseElements": true, "additionalEventData": true, "serviceEventDetails": true}
 
+// resourcesRoot is the record's top-level resources list, named as
+// resources[].ARN, resources[].type or resources[].accountId. It always fans
+// out: a call can name several resources. Some calls name their subject
+// only there (KMS RetireGrant logs requestParameters as null and the key's
+// ARN in resources).
+const resourcesRoot = "resources[]"
+
 // ParsePath parses a field reference.
 func ParsePath(s string) (*Path, error) {
 	if scalarRoots[s] {
 		return &Path{text: s, root: s}, nil
 	}
 	parts := strings.Split(s, ".")
+	if len(parts) == 2 && parts[0] == resourcesRoot {
+		switch parts[1] {
+		case "ARN", "type", "accountId":
+			return &Path{text: s, root: resourcesRoot, steps: []step{{key: parts[1]}}}, nil
+		}
+		return nil, fmt.Errorf("path %q: a resources entry has only ARN, type and accountId", s)
+	}
 	if len(parts) < 2 || !mapRoots[parts[0]] {
-		return nil, fmt.Errorf("path %q must be one of %v or start with requestParameters, responseElements, additionalEventData or serviceEventDetails", s, keys(scalarRoots))
+		return nil, fmt.Errorf("path %q must be one of %v, a resources[] field, or start with requestParameters, responseElements, additionalEventData or serviceEventDetails", s, keys(scalarRoots))
 	}
 	p := &Path{text: s, root: parts[0]}
 	for _, part := range parts[1:] {
@@ -68,6 +82,9 @@ func keys(m map[string]bool) []string {
 
 // FansOut reports whether the path can yield several values.
 func (p *Path) FansOut() bool {
+	if p.root == resourcesRoot {
+		return true
+	}
 	for _, s := range p.steps {
 		if s.fanOut {
 			return true
@@ -88,6 +105,15 @@ func (p *Path) Values(rec *cloudtrail.Record) []any {
 		return nonEmpty(rec.AWSRegion)
 	case "userIdentity.arn":
 		return nonEmpty(rec.UserIdentity.ARN)
+	case resourcesRoot:
+		var out []any
+		for _, r := range rec.Resources {
+			v := map[string]string{"ARN": r.ARN, "type": r.Type, "accountId": r.AccountID}[p.steps[0].key]
+			if v != "" {
+				out = append(out, v)
+			}
+		}
+		return out
 	}
 	var m map[string]any
 	switch p.root {

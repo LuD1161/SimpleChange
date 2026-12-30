@@ -56,8 +56,19 @@ func TestRuleSet18Rows(t *testing.T) {
 				"grants/g-1/retiringPrincipal|": `"arn:aws:iam::111111111111:role/admin"`}}}},
 		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":{"keyId":"` + keyARN + `","grantId":"g-1"}`,
 			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-1|": "null"}}}},
-		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":null,"responseElements":{"keyId":"` + keyARN + `"},"additionalEventData":{"grantId":"g-2"}`,
+		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":null,"responseElements":{"keyId":"` + keyARN + `"},"resources":[{"ARN":"` + keyARN + `","type":"AWS::KMS::Key","accountId":"111111111111"}],"additionalEventData":{"grantId":"g-2"}`,
 			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-2|": "null"}}}},
+		// The shape CloudTrail logs (the KMS developer guide's RetireGrant
+		// log entry): requestParameters null, the grant id in
+		// additionalEventData and the key only in resources.
+		{"kms.amazonaws.com", "RetireGrant",
+			`"requestParameters":null,"responseElements":null,"additionalEventData":{"grantId":"g-2"},"resources":[{"accountId":"111111111111","type":"AWS::KMS::Key","ARN":"` + keyARN + `"}]`,
+			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-2|": "null"}}}},
+		// A record that names the key in its request as well uses the
+		// request's key and additionalEventData's grant id.
+		{"kms.amazonaws.com", "RetireGrant",
+			`"requestParameters":{"keyId":"` + key + `"},"additionalEventData":{"grantId":"g-3"},"resources":[{"accountId":"111111111111","type":"AWS::KMS::Key","ARN":"` + keyARN + `"}]`,
+			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-3|": "null"}}}},
 		{"kms.amazonaws.com", "RevokeGrant", `"requestParameters":{"keyId":"` + key + `","grantId":"g-1"}`,
 			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-1|": "null"}}}},
 		{"ec2.amazonaws.com", "CreateLaunchTemplate",
@@ -147,6 +158,8 @@ func TestRuleSet18NoSubject(t *testing.T) {
 	for _, c := range []struct{ source, name, extra string }{
 		{"ssm.amazonaws.com", "SendCommand", `"requestParameters":{"documentName":"AWS-RunShellScript","targets":[{"key":"tag:env","values":["prod"]}],"parameters":"HIDDEN_DUE_TO_SECURITY_REASONS"},"responseElements":{"command":{"commandId":"c-1"}}`},
 		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":{"grantToken":"AQpAM2Example"}`},
+		// The logged shape with no resources entry names no key either.
+		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":null,"additionalEventData":{"grantId":"g-4"}`},
 	} {
 		rows, res := n.Normalize(parse(t, writeRec(t, c.source, c.name, c.extra)), "ref", observed)
 		if res != NoRule || len(rows) != 1 || rows[0].Changed[0].Path != timeline.AnyPath {
@@ -207,5 +220,25 @@ func TestRuleSet18RawCopy(t *testing.T) {
 		if strings.Contains(string(cp.Record), c.secret) {
 			t.Errorf("%s: stored copy holds %q: %s", c.name, c.secret, cp.Record)
 		}
+	}
+}
+
+// A grant retired by its token, in the logged shape: the key is in
+// resources but no grant id is logged, so the row names the key and says
+// only that the key changed.
+func TestRetireGrantByTokenNamesKey(t *testing.T) {
+	const keyARN = "arn:aws:kms:us-east-1:111111111111:key/11111111-2222-3333-4444-555555555555"
+	extra := `"requestParameters":{"grantToken":"AQpAM2Example"},"resources":[{"accountId":"111111111111","type":"AWS::KMS::Key","ARN":"` + keyARN + `"}]`
+	rows, _ := newN(nil).Normalize(parse(t, writeRec(t, "kms.amazonaws.com", "RetireGrant", extra)), "ref", observed)
+	if len(rows) != 1 || rows[0].Subject != keyARN {
+		t.Fatalf("rows %+v, want one row on %s", rows, keyARN)
+	}
+	for _, ch := range rows[0].Changed {
+		if strings.HasPrefix(ch.Path, "grants/") {
+			t.Errorf("change %s names a grant the record does not name", ch.Path)
+		}
+	}
+	if b, _ := json.Marshal(rows[0]); strings.Contains(string(b), "AQpAM2Example") {
+		t.Errorf("row holds the grant token: %s", b)
 	}
 }

@@ -407,7 +407,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v21": "dcda3171d845",
 	"aws.cloudtrail/v22": "6c257d4fb8b7",
 	"aws.cloudtrail/v23": "65cd44aee86b",
-	"aws.cloudtrail/v24": "731063589238",
+	"aws.cloudtrail/v24": "7e7c09d6f82d",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
@@ -646,6 +646,34 @@ func TestHoldsSecret(t *testing.T) {
 	} {
 		if got := s.holdsSecret(c.v); got != c.want {
 			t.Errorf("holdsSecret(%v) = %v, want %v", c.v, got, c.want)
+		}
+	}
+}
+
+func TestPathResources(t *testing.T) {
+	rec := &cloudtrail.Record{Resources: []cloudtrail.Resource{
+		{ARN: "arn:aws:kms:us-east-1:111111111111:key/k-1", AccountID: "111111111111", Type: "AWS::KMS::Key"},
+		{AccountID: "111111111111", Type: "AWS::KMS::Key"},
+	}}
+	p, err := ParsePath("resources[].ARN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.FansOut() {
+		t.Error("resources[].ARN does not fan out")
+	}
+	if got := p.Values(rec); len(got) != 1 || got[0] != "arn:aws:kms:us-east-1:111111111111:key/k-1" {
+		t.Errorf("ARN values %v, want the one non-empty ARN", got)
+	}
+	if p, _ := ParsePath("resources[].type"); len(p.Values(rec)) != 2 {
+		t.Errorf("type values %v, want 2", p.Values(rec))
+	}
+	if got := p.Values(&cloudtrail.Record{}); len(got) != 0 {
+		t.Errorf("no resources gave %v", got)
+	}
+	for _, bad := range []string{"resources[].arn", "resources[].ARN.x", "resources.ARN", "resources[]"} {
+		if _, err := ParsePath(bad); err == nil {
+			t.Errorf("ParsePath(%q) succeeded", bad)
 		}
 	}
 }
