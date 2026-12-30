@@ -56,6 +56,8 @@ func TestRuleSet18Rows(t *testing.T) {
 				"grants/g-1/retiringPrincipal|": `"arn:aws:iam::111111111111:role/admin"`}}}},
 		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":{"keyId":"` + keyARN + `","grantId":"g-1"}`,
 			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-1|": "null"}}}},
+		{"kms.amazonaws.com", "RetireGrant", `"requestParameters":null,"responseElements":{"keyId":"` + keyARN + `"},"additionalEventData":{"grantId":"g-2"}`,
+			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-2|": "null"}}}},
 		{"kms.amazonaws.com", "RevokeGrant", `"requestParameters":{"keyId":"` + key + `","grantId":"g-1"}`,
 			[]want{{"kms_key", "update", keyARN, map[string]string{"grants/g-1|": "null"}}}},
 		{"ec2.amazonaws.com", "CreateLaunchTemplate",

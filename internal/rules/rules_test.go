@@ -14,7 +14,7 @@ import (
 
 func TestDefaultLoads(t *testing.T) {
 	s := MustDefault()
-	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v23+") {
+	if s.Source != "aws.cloudtrail" || !strings.HasPrefix(s.NormalizerVersion, "aws.cloudtrail/v24+") {
 		t.Fatalf("source %q version %q", s.Source, s.NormalizerVersion)
 	}
 	if s.Lookup("s3.amazonaws.com", "CreateBucket").Action != "create" {
@@ -407,6 +407,7 @@ var pinned = map[string]string{
 	"aws.cloudtrail/v21": "dcda3171d845",
 	"aws.cloudtrail/v22": "6c257d4fb8b7",
 	"aws.cloudtrail/v23": "65cd44aee86b",
+	"aws.cloudtrail/v24": "731063589238",
 }
 
 func TestRuleVersionPinned(t *testing.T) {
