@@ -167,7 +167,7 @@ session_name, session_arn, caller, provider FROM sc_sts_sessions ORDER BY sid`
 	beforeLookups := lookups(t, d, ss)
 	genBefore, _ := d.Generation(ctx, "o")
 	res, err := d.Migrate(ctx)
-	if err != nil || len(res.Applied) != 5 || res.Applied[0].File != "20261227060000_index_keys.sql" {
+	if err != nil || len(res.Applied) != 6 || res.Applied[0].File != "20261227060000_index_keys.sql" {
 		t.Fatalf("migrate: %+v %v", res, err)
 	}
 	if after := dump(t, d, cols); !reflect.DeepEqual(before, after) {
