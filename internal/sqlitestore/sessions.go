@@ -72,7 +72,11 @@ func scanSessions(rows *sql.Rows) ([]timeline.Session, error) {
 // tenant. The index on the org and the key's last eight characters
 // (ADR-0021) finds the candidates; the full key is compared on the row.
 func (d *DB) SessionsByKey(ctx context.Context, org, accessKeyID string, from, to time.Time) ([]timeline.Session, error) {
-	rows, err := d.db.QueryContext(ctx, sessionsByKey, org, accessKeyID, bound(from), bound(to))
+	st, err := d.byKey.get(d.db)
+	if err != nil {
+		return nil, d.wrap("sessions by key", err)
+	}
+	rows, err := st.QueryContext(ctx, org, accessKeyID, bound(from), bound(to))
 	if err != nil {
 		return nil, d.wrap("sessions by key", err)
 	}
@@ -92,7 +96,11 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 	// index serves the ARN's two parts (ADR-0021), the full tail compared
 	// on the row; a prefix not in sc_session_strings matches nothing.
 	prefix, tail := splitARN(sessionARN)
-	rows, err := d.db.QueryContext(ctx, sessionsByARN, org, tail, prefix, bound(from), bound(to))
+	st, err := d.byARN.get(d.db)
+	if err != nil {
+		return nil, d.wrap("sessions by arn", err)
+	}
+	rows, err := st.QueryContext(ctx, org, tail, prefix, bound(from), bound(to))
 	if err != nil {
 		return nil, d.wrap("sessions by arn", err)
 	}

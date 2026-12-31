@@ -128,6 +128,10 @@ type DB struct {
 
 	closeOnce sync.Once
 
+	// byKey and byARN are the session lookups attribution runs once per
+	// call, prepared on first use (stmt.go).
+	byKey, byARN lazyStmt
+
 	// strings caches the ids of sc_session_strings (sessiondict.go).
 	stringsMu sync.Mutex
 	strings   map[string]int64
@@ -215,7 +219,8 @@ func Open(ctx context.Context, path string, o Options) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlitestore: open %s: %w", path, err)
 	}
-	return &DB{db: db, path: path, tel: o.Tel}, nil
+	return &DB{db: db, path: path, tel: o.Tel,
+		byKey: lazyStmt{query: sessionsByKey}, byARN: lazyStmt{query: sessionsByARN}}, nil
 }
 
 // Path is the database file.
@@ -226,6 +231,8 @@ func (d *DB) Path() string { return d.path }
 // never on the write path.
 func (d *DB) Close() {
 	d.closeOnce.Do(func() {
+		d.byKey.close()
+		d.byARN.close()
 		_ = d.db.Close()
 		if d.tel != nil {
 			d.tel.DBBytes.Store(FileBytes(d.path))
