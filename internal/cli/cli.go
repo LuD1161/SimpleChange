@@ -915,7 +915,7 @@ func runIngest(e *env, o any) (err error) {
 		err = e.pruneSessions(&opts.common, opts.sessionGrace, st, opts.org, pr)
 	}
 	if err == nil && db != nil {
-		e.updateStoredAnswers(st, opts.org)
+		e.updateStoredAnswers(db, st, opts.org)
 	}
 	if err == nil {
 		if err = save(); err != nil {
@@ -1436,7 +1436,24 @@ func (e *env) storedAnswers(st store.Store, opts *attributeOpts) (func(context.C
 // answers yet is left to `timeline attribute`, which knows the
 // configuration. A failure is a warning: the changes are stored, and the
 // next command that prints attribution catches up.
-func (e *env) updateStoredAnswers(st store.Store, org string) {
+// updateCacheKiB is the page cache of each connection the stored-answer
+// update reads through on SQLite: as session cleanup's reads.
+const updateCacheKiB = 32 << 10
+
+func (e *env) updateStoredAnswers(db dbStore, st store.Store, org string) {
+	if d, ok := db.(*sqlitestore.DB); ok {
+		// Ingest's connections keep a 256 MiB page cache each. The update
+		// reads sessions spread over the whole history, so on them its
+		// memory grew with the history (ADR-0022 promises it follows the
+		// batch); on a second handle with a small cache it does not.
+		r, err := d.Reader(e.ctx, updateCacheKiB)
+		if err != nil {
+			e.log.Warn("stored attribution answers not updated; the next timeline attribute will", "err", err)
+			return
+		}
+		defer r.Close()
+		st = r
+	}
 	ans, ok := store.AnswersOf(st)
 	if !ok {
 		return

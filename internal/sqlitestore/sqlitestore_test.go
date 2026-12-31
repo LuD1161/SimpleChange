@@ -613,6 +613,22 @@ func TestOpenConnectionTuning(t *testing.T) {
 	if cache == -262144 || auto == 65536 {
 		t.Errorf("untuned open has cache_size %d, wal_autocheckpoint %d", cache, auto)
 	}
+	// A reader handle keeps the checkpoint setting and takes its own,
+	// smaller cache.
+	r, err := d.Reader(ctx, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.db.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.db.QueryRowContext(ctx, `PRAGMA wal_autocheckpoint`).Scan(&auto); err != nil {
+		t.Fatal(err)
+	}
+	if cache != -1024 || auto != 65536 || r.tel != nil {
+		t.Errorf("reader: cache_size %d, wal_autocheckpoint %d, telemetry %v; want -1024, 65536, none", cache, auto, r.tel)
+	}
 }
 
 // Checkpoint leaves the WAL empty without losing committed rows, so a bulk

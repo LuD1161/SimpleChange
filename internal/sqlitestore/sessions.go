@@ -116,12 +116,22 @@ func (d *DB) SessionsByARN(ctx context.Context, org, sessionARN string, from, to
 // (org, role, provider) index serves web identity sessions, the only kind
 // attribution asks for.
 func (d *DB) SessionRoles(ctx context.Context, org, kind string) ([]store.SessionRole, error) {
-	kindSQL := `kind = ?`
+	q := `SELECT DISTINCT role_arn, coalesce(provider, '') AS p FROM sc_sts_sessions
+WHERE org_id = ? AND kind = ? AND role_arn <> '' ORDER BY role_arn COLLATE BINARY, p COLLATE BINARY`
+	args := []any{org, kind}
 	if kind == timeline.SessionWebIdentity {
-		kindSQL += ` AND kind_ref = ` + strconv.Itoa(kindWebIdentity) // the partial index needs the literal
+		// Through the view the planner walks every session of the org on
+		// the time index, which fills the page cache in proportion to the
+		// stored history (161 MB of a 14-day store); the partial index
+		// holds only web identity sessions, by role.
+		q = `SELECT DISTINCT r.value, v.value AS p FROM sc_sessions s INDEXED BY sc_sessions_roles
+JOIN sc_session_strings r ON r.id = s.role
+JOIN sc_session_strings v ON v.id = s.provider
+WHERE s.org = (SELECT id FROM sc_session_strings WHERE value = ?) AND s.kind = ` + strconv.Itoa(kindWebIdentity) + ` AND r.value <> ''
+ORDER BY r.value COLLATE BINARY, p COLLATE BINARY`
+		args = []any{org}
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT DISTINCT role_arn, coalesce(provider, '') AS p FROM sc_sts_sessions
-WHERE org_id = ? AND `+kindSQL+` AND role_arn <> '' ORDER BY role_arn COLLATE BINARY, p COLLATE BINARY`, org, kind)
+	rows, err := d.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, d.wrap("session roles", err)
 	}

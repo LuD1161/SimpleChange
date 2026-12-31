@@ -121,6 +121,8 @@ type DB struct {
 	db   *sql.DB
 	path string
 	tel  *Telemetry
+	// opts are the options Open was given (Reader opens with them).
+	opts Options
 
 	// writeMu queues this process's write transactions, so they never wait
 	// on each other inside SQLite's busy handler.
@@ -222,9 +224,23 @@ func Open(ctx context.Context, path string, o Options) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlitestore: open %s: %w", path, err)
 	}
-	return &DB{db: db, path: path, tel: o.Tel,
+	return &DB{db: db, path: path, tel: o.Tel, opts: o,
 		byKey: lazyStmt{query: sessionsByKey}, byARN: lazyStmt{query: sessionsByARN},
 		eventRowsOf: lazyStmt{query: eventRowsOf}, answersByLink: lazyStmt{query: answersByLink}}, nil
+}
+
+// Reader opens a second handle on the same file, with d's options except
+// that its connections (at most two) keep at most cacheKiB KiB of page
+// cache each and it keeps no telemetry. Ingest opens its store with a
+// large cache for the bulk write; work that runs after the write and reads
+// pages spread over the stored history (the stored-answer update) runs
+// here instead, so its memory stays bounded whatever the history. The
+// checkpoint setting is d's, so the handle's first write does not
+// checkpoint a WAL that d lets grow.
+func (d *DB) Reader(ctx context.Context, cacheKiB int) (*DB, error) {
+	o := d.opts
+	o.MaxConns, o.CacheSizeKiB, o.Tel, o.Create = 2, cacheKiB, nil, false
+	return Open(ctx, d.path, o)
 }
 
 // Path is the database file.
