@@ -34,6 +34,10 @@ const migrateLockID int64 = 0x53436d6967726174 // "SCmigrat"
 // ErrSchemaBehind means the database lacks migrations this binary needs.
 var ErrSchemaBehind = errors.New("the database schema is older than this binary: run `simple-change db migrate` with the migrate role")
 
+// ErrSchemaAhead means a newer binary migrated the database: this one may
+// read it but must not write it (the writer schema version of ADR-0022).
+var ErrSchemaAhead = errors.New("the database schema is newer than this binary: upgrade simple-change to write to it")
+
 // ErrNotMigrateRole means db migrate ran as a role that may not change the
 // schema or the migrations table, such as the runtime role.
 var ErrNotMigrateRole = errors.New("this role may not change the schema: run `simple-change db migrate` as the migrate role (the one with DDL rights, docs/postgres.md)")
@@ -249,6 +253,29 @@ func (d *DB) CheckSchema(ctx context.Context) (int64, error) {
 	}
 	if current < target {
 		return current, fmt.Errorf("pgstore: schema version %d, binary needs %d: %w", current, target, ErrSchemaBehind)
+	}
+	return current, nil
+}
+
+// CheckWritable is CheckSchema for a command that writes: it also refuses a
+// database whose schema is newer than this binary's migrations
+// (ErrSchemaAhead). Reading a newer schema is safe.
+func (d *DB) CheckWritable(ctx context.Context) (int64, error) {
+	current, err := d.CheckSchema(ctx)
+	if err != nil {
+		return current, err
+	}
+	p, db, err := d.provider(false)
+	if err != nil {
+		return current, d.wrap("check schema", err)
+	}
+	defer func() { _ = db.Close() }()
+	_, target, err := p.GetVersions(ctx)
+	if err != nil {
+		return current, d.wrap("check schema", err)
+	}
+	if current > target {
+		return current, fmt.Errorf("pgstore: schema version %d, binary knows up to %d: %w", current, target, ErrSchemaAhead)
 	}
 	return current, nil
 }

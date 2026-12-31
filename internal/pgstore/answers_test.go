@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -224,5 +225,26 @@ func TestManualActorRowsAppendOnly(t *testing.T) {
 	}
 	if _, err := d.pool.Exec(ctx, `UPDATE sc_attr_manual SET revoked_by = 'other@example.com', revoked_at = 1 WHERE org_id = 'o' AND id = $1`, id); sqlState(err) != "0A000" {
 		t.Errorf("second revoke by SQL: %v, want feature_not_supported", err)
+	}
+}
+
+// A database migrated by a newer binary is readable but refuses writes
+// (ADR-0022 writer schema version): CheckWritable returns ErrSchemaAhead
+// when the schema_migrations top is past this binary's last migration.
+func TestCheckWritableRefusesSchemaAhead(t *testing.T) {
+	d, db := migrated(t)
+	ctx := context.Background()
+	if _, err := d.CheckWritable(ctx); err != nil {
+		t.Fatalf("current schema: %v", err)
+	}
+	m := open(t, db.migrateURL, nil)
+	if _, err := m.pool.Exec(ctx, `INSERT INTO schema_migrations (version_id, is_applied) VALUES ($1, true)`, latestVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CheckSchema(ctx); err != nil {
+		t.Fatalf("reading a newer schema: %v", err)
+	}
+	if _, err := d.CheckWritable(ctx); !errors.Is(err, ErrSchemaAhead) {
+		t.Fatalf("write check: %v, want ErrSchemaAhead", err)
 	}
 }
