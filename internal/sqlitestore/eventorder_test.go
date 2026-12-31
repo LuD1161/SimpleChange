@@ -34,12 +34,12 @@ ORDER BY ` + eventOrder + ` LIMIT ?`, []any{"o", int64(1), int64(1), "e", "t", "
 			var id, parent, notused int
 			var detail string
 			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				t.Fatal(err)
 			}
 			plan = append(plan, detail)
 		}
-		rows.Close()
+		_ = rows.Close()
 		joined := strings.Join(plan, "; ")
 		if !strings.Contains(joined, "USING INDEX sc_timeline_rows_time") {
 			t.Errorf("%s does not use sc_timeline_rows_time: %s", name, joined)
