@@ -26,20 +26,21 @@ const (
 	firstVersion = int64(20261219200000)
 	// the timeline migration, the dropped-writes migration, and the schema
 	// version after every migration
-	timelineFile  = "20261219210000_timeline_sessions_coverage.sql"
-	droppedFile   = "20261224000000_dropped_writes.sql"
-	sessionsFile  = "20261224010000_sessions_by_arn.sql"
-	rawFile       = "20261225000000_raw_records.sql"
-	summaryFile   = "20261227000000_raw_summary.sql"
-	unredFile     = "20261227010000_unredacted.sql"
-	rolesFile     = "20261227020000_session_roles_index.sql"
-	stringsFile   = "20261227030000_session_strings.sql"
-	pruneFile     = "20261227051500_session_prune_state.sql"
-	keptOldFile   = "20261230010000_session_prune_kept_old.sql"
-	answersFile   = "20261231000000_attribution_answers.sql"
-	reopenFile    = "20261231000100_attr_reopens.sql"
-	manualFile    = "20261231000200_attr_manual.sql"
-	latestVersion = int64(20261231000200)
+	timelineFile   = "20261219210000_timeline_sessions_coverage.sql"
+	droppedFile    = "20261224000000_dropped_writes.sql"
+	sessionsFile   = "20261224010000_sessions_by_arn.sql"
+	rawFile        = "20261225000000_raw_records.sql"
+	summaryFile    = "20261227000000_raw_summary.sql"
+	unredFile      = "20261227010000_unredacted.sql"
+	rolesFile      = "20261227020000_session_roles_index.sql"
+	stringsFile    = "20261227030000_session_strings.sql"
+	pruneFile      = "20261227051500_session_prune_state.sql"
+	keptOldFile    = "20261230010000_session_prune_kept_old.sql"
+	answersFile    = "20261231000000_attribution_answers.sql"
+	reopenFile     = "20261231000100_attr_reopens.sql"
+	manualFile     = "20261231000200_attr_manual.sql"
+	eventOrderFile = "20261231000300_timeline_rows_event_order.sql"
+	latestVersion  = int64(20261231000300)
 )
 
 func account(o, id string, regions ...string) Account {
@@ -64,11 +65,12 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Applied) != 14 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
+	if len(res.Applied) != 15 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
 		res.Applied[1].File != timelineFile || res.Applied[2].File != droppedFile || res.Applied[3].File != sessionsFile ||
 		res.Applied[4].File != rawFile || res.Applied[5].File != summaryFile || res.Applied[6].File != unredFile || res.Applied[7].File != rolesFile ||
 		res.Applied[8].File != stringsFile || res.Applied[9].File != pruneFile || res.Applied[10].File != keptOldFile ||
-		res.Applied[11].File != answersFile || res.Applied[12].File != reopenFile || res.Applied[13].File != manualFile || res.Version != latestVersion {
+		res.Applied[11].File != answersFile || res.Applied[12].File != reopenFile || res.Applied[13].File != manualFile ||
+		res.Applied[14].File != eventOrderFile || res.Version != latestVersion {
 		t.Fatalf("first run: %+v", res)
 	}
 	wantGrants := []string{"sc_attr_answers", "sc_attr_link_values", "sc_attr_links", "sc_attr_manual", "sc_attr_meta", "sc_attr_reopens", "sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_session_prune", "sc_session_strings", "sc_sessions", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
@@ -90,7 +92,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	// 15 tables and the sc_sts_sessions view, the migrations table, EXECUTE
 	// on sc_ensure_month, SELECT on the two DEFAULT partitions and the
 	// four sequences.
-	if snap["migrations_applied"] != uint64(14) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(25) {
+	if snap["migrations_applied"] != uint64(15) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(25) {
 		t.Errorf("telemetry %v", snap)
 	}
 }

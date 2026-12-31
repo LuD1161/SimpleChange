@@ -89,7 +89,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Fatalf("fresh file: %v, want ErrSchemaBehind", err)
 	}
 	res, err := d.Migrate(ctx)
-	if err != nil || len(res.Applied) != 11 || res.Version != 20261231000200 || res.Applied[0].File != "20261226000000_initial.sql" ||
+	if err != nil || len(res.Applied) != 12 || res.Version != 20261231000300 || res.Applied[0].File != "20261226000000_initial.sql" ||
 		res.Applied[2].File != "20261227010000_unredacted.sql" {
 		t.Fatalf("migrate: %+v %v", res, err)
 	}
@@ -112,7 +112,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Errorf("file mode %v %v, want 0600", fi.Mode(), err)
 	}
 	snap := tel.Snapshot()
-	if snap["migrations_applied"] != uint64(11) || snap["schema_version"] != int64(20261231000200) || snap["sqlite_db_bytes"].(uint64) == 0 {
+	if snap["migrations_applied"] != uint64(12) || snap["schema_version"] != int64(20261231000300) || snap["sqlite_db_bytes"].(uint64) == 0 {
 		t.Errorf("telemetry %v", snap)
 	}
 }
