@@ -30,7 +30,7 @@ func migratedSQLite(t *testing.T) string {
 		t.Fatalf("migrate: %s%s", r.stdout, r.stderr)
 	}
 	s := readSummaries(t, tel)[0]
-	if s.Store["backend"] != "sqlite" || s.Store["migrations_applied"] != float64(11) || s.Store["sqlite_db_bytes"].(float64) == 0 {
+	if s.Store["backend"] != "sqlite" || s.Store["migrations_applied"] != float64(12) || s.Store["sqlite_db_bytes"].(float64) == 0 {
 		t.Errorf("migrate telemetry %v", s.Store)
 	}
 	if r := sc(t, "db", "migrate", "--telemetry", "off"); r.code != 0 || !strings.Contains(r.stdout, "schema is up to date") {

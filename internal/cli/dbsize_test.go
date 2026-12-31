@@ -17,7 +17,7 @@ import (
 // and one more STS session may cost. A change that needs more raises the
 // number here, in the open, with the reason in its commit.
 const (
-	changeBudget  = 2000
+	changeBudget  = 2010 // 2000 before the timeline event-order index (2026-12-31); the wider index adds ~1 B per change
 	copyBudget    = 2500 // with --raw copy
 	sessionBudget = 250  // 283 before the session indexes were keyed on suffixes (ADR-0021), 235 after
 )
