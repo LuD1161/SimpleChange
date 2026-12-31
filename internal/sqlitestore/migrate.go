@@ -25,6 +25,11 @@ const MigrationsTable = "schema_migrations"
 // one than this binary needs.
 var ErrSchemaBehind = errors.New("the database schema is older than this binary: run `simple-change db migrate` on it first")
 
+// ErrSchemaAhead means a newer binary migrated the file: this one may read
+// it but must not write it, since it does not keep what the newer schema
+// added (the writer schema version of ADR-0022).
+var ErrSchemaAhead = errors.New("the database schema is newer than this binary: upgrade simple-change to write to it")
+
 // Migration is one applied migration.
 type Migration struct {
 	Version  int64
@@ -113,6 +118,28 @@ func (d *DB) CheckSchema(ctx context.Context) (int64, error) {
 	}
 	if current < target {
 		return current, fmt.Errorf("sqlitestore: schema version %d, binary needs %d: %w", current, target, ErrSchemaBehind)
+	}
+	return current, nil
+}
+
+// CheckWritable is CheckSchema for a command that writes: it also refuses
+// a file whose schema is newer than this binary's migrations
+// (ErrSchemaAhead).
+func (d *DB) CheckWritable(ctx context.Context) (int64, error) {
+	current, err := d.CheckSchema(ctx)
+	if err != nil {
+		return current, err
+	}
+	p, err := d.provider()
+	if err != nil {
+		return current, d.wrap("check schema", err)
+	}
+	_, target, err := p.GetVersions(ctx)
+	if err != nil {
+		return current, d.wrap("check schema", err)
+	}
+	if current > target {
+		return current, fmt.Errorf("sqlitestore: schema version %d, binary knows up to %d: %w", current, target, ErrSchemaAhead)
 	}
 	return current, nil
 }

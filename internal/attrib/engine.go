@@ -91,6 +91,18 @@ type Engine struct {
 	// err is the first session lookup error; see Err.
 	errMu sync.Mutex
 	err   error
+	// links, when set, collects every stored input the Attribute call in
+	// progress reads (ADR-0022 section 3); see AttributeStored. An engine
+	// that records links is used by one goroutine at a time.
+	links map[store.Link]struct{}
+}
+
+// link records one stored input the answer in progress read, or looked
+// for and did not find.
+func (e *Engine) link(kind store.LinkKind, v string) {
+	if e.links != nil && v != "" {
+		e.links[store.Link{Kind: kind, Value: v}] = struct{}{}
+	}
 }
 
 // SessionLookup returns the sessions that issued an access key and were
@@ -210,16 +222,24 @@ const sessionSkew = 5 * time.Minute
 
 // Attribute attributes one event.
 func (e *Engine) Attribute(in Input) Result {
+	r, si := e.actorPart(&in)
+	return e.finish(r, &in, si)
+}
+
+// actorPart is the part of an event's result that depends only on its
+// actor and time, the stored inputs and the configuration (ADR-0022
+// section 2): the same for every row of the event, so it can be stored
+// once per event.
+func (e *Engine) actorPart(in *Input) (Result, signIn) {
 	r := e.actor(&in.Actor, in.OccurredAt, 0)
 	if r.Evidence == nil {
 		r.Evidence = []string{}
 	}
 	viaService(&r, &in.Actor)
-	si := e.ssoSignIn(&in.Actor)
-	e.flags(&r, &in, &si)
 	if e.tel != nil {
 		// Only the walk behind the answer: candidates agreeingSessions
-		// resolved and set aside are not counted.
+		// resolved and set aside are not counted. Counted where the walk
+		// runs, so a stored answer read later adds none.
 		w := r.walk
 		e.tel.ChainHops.Add(uint64(w.hops))
 		e.tel.SessionJoins.Add(uint64(w.joins))
@@ -229,8 +249,24 @@ func (e *Engine) Attribute(in Input) Result {
 		e.tel.SessionARNAgreed.Add(uint64(w.arnAgreed))
 		e.tel.SessionARNAmbiguous.Add(uint64(w.arnAmbiguous))
 	}
+	return r, e.ssoSignIn(&in.Actor)
+}
+
+// finish works out the flags of an actor part for one input, as read, and
+// counts the result.
+func (e *Engine) finish(r Result, in *Input, si signIn) Result {
+	e.flags(&r, in, &si)
 	e.tel.count(&r)
 	return r
+}
+
+// nameOnlyIAM is an IAM user ARN without its path, as the timeline keys IAM
+// users; any other value is returned as it is.
+func nameOnlyIAM(arn string) string {
+	if n, _, ok := entitykey.SplitIAMPath(arn); ok {
+		return n
+	}
+	return arn
 }
 
 func (e *Engine) flags(r *Result, in *Input, si *signIn) {
@@ -376,6 +412,7 @@ func otherRoleNote(r Result, a *timeline.Actor, s *timeline.Session) Result {
 // noSession runs the rules for an identity whose access key no stored
 // session issued.
 func (e *Engine) noSession(a *timeline.Actor) Result {
+	e.link(store.LinkRole, a.IssuerARN)
 	if isGitHub(a.IdentityProvider) || e.ciRoles[a.IssuerARN] {
 		return ciRole(a)
 	}
@@ -499,6 +536,9 @@ func PlatformRoleKey(arn string) (string, error) {
 // isPlatform reports whether a session's issuer is a registered platform
 // role ARN.
 func (e *Engine) isPlatform(issuer string) bool {
+	// Recorded whether or not a platform role is configured, so a later
+	// --platform-role change finds the answers it touches.
+	e.link(store.LinkRole, issuer)
 	if issuer == "" || len(e.platform) == 0 {
 		return false
 	}
@@ -547,6 +587,7 @@ func ssoSession(a *timeline.Actor) (Result, bool) {
 }
 
 func (e *Engine) iamUser(arn, via string) Result {
+	e.link(store.LinkIAMUser, nameOnlyIAM(arn))
 	var ev []string
 	if via != "" {
 		ev = append(ev, via)
@@ -669,6 +710,7 @@ func (e *Engine) lookupSessions(key string, from, to time.Time, unbounded bool) 
 	if e.tel != nil {
 		start = time.Now()
 	}
+	e.link(store.LinkAccessKey, key)
 	ss, err := e.lookup(key, from, to)
 	if e.tel != nil {
 		e.tel.lookup(time.Since(start), len(ss), unbounded, err != nil)
@@ -804,6 +846,7 @@ func sameActor(x, y *Result) bool {
 // lookupByARN runs one session lookup by session ARN, counted with the
 // lookups by key; an error is kept for Err and reads as no session.
 func (e *Engine) lookupByARN(arn string, from, to time.Time) []timeline.Session {
+	e.link(store.LinkSessionARN, arn)
 	if e.byARN == nil {
 		return nil
 	}

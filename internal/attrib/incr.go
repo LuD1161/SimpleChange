@@ -1,0 +1,721 @@
+package attrib
+
+import (
+	"bytes"
+	"cmp"
+	"compress/flate"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
+)
+
+// EngineVersion names the attribution rules of this binary for stored
+// answers (ADR-0022 section 4). Change it in every change that can change
+// an actor part (actorPart): a stored answer of another version is never
+// read, and the next `timeline attribute` or ingest rebuilds them all.
+const EngineVersion = "attrib-1"
+
+// Config is the configuration stored answers depend on: the registered
+// platform role keys and the owner map read from --owners. Terraform state
+// is not part of it: it feeds only flags, worked out at read.
+type Config struct {
+	PlatformRoles []string          `json:"platform_roles,omitempty"`
+	Owners        map[string]string `json:"owners,omitempty"`
+}
+
+// NewConfig is the stored form of a run's configuration: platform roles as
+// their keys (PlatformRoleKey), sorted, without repeats. A role ARN that
+// is not valid is left out, as New leaves it out.
+func NewConfig(platformRoles []string, owners OwnerMap) Config {
+	var c Config
+	for _, arn := range platformRoles {
+		if k, err := PlatformRoleKey(arn); err == nil {
+			c.PlatformRoles = append(c.PlatformRoles, k)
+		}
+	}
+	slices.Sort(c.PlatformRoles)
+	c.PlatformRoles = slices.Compact(c.PlatformRoles)
+	if len(owners) > 0 {
+		c.Owners = map[string]string(owners)
+	}
+	return c
+}
+
+// Hash is a stable digest of c (JSON sorts map keys).
+func (c Config) Hash() string {
+	b, _ := json.Marshal(c) // strings only: cannot fail
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:12])
+}
+
+// answerState is the meta row's state: the configuration the answers were
+// worked out under, the web identity roles they saw (for trigger 5/6: a
+// change in that set reopens the role's answers), and, while a fill runs,
+// how far it got.
+type answerState struct {
+	Config Config              `json:"config"`
+	Roles  []store.SessionRole `json:"roles,omitempty"`
+	Fill   *store.AnswerKey    `json:"fill,omitempty"`
+}
+
+func decodeState(b []byte) (answerState, error) {
+	var s answerState
+	if len(b) == 0 {
+		return s, nil
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, fmt.Errorf("attrib: stored answer state: %w", err)
+	}
+	return s, nil
+}
+
+func (s *answerState) encode() []byte {
+	b, _ := json.Marshal(s)
+	return b
+}
+
+// UpdateOptions configures Update.
+type UpdateOptions struct {
+	// Config is the configuration to attribute under. With StoredConfig
+	// set it is ignored and the stored one is used (ingest, which has no
+	// --owners or --platform-role).
+	Config       Config
+	StoredConfig bool
+	// NoFill makes Update do nothing on a store with no answers yet, or
+	// whose answers are of another engine version (ingest leaves the
+	// first fill to `timeline attribute`, which knows the configuration).
+	NoFill bool
+	// Batch is how many answers a fill commits at a time; 0 means 2000.
+	// It bounds the fill's memory.
+	Batch int
+	// Reopens returns extra links to reopen for the inputs written in
+	// (after, upTo]: deletion records of session cleanup and the like.
+	// Each link goes through the same index lookup as a changed session's.
+	Reopens func(ctx context.Context, org string, after, upTo int64) ([]store.Link, error)
+	// ConfigLinks turns a configuration change into the links whose
+	// answers it can change. ok false (or a nil ConfigLinks) rebuilds every
+	// answer instead.
+	ConfigLinks func(old, cur Config) (links []store.Link, ok bool)
+	Tel         *IncrTelemetry // nil switches telemetry off
+	// SessionTel counts the session lookups the run makes.
+	SessionTel *Telemetry
+}
+
+// Update mode names, in UpdateResult.Mode and telemetry.
+const (
+	ModeCurrent     = "current"     // answers were up to date
+	ModeIncremental = "incremental" // changes since the mark attributed
+	ModeFill        = "fill"        // first fill (or a resumed one)
+	ModeRebuild     = "rebuild"     // engine version or configuration changed
+	ModeSkipped     = "skipped"     // NoFill and nothing to update
+)
+
+// UpdateResult says what one Update did.
+type UpdateResult struct {
+	Mode       string
+	Mark       int64 // the mark after the run
+	Attributed int   // answers written
+	Deleted    int   // answers of events no longer stored
+	// Reopened counts the answers each link kind reopened (an answer
+	// reopened by two kinds counts under both); "row" counts changed
+	// events, "reopen" the Reopens hook's links, "config" ConfigLinks'.
+	Reopened map[string]int
+	Lookups  int // link index lookups, misses included
+	Duration time.Duration
+}
+
+// Ready reports whether the stored answers of org can be read as they are
+// for a run under cfg: filled by this engine version under cfg, and with
+// nothing ingested since. why says what is missing, for stderr.
+func Ready(ctx context.Context, ans store.Answers, org string, cfg Config) (ok bool, why string, err error) {
+	m, found, err := ans.AttrMeta(ctx, org)
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case !found:
+		return false, "no stored answers yet", nil
+	case m.Engine != EngineVersion:
+		return false, "stored answers are of engine version " + m.Engine + ", this binary is " + EngineVersion, nil
+	}
+	s, err := decodeState(m.State)
+	if err != nil {
+		return false, "", err
+	}
+	if s.Fill != nil {
+		return false, "the first fill of the stored answers has not finished", nil
+	}
+	if m.Config != cfg.Hash() {
+		return false, "stored answers were worked out under another --owners or --platform-role", nil
+	}
+	top, err := ans.TopSeq(ctx, org)
+	if err != nil {
+		return false, "", err
+	}
+	if top != m.Mark {
+		return false, "changes were stored since the answers were", nil
+	}
+	return true, "", nil
+}
+
+// Update brings org's stored answers up to date (ADR-0022): the first run
+// fills them, later runs attribute the changes stored since the mark and
+// reopen the answers whose inputs changed, through the link index. A
+// changed engine version or configuration rebuilds them (configuration:
+// unless ConfigLinks turns it into links). It writes through ans, which
+// must be st's.
+func Update(ctx context.Context, st store.Store, ans store.Answers, org string, o UpdateOptions) (UpdateResult, error) {
+	start := time.Now()
+	res, err := update(ctx, st, ans, org, o)
+	res.Duration = time.Since(start)
+	o.Tel.record(&res, err)
+	return res, err
+}
+
+func update(ctx context.Context, st store.Store, ans store.Answers, org string, o UpdateOptions) (UpdateResult, error) {
+	m, found, err := ans.AttrMeta(ctx, org)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	var s answerState
+	if found {
+		if s, err = decodeState(m.State); err != nil {
+			return UpdateResult{}, err
+		}
+	}
+	cfg := o.Config
+	if o.StoredConfig {
+		cfg = s.Config
+	}
+	switch {
+	case !found || m.Engine != EngineVersion:
+		if o.NoFill {
+			return UpdateResult{Mode: ModeSkipped, Mark: m.Mark}, nil
+		}
+		mode := ModeFill
+		if found {
+			mode = ModeRebuild
+		}
+		return fill(ctx, st, ans, org, cfg, nil, mode, o)
+	case s.Fill != nil:
+		if o.NoFill {
+			return UpdateResult{Mode: ModeSkipped, Mark: m.Mark}, nil
+		}
+		if m.Config == cfg.Hash() {
+			return fill(ctx, st, ans, org, cfg, &m, ModeFill, o)
+		}
+		return fill(ctx, st, ans, org, cfg, nil, ModeRebuild, o)
+	case m.Config != cfg.Hash():
+		if o.ConfigLinks != nil {
+			if links, ok := o.ConfigLinks(s.Config, cfg); ok {
+				return incremental(ctx, st, ans, org, m, s, cfg, links, o)
+			}
+		}
+		return fill(ctx, st, ans, org, cfg, nil, ModeRebuild, o)
+	}
+	return incremental(ctx, st, ans, org, m, s, cfg, nil, o)
+}
+
+// stored is the encoded form of an actor part: the Result as JSON and the
+// Identity Center sign-in the flags read.
+type stored struct {
+	Result     Result `json:"r"`
+	SignInKind string `json:"sk,omitempty"`
+	SignInEv   string `json:"se,omitempty"`
+}
+
+// answerCodecV1 is the first byte of an encoded answer: DEFLATE of the
+// JSON form of stored.
+const answerCodecV1 = 1
+
+var answerWriters = sync.Pool{New: func() any {
+	w, err := flate.NewWriter(io.Discard, flate.BestSpeed)
+	if err != nil { // only an invalid level fails, and it is a constant
+		panic(err)
+	}
+	return w
+}}
+
+func encodeAnswer(r *Result, si signIn) []byte {
+	j, _ := json.Marshal(stored{Result: *r, SignInKind: si.kind, SignInEv: si.evidence}) // cannot fail: no channels or funcs
+	var out bytes.Buffer
+	out.Grow(len(j)/3 + 8)
+	out.WriteByte(answerCodecV1)
+	w := answerWriters.Get().(*flate.Writer)
+	defer answerWriters.Put(w)
+	w.Reset(&out)
+	_, _ = w.Write(j)
+	_ = w.Close()
+	return out.Bytes()
+}
+
+func decodeAnswer(b []byte) (Result, signIn, error) {
+	if len(b) == 0 || b[0] != answerCodecV1 {
+		return Result{}, signIn{}, errors.New("attrib: stored answer in a format this version does not know")
+	}
+	r := flate.NewReader(bytes.NewReader(b[1:]))
+	defer func() { _ = r.Close() }()
+	j, err := io.ReadAll(io.LimitReader(r, 4<<20))
+	if err != nil {
+		return Result{}, signIn{}, fmt.Errorf("attrib: stored answer: %w", err)
+	}
+	var s stored
+	if err := json.Unmarshal(j, &s); err != nil {
+		return Result{}, signIn{}, fmt.Errorf("attrib: stored answer: %w", err)
+	}
+	if s.Result.Evidence == nil {
+		s.Result.Evidence = []string{}
+	}
+	return s.Result, signIn{kind: s.SignInKind, evidence: s.SignInEv}, nil
+}
+
+// storeOwners is the owner map NewForStore builds (the timeline's owner
+// tags over the --owners file), read one IAM user at a time when an answer
+// asks, so a run that attributes a few changes reads a few users.
+type storeOwners struct {
+	ctx   context.Context
+	st    store.Timeline
+	org   string
+	extra OwnerMap
+	m     map[string]ownerHit
+	err   error
+}
+
+type ownerHit struct {
+	p  string
+	ok bool
+}
+
+func (s *storeOwners) get(k string) (string, bool) {
+	if h, ok := s.m[k]; ok {
+		return h.p, h.ok
+	}
+	var h ownerHit
+	if strings.Contains(k, ":user/") {
+		rows, err := s.st.EntityRows(s.ctx, s.org, k)
+		if err != nil && s.err == nil {
+			s.err = fmt.Errorf("attrib: owners: %w", err)
+		}
+		h.p, h.ok = ownerFromRows(rows)
+	}
+	if !h.ok {
+		h.p, h.ok = s.extra[k]
+	}
+	s.m[k] = h
+	return h.p, h.ok
+}
+
+// Owner implements Owners as OwnerMap.Owner does on the merged map.
+func (s *storeOwners) Owner(arn string) (string, string, bool) {
+	p, ok := s.get(arn)
+	if !ok {
+		if nameOnly := nameOnlyIAM(arn); nameOnly != arn {
+			p, ok = s.get(nameOnly)
+		}
+	}
+	return p, "owner", ok && p != ""
+}
+
+// answerEngine is an engine for working out stored answers: the session
+// and owner reads of NewForStore, link recording on, no flags.
+func answerEngine(ctx context.Context, st store.Store, org string, cfg Config, roles []store.SessionRole, tel *Telemetry) (*Engine, *storeOwners) {
+	owners := &storeOwners{ctx: ctx, st: st, org: org, extra: OwnerMap(cfg.Owners), m: map[string]ownerHit{}}
+	e := New(Options{Owners: owners, Tel: tel})
+	for _, k := range cfg.PlatformRoles {
+		e.platform[k] = true
+	}
+	for _, r := range roles {
+		e.addWebRole(r.RoleARN, r.Provider)
+	}
+	e.readStore(ctx, st, org)
+	e.links = map[store.Link]struct{}{}
+	return e, owners
+}
+
+// answerOf works out the stored answer of one event from its rows (sorted
+// by subject).
+func answerOf(e *Engine, owners *storeOwners, rows []timeline.Row) (store.StoredAnswer, error) {
+	clear(e.links)
+	in := InputOf(rows)
+	r, si := e.actorPart(&in)
+	if err := e.Err(); err != nil {
+		return store.StoredAnswer{}, err
+	}
+	if owners.err != nil {
+		return store.StoredAnswer{}, owners.err
+	}
+	links := make([]store.Link, 0, len(e.links))
+	for l := range e.links {
+		links = append(links, l)
+	}
+	slices.SortFunc(links, func(a, b store.Link) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value))
+	})
+	return store.StoredAnswer{AnswerKey: store.AnswerKey{Key: rows[0].EventKey(), OccurredAt: rows[0].OccurredAt},
+		Answer: encodeAnswer(&r, si), Links: links}, nil
+}
+
+func sortedRoles(ctx context.Context, st store.Store, org string) ([]store.SessionRole, error) {
+	roles, err := st.SessionRoles(ctx, org, timeline.SessionWebIdentity)
+	if err != nil {
+		return nil, fmt.Errorf("attrib: sessions: %w", err)
+	}
+	roles = slices.Clone(roles)
+	slices.SortFunc(roles, func(a, b store.SessionRole) int {
+		return cmp.Or(cmp.Compare(a.RoleARN, b.RoleARN), cmp.Compare(a.Provider, b.Provider))
+	})
+	return slices.Compact(roles), nil
+}
+
+// fill works out every stored event's answer, in event order, committing
+// o.Batch answers at a time with the last event done in the meta row, so an
+// interrupted fill resumes after it (resume is the meta row it left). The
+// mark is the top sequence number at the fill's start; what was ingested
+// during the fill is above it, and the incremental run after the fill
+// handles it.
+func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cfg Config, resume *store.AttrMeta, mode string, o UpdateOptions) (UpdateResult, error) {
+	res := UpdateResult{Mode: mode, Reopened: map[string]int{}}
+	batch := o.Batch
+	if batch <= 0 {
+		batch = 2000
+	}
+	var cur store.AttrMeta
+	var s answerState
+	if resume != nil {
+		cur = *resume
+		var err error
+		if s, err = decodeState(cur.State); err != nil {
+			return res, err
+		}
+	} else {
+		if err := ans.ResetAnswers(ctx, org); err != nil {
+			return res, err
+		}
+		top, err := ans.TopSeq(ctx, org)
+		if err != nil {
+			return res, err
+		}
+		roles, err := sortedRoles(ctx, st, org)
+		if err != nil {
+			return res, err
+		}
+		s = answerState{Config: cfg, Roles: roles, Fill: &store.AnswerKey{}}
+		next := store.AttrMeta{Mark: top, Engine: EngineVersion, Config: cfg.Hash(), State: s.encode()}
+		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Meta: &next, Expect: &store.AttrMeta{None: true}}); err != nil {
+			return res, err
+		}
+		cur = next
+	}
+	after := *s.Fill
+	e, owners := answerEngine(ctx, st, org, cfg, s.Roles, o.SessionTel)
+	var put []store.StoredAnswer
+	flush := func(done bool) error {
+		if len(put) == 0 && !done {
+			return nil
+		}
+		ns := s
+		if done {
+			ns.Fill = nil
+		} else {
+			last := put[len(put)-1].AnswerKey
+			ns.Fill = &last
+		}
+		next := cur
+		next.State = ns.encode()
+		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Put: put, Meta: &next, Expect: &cur}); err != nil {
+			return err
+		}
+		res.Attributed += len(put)
+		cur, s, put = next, ns, put[:0]
+		return nil
+	}
+	resuming := after.Key != (timeline.EventKey{})
+	err := st.EventRows(ctx, org, func(page []timeline.Row) error {
+		for len(page) > 0 {
+			k := page[0].EventKey()
+			n := 1
+			for n < len(page) && page[n].EventKey() == k {
+				n++
+			}
+			rows := page[:n]
+			page = page[n:]
+			if resuming && compareAnswerKey(store.AnswerKey{Key: k, OccurredAt: rows[0].OccurredAt}, after) <= 0 {
+				continue
+			}
+			rows = slices.Clone(rows)
+			slices.SortFunc(rows, func(a, b timeline.Row) int { return cmp.Compare(a.Subject, b.Subject) })
+			a, err := answerOf(e, owners, rows)
+			if err != nil {
+				return err
+			}
+			put = append(put, a)
+			if len(put) >= batch {
+				if err := flush(false); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return res, fmt.Errorf("attrib: fill: %w", err)
+	}
+	if err := flush(true); err != nil {
+		return res, err
+	}
+	res.Mark = cur.Mark
+	// Catch up with what was ingested during the fill.
+	more, err := incremental(ctx, st, ans, org, cur, s, cfg, nil, o)
+	res.Attributed += more.Attributed
+	res.Deleted += more.Deleted
+	res.Lookups += more.Lookups
+	for k, v := range more.Reopened {
+		res.Reopened[k] += v
+	}
+	res.Mark = more.Mark
+	return res, err
+}
+
+// compareAnswerKey orders answers as the store's EventRows and
+// AnswersBetween do: time, event id, tenant, source.
+func compareAnswerKey(a, b store.AnswerKey) int {
+	return cmp.Or(a.OccurredAt.Compare(b.OccurredAt), strings.Compare(a.Key.EventID, b.Key.EventID),
+		strings.Compare(a.Key.Tenant, b.Key.Tenant), strings.Compare(a.Key.Source, b.Key.Source))
+}
+
+// incremental attributes the changes stored in (mark, top] and reopens,
+// through the link index, the answers that read an input that changed:
+// a session's access key and ARN, an IAM user's rows, a web identity role
+// that joined or left the role set, and the links of extra (configuration)
+// and of the Reopens hook. Everything is written in one transaction with
+// the new mark, unless the reopened set is larger than a batch: then the
+// answers go in batches first and the mark last, so a run cut short
+// redoes them.
+func incremental(ctx context.Context, st store.Store, ans store.Answers, org string, m store.AttrMeta, s answerState, cfg Config, extra []store.Link, o UpdateOptions) (UpdateResult, error) {
+	res := UpdateResult{Mode: ModeIncremental, Mark: m.Mark, Reopened: map[string]int{}}
+	top, err := ans.TopSeq(ctx, org)
+	if err != nil {
+		return res, err
+	}
+	cfgChanged := m.Config != cfg.Hash()
+	if top == m.Mark && !cfgChanged {
+		res.Mode = ModeCurrent
+		return res, nil
+	}
+	todo := map[timeline.EventKey]struct{}{}
+	links := map[store.Link]string{} // link to the trigger that touched it
+	touch := func(l store.Link, why string) {
+		if l.Value == "" {
+			return
+		}
+		if _, ok := links[l]; !ok {
+			links[l] = why
+		}
+	}
+	if err := ans.ChangedRows(ctx, org, m.Mark, top, func(k timeline.EventKey, subject string) error {
+		todo[k] = struct{}{}
+		if strings.Contains(subject, ":user/") {
+			touch(store.Link{Kind: store.LinkIAMUser, Value: nameOnlyIAM(subject)}, string(store.LinkIAMUser))
+		}
+		return nil
+	}); err != nil {
+		return res, err
+	}
+	res.Reopened["row"] = len(todo)
+	if err := ans.ChangedSessions(ctx, org, m.Mark, top, func(ss *timeline.Session) error {
+		touch(store.Link{Kind: store.LinkAccessKey, Value: ss.AccessKeyID}, string(store.LinkAccessKey))
+		touch(store.Link{Kind: store.LinkSessionARN, Value: ss.SessionARN}, string(store.LinkSessionARN))
+		return nil
+	}); err != nil {
+		return res, err
+	}
+	roles, err := sortedRoles(ctx, st, org)
+	if err != nil {
+		return res, err
+	}
+	for _, r := range roleDiff(s.Roles, roles) {
+		touch(store.Link{Kind: store.LinkRole, Value: r}, string(store.LinkRole))
+	}
+	for _, l := range extra {
+		touch(l, "config")
+	}
+	if o.Reopens != nil {
+		more, err := o.Reopens(ctx, org, m.Mark, top)
+		if err != nil {
+			return res, err
+		}
+		for _, l := range more {
+			touch(l, "reopen")
+		}
+	}
+	for l, why := range links {
+		res.Lookups++
+		if err := ans.AnswersByLink(ctx, org, l, func(k timeline.EventKey) error {
+			if _, ok := todo[k]; !ok {
+				todo[k] = struct{}{}
+			}
+			res.Reopened[why]++
+			return nil
+		}); err != nil {
+			return res, err
+		}
+	}
+	keys := make([]timeline.EventKey, 0, len(todo))
+	for k := range todo {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b timeline.EventKey) int {
+		return cmp.Or(cmp.Compare(a.EventID, b.EventID), cmp.Compare(a.Tenant, b.Tenant), cmp.Compare(a.Source, b.Source))
+	})
+	e, owners := answerEngine(ctx, st, org, cfg, roles, o.SessionTel)
+	batch := o.Batch
+	if batch <= 0 {
+		batch = 2000
+	}
+	var w store.AnswerWrite
+	for _, k := range keys {
+		rows, err := ans.EventRowsOf(ctx, k)
+		if err != nil {
+			return res, err
+		}
+		if len(rows) == 0 {
+			w.Delete = append(w.Delete, k)
+			continue
+		}
+		a, err := answerOf(e, owners, rows)
+		if err != nil {
+			return res, err
+		}
+		w.Put = append(w.Put, a)
+		if len(w.Put)+len(w.Delete) >= batch && len(keys) > batch {
+			w.Expect = &m
+			if err := ans.PutAnswers(ctx, org, w); err != nil {
+				return res, err
+			}
+			res.Attributed += len(w.Put)
+			res.Deleted += len(w.Delete)
+			w = store.AnswerWrite{}
+		}
+	}
+	ns := s
+	ns.Config, ns.Roles = cfg, roles
+	next := store.AttrMeta{Mark: top, Engine: EngineVersion, Config: cfg.Hash(), State: ns.encode()}
+	w.Meta, w.Expect = &next, &m
+	if err := ans.PutAnswers(ctx, org, w); err != nil {
+		return res, err
+	}
+	res.Attributed += len(w.Put)
+	res.Deleted += len(w.Delete)
+	res.Mark = top
+	return res, nil
+}
+
+// roleDiff is every role ARN whose web identity providers differ between
+// two sorted role sets: added, removed, or with a provider changed.
+func roleDiff(old, cur []store.SessionRole) []string {
+	provs := func(rs []store.SessionRole) map[string]string {
+		m := map[string]string{}
+		for _, r := range rs {
+			m[r.RoleARN] += r.Provider + "\x00"
+		}
+		return m
+	}
+	a, b := provs(old), provs(cur)
+	var out []string
+	for r, p := range a {
+		if b[r] != p {
+			out = append(out, r)
+		}
+	}
+	for r := range b {
+		if _, ok := a[r]; !ok {
+			out = append(out, r)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// EachStoredEvent is EachEvent over stored answers: the same events in the
+// same order, each actor part read from the store and only the flags
+// worked out (by eng, which carries the Terraform state). An event with no
+// stored answer is attributed by eng in full, and counted as such in tel.
+// The caller checks Ready first.
+func EachStoredEvent(ctx context.Context, st store.Timeline, ans store.Answers, org string, eng *Engine, tel *IncrTelemetry, fn func(ev *Event) error) error {
+	arns, err := lifetimeARNs(ctx, st, org)
+	if err != nil {
+		return err
+	}
+	var ev Event
+	got := map[timeline.EventKey][]byte{}
+	err = st.EventRows(ctx, org, func(page []timeline.Row) error {
+		if len(page) == 0 {
+			return nil
+		}
+		clear(got)
+		first := store.AnswerKey{Key: page[0].EventKey(), OccurredAt: page[0].OccurredAt}
+		last := store.AnswerKey{Key: page[len(page)-1].EventKey(), OccurredAt: page[len(page)-1].OccurredAt}
+		if err := ans.AnswersBetween(ctx, org, first, last, func(a *store.StoredAnswer) error {
+			got[a.Key] = a.Answer
+			return nil
+		}); err != nil {
+			return err
+		}
+		for len(page) > 0 {
+			k := page[0].EventKey()
+			n := 1
+			for n < len(page) && page[n].EventKey() == k {
+				n++
+			}
+			rows := page[:n]
+			page = page[n:]
+			for i := range rows {
+				if a, ok := arns[iamRowKey{k, rows[i].Subject}]; ok {
+					rows[i].Subject = a
+				}
+			}
+			slices.SortFunc(rows, func(a, b timeline.Row) int { return cmp.Compare(a.Subject, b.Subject) })
+			in := InputOf(rows)
+			var r Result
+			if b, ok := got[k]; ok {
+				part, si, err := decodeAnswer(b)
+				if err != nil {
+					return err
+				}
+				r = eng.finish(part, &in, si)
+				tel.read(true)
+			} else {
+				r = eng.Attribute(in)
+				if err := eng.Err(); err != nil {
+					return err
+				}
+				tel.read(false)
+			}
+			if in.Write {
+				eng.tel.CountWrite(&r)
+			}
+			ev = Event{Schema: EventSchema, OrgID: k.Org, Source: k.Source, SourceTenant: k.Tenant, SourceEventID: k.EventID,
+				OccurredAt: rows[0].OccurredAt, SourceAction: rows[0].SourceAction, Write: in.Write, Subjects: in.Subjects,
+				SourceIdent: rows[0].Actor.SourceIdentity, Attribution: r}
+			if err := fn(&ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("attrib: %w", err)
+	}
+	return eng.Err()
+}

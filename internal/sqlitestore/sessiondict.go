@@ -113,8 +113,8 @@ func (d *DB) mergeStrings(added map[string]int64) {
 const sessionColumns = `org, tenant, event_id, issued_at, kind, access_key_id, expires, role,
   session_name, arn_prefix, arn_tail, caller, provider, subject`
 
-const upsertSession = `INSERT INTO sc_sessions (` + sessionColumns + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+const upsertSession = `INSERT INTO sc_sessions (` + sessionColumns + `, ingest_seq)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ` + sessionConflict
 
 // stageSession appends a session to sc_sessions_staged (SetSessionStaging).
@@ -126,14 +126,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 // of several versions of a session wins and an unchanged session is not
 // counted as a change. (The WHERE keeps SQLite's parser from reading ON as
 // a join's.)
-const mergeStaged = `INSERT INTO sc_sessions (` + sessionColumns + `)
-SELECT ` + sessionColumns + ` FROM sc_sessions_staged WHERE org = ? ORDER BY seq
+const mergeStaged = `INSERT INTO sc_sessions (` + sessionColumns + `, ingest_seq)
+SELECT ` + sessionColumns + `, ?2 FROM sc_sessions_staged WHERE org = ?1 ORDER BY seq
 ` + sessionConflict
 
 const sessionConflict = `ON CONFLICT (org, tenant, issued_at, event_id) DO UPDATE SET
   kind = excluded.kind, access_key_id = excluded.access_key_id, expires = excluded.expires, role = excluded.role,
   session_name = excluded.session_name, arn_prefix = excluded.arn_prefix, arn_tail = excluded.arn_tail,
-  caller = excluded.caller, provider = excluded.provider, subject = excluded.subject
+  caller = excluded.caller, provider = excluded.provider, subject = excluded.subject, ingest_seq = excluded.ingest_seq
 WHERE (sc_sessions.kind, sc_sessions.access_key_id, sc_sessions.expires, sc_sessions.role, sc_sessions.session_name,
   sc_sessions.arn_prefix, sc_sessions.arn_tail, sc_sessions.caller, sc_sessions.provider, sc_sessions.subject)
   IS NOT (excluded.kind, excluded.access_key_id, excluded.expires, excluded.role, excluded.session_name,
@@ -233,7 +233,7 @@ JOIN sc_session_strings s ON s.id = g.org ORDER BY s.value`)
 		st := newStmts(ctx, tx)
 		defer st.close()
 		for _, o := range orgs {
-			n, err := st.exec(mergeStaged, o.id)
+			n, err := st.exec(mergeStaged, o.id, seqArg)
 			if err != nil {
 				return err
 			}
@@ -244,8 +244,10 @@ JOIN sc_session_strings s ON s.id = g.org ORDER BY s.value`)
 				}
 			}
 		}
-		_, err = st.exec(`DELETE FROM sc_sessions_staged`)
-		return err
+		if _, err := st.exec(`DELETE FROM sc_sessions_staged`); err != nil {
+			return err
+		}
+		return st.finishSeq()
 	})
 	if err != nil {
 		return err

@@ -185,10 +185,22 @@ func (a *attribFlags) engine(e *env, st store.Store, org string) (*attrib.Engine
 	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Managed: managed, Owners: owners, PlatformRoleARNs: a.platformRoles, Tel: e.attribTel})
 }
 
+// answerConfig is the configuration stored answers depend on (attrib.Config).
+func (a *attribFlags) answerConfig() (attrib.Config, error) {
+	owners := attrib.OwnerMap{}
+	if a.owners != "" {
+		if err := owners.LoadOwners(a.owners); err != nil {
+			return attrib.Config{}, err
+		}
+	}
+	return attrib.NewConfig(a.platformRoles, owners), nil
+}
+
 type attributeOpts struct {
 	common
 	attribFlags
-	out string
+	out  string
+	full bool
 }
 
 type findOpts struct {
@@ -283,6 +295,7 @@ func Commands() []*Command {
 				o.register(fs)
 				o.registerAttrib(fs, &o.common.config)
 				fs.StringVar(&o.out, "out", "-", "output file, - for stdout")
+				fs.BoolVar(&o.full, "full", false, "attribute every event with the full engine instead of reading the answers the database store keeps (docs/adr/0022-incremental-attribution.md); the output is the same")
 				return o
 			},
 			run: runAttribute,
@@ -357,6 +370,9 @@ type env struct {
 	// attribTel holds the attribution counters of a command that
 	// attributes; nil otherwise.
 	attribTel *attrib.Telemetry
+	// incrTel holds the stored attribution answer counters (ADR-0022) of
+	// a command that updates or reads them.
+	incrTel *attrib.IncrTelemetry
 	// stagedErr is why sessions an earlier ingest left staged could not be
 	// merged when the store was opened (mergeStaged).
 	stagedErr error
@@ -642,6 +658,7 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	run.PeakRSSBytes = telemetry.PeakRSS()
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
 	s.Attribution = e.attribTel.Snapshot()
+	s.StoredAnswers = e.incrTel.Snapshot()
 	s.TerraformState = e.tfTel.Snapshot()
 	if len(e.tfStates) > 0 {
 		s.TerraformStates = e.tfStates
@@ -740,6 +757,7 @@ func runIngest(e *env, o any) (err error) {
 	var tel *telemetry.Ingest
 	if opts.telemetry != "off" {
 		tel = telemetry.NewIngest(e.started)
+		e.incrTel = &attrib.IncrTelemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, string(mode), tel, nil, err) }()
 	// Directories are listed before the state is opened, so an empty one
@@ -846,6 +864,9 @@ func runIngest(e *env, o any) (err error) {
 	if err == nil {
 		// Before the save, so the snapshot written is the pruned one.
 		err = e.pruneSessions(&opts.common, opts.sessionGrace, st, opts.org, pr)
+	}
+	if err == nil && db != nil {
+		e.updateStoredAnswers(st, opts.org)
 	}
 	if err == nil {
 		if err = save(); err != nil {
@@ -1248,6 +1269,7 @@ func runAttribute(e *env, o any) (err error) {
 	if tel != nil {
 		e.attribTel = &attrib.Telemetry{}
 		e.tfTel = &tfstate.Telemetry{}
+		e.incrTel = &attrib.IncrTelemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, closeStore, err := e.openStore(&opts.common)
@@ -1282,7 +1304,13 @@ func runAttribute(e *env, o any) (err error) {
 	bw := bufio.NewWriter(w)
 	enc := json.NewEncoder(bw)
 	events, unattributed, clickops := 0, 0, 0
-	err = attrib.EachEvent(e.ctx, st, opts.org, eng, func(ev *attrib.Event) error {
+	each := attrib.EachEvent
+	if !opts.full {
+		if stored, ok := e.storedAnswers(st, opts); ok {
+			each = stored
+		}
+	}
+	err = each(e.ctx, st, opts.org, eng, func(ev *attrib.Event) error {
 		events++
 		if !ev.Attribution.Attributed() {
 			unattributed++
@@ -1308,6 +1336,61 @@ func runAttribute(e *env, o any) (err error) {
 	}
 	_, _ = fmt.Fprintf(e.stderr, "simple-change: attributed %d events: %d unattributed, %d ClickOps\n", events, unattributed, clickops)
 	return nil
+}
+
+// storedAnswers brings the stored answers of a database store up to date
+// and returns the walk that reads them, or false when the command must
+// attribute in full (a JSONL store, or answers it could not bring up to
+// date, which it says on stderr). Output is the same either way.
+func (e *env) storedAnswers(st store.Store, opts *attributeOpts) (func(context.Context, store.Timeline, string, *attrib.Engine, func(*attrib.Event) error) error, bool) {
+	ans, ok := store.AnswersOf(st)
+	if !ok {
+		return nil, false
+	}
+	cfg, err := opts.answerConfig()
+	if err != nil {
+		return nil, false
+	}
+	res, err := attrib.Update(e.ctx, st, ans, opts.org, attrib.UpdateOptions{Config: cfg, Tel: e.incrTel, SessionTel: e.attribTel})
+	if err != nil {
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers not updated (%v); attributing every event in full\n", err)
+		return nil, false
+	}
+	if res.Mode != attrib.ModeCurrent {
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers: %s, %d written, %d removed in %s\n", res.Mode, res.Attributed, res.Deleted, res.Duration.Round(time.Millisecond))
+	}
+	ready, why, err := attrib.Ready(e.ctx, ans, opts.org, cfg)
+	if err != nil || !ready {
+		if err != nil {
+			why = err.Error()
+		}
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers not used (%s); attributing every event in full\n", why)
+		return nil, false
+	}
+	return func(ctx context.Context, tl store.Timeline, org string, eng *attrib.Engine, fn func(*attrib.Event) error) error {
+		return attrib.EachStoredEvent(ctx, tl, ans, org, eng, e.incrTel, fn)
+	}, true
+}
+
+// updateStoredAnswers is the attribution step at the end of an ingest
+// (ADR-0022 section 1): it attributes what this run stored, under the
+// configuration the answers were last worked out with. A store with no
+// answers yet is left to `timeline attribute`, which knows the
+// configuration. A failure is a warning: the changes are stored, and the
+// next command that prints attribution catches up.
+func (e *env) updateStoredAnswers(st store.Store, org string) {
+	ans, ok := store.AnswersOf(st)
+	if !ok {
+		return
+	}
+	res, err := attrib.Update(e.ctx, st, ans, org, attrib.UpdateOptions{StoredConfig: true, NoFill: true, Tel: e.incrTel})
+	if err != nil {
+		e.log.Warn("stored attribution answers not updated; the next timeline attribute will", "err", err)
+		return
+	}
+	if res.Mode != attrib.ModeSkipped && res.Mode != attrib.ModeCurrent {
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers: %s, %d written, %d removed in %s\n", res.Mode, res.Attributed, res.Deleted, res.Duration.Round(time.Millisecond))
+	}
 }
 
 // attributeEntity attributes the event behind each of an entity's rows,

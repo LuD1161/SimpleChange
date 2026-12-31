@@ -161,6 +161,8 @@ simple-change timeline attribute --platform-role arn:aws:iam::111111111111:role/
     	write a pprof CPU profile to this file
   -db string
     	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -full
+    	attribute every event with the full engine instead of reading the answers the database store keeps (docs/adr/0022-incremental-attribution.md); the output is the same
   -org string
     	org id the rows belong to (default "local")
   -out string

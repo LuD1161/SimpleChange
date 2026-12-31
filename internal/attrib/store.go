@@ -61,6 +61,13 @@ func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*E
 	for _, r := range roles {
 		e.addWebRole(r.RoleARN, r.Provider)
 	}
+	e.readStore(ctx, st, org)
+	return e, nil
+}
+
+// readStore makes e look sessions up in st (per access key through a
+// keyCache, and by session ARN) instead of in memory.
+func (e *Engine) readStore(ctx context.Context, st store.Sessions, org string) {
 	byKey := newKeyCache(func(key string) ([]timeline.Session, error) {
 		ss, err := st.SessionsByKey(ctx, org, key, time.Time{}, keyCacheTo)
 		if err != nil {
@@ -76,7 +83,6 @@ func NewForStore(ctx context.Context, st store.Store, org string, o Options) (*E
 		}
 		return ss, nil
 	}
-	return e, nil
 }
 
 // keyCacheTo is the upper bound keyCache reads a key's sessions to: every

@@ -1,6 +1,7 @@
 package sqlitestore
 
 import (
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -112,7 +113,7 @@ func TestSessionLookupPlans(t *testing.T) {
 	if !strings.Contains(arn, "SEARCH s USING INDEX sc_sessions_arn (org=? AND arn_prefix=? AND <expr>=? AND issued_at>? AND issued_at<?)") {
 		t.Errorf("SessionsByARN plan:\n%s", arn)
 	}
-	up := plan(upsertSession, 1, 1, "e", 1, 2, "k", nil, 1, "", 1, "", 1, 1, "")
+	up := plan(upsertSession, 1, 1, "e", 1, 2, "k", nil, 1, "", 1, "", 1, 1, "", 1)
 	if strings.Contains(up, "SCAN") {
 		t.Errorf("session upsert plan scans:\n%s", up)
 	}
@@ -137,16 +138,36 @@ func TestSessionIndexUpgrade(t *testing.T) {
 	}
 	ss := indexSessions()
 	key := timeline.EventKey{Org: "o", Source: "aws", Tenant: "111111111111", EventID: "x"}
-	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: key, SessionsOnly: true, Sessions: ss}}); err != nil {
+	// The sessions are written as a binary of that schema wrote them:
+	// without the ingest sequence, which came later (20261231000000).
+	legacy := strings.Replace(strings.Replace(strings.Replace(upsertSession, ", ingest_seq)", ")", 1), ", ?)", ")", 1),
+		", ingest_seq = excluded.ingest_seq", "", 1)
+	var added map[string]int64
+	if err := d.write(ctx, "legacy sessions", func(tx *sql.Tx) error {
+		st := newStmts(ctx, tx)
+		defer st.close()
+		for i := range ss {
+			args, err := d.sessionArgs(st, key.Org, &ss[i])
+			if err != nil {
+				return err
+			}
+			if _, err := st.exec(legacy, args...); err != nil {
+				return err
+			}
+		}
+		added = st.added
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
+	d.mergeStrings(added)
 	const cols = `SELECT sid, org_id, source_tenant, source_event_id, issued_at, kind, access_key_id, expires, role_arn,
 session_name, session_arn, caller, provider FROM sc_sts_sessions ORDER BY sid`
 	before := dump(t, d, cols)
 	beforeLookups := lookups(t, d, ss)
 	genBefore, _ := d.Generation(ctx, "o")
 	res, err := d.Migrate(ctx)
-	if err != nil || len(res.Applied) != 2 || res.Applied[0].File != "20261227060000_index_keys.sql" {
+	if err != nil || len(res.Applied) != 3 || res.Applied[0].File != "20261227060000_index_keys.sql" {
 		t.Fatalf("migrate: %+v %v", res, err)
 	}
 	if after := dump(t, d, cols); !reflect.DeepEqual(before, after) {
@@ -178,6 +199,7 @@ WHERE tbl_name = 'sc_sessions' AND type = 'index' ORDER BY name`)
 		"sc_sessions_access_key: CREATE INDEX sc_sessions_access_key ON sc_sessions (org, substr(access_key_id, -8))",
 		"sc_sessions_arn: CREATE INDEX sc_sessions_arn ON sc_sessions (org, arn_prefix, substr(arn_tail, -8), issued_at) WHERE arn_tail <> ''",
 		"sc_sessions_roles: CREATE INDEX sc_sessions_roles ON sc_sessions (org, role, provider) WHERE kind = 3",
+		"sc_sessions_seq: CREATE INDEX sc_sessions_seq ON sc_sessions (org, ingest_seq) WHERE ingest_seq > 0",
 		"sc_sessions_time: CREATE INDEX sc_sessions_time ON sc_sessions (org, issued_at)",
 		"sqlite_autoindex_sc_sessions_1: ",
 	}

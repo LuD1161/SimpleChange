@@ -128,18 +128,30 @@ func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	var d dbStore
 	if t.isDefault() {
-		return e.openDefault(cfg, c, t.path, mode)
+		if d, err = e.openDefault(cfg, c, t.path, mode); err != nil {
+			return nil, err
+		}
+	} else {
+		if d, err = e.connect(cfg, c.telemetry, t.raw, 0, false); err != nil {
+			return nil, err
+		}
+		if _, err := d.CheckSchema(e.ctx); err != nil {
+			d.Close()
+			return nil, err
+		}
+		d = e.mergeStaged(d)
 	}
-	d, err := e.connect(cfg, c.telemetry, t.raw, 0, false)
-	if err != nil {
-		return nil, err
+	// A writing command refuses a store a newer binary migrated (ADR-0022:
+	// the writer schema version); reading one is safe.
+	if s, ok := d.(*sqlitestore.DB); ok && mode != openRead {
+		if _, err := s.CheckWritable(e.ctx); err != nil {
+			d.Close()
+			return nil, err
+		}
 	}
-	if _, err := d.CheckSchema(e.ctx); err != nil {
-		d.Close()
-		return nil, err
-	}
-	return e.mergeStaged(d), nil
+	return d, nil
 }
 
 // mergeStaged merges the sessions an ingest left staged in a SQLite store

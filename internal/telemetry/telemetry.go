@@ -423,6 +423,9 @@ type Summary struct {
 	// Attribution holds the attribution counters of a command that
 	// attributes (documented with the attrib package's fields).
 	Attribution map[string]map[string]uint64 `json:"attribution,omitempty"`
+	// StoredAnswers holds the stored attribution answer counters
+	// (ADR-0022) of a command that updates or reads them.
+	StoredAnswers map[string]any `json:"stored_answers,omitempty"`
 	// TerraformState holds the Terraform state index counters, and
 	// TerraformStates the states read (documented with the tfstate
 	// package's fields); set on commands that attribute.

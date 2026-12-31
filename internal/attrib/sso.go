@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -50,6 +51,9 @@ func (e *Engine) ssoSignIn(a *timeline.Actor) signIn {
 	if key == "" {
 		return signIn{}
 	}
+	// Recorded here as well as in the lookup: a cached session costs no
+	// lookup but still read the sign-in.
+	e.link(store.LinkAccessKey, key)
 	account, ps := accountOf(a.IssuerARN), timeline.SSOPermissionSet(roleName(a.IssuerARN))
 	ck := signInCacheKey{key: key, created: a.SessionCreatedAt}
 	e.signInMu.Lock()

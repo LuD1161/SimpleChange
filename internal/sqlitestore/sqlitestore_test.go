@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,7 +89,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Fatalf("fresh file: %v, want ErrSchemaBehind", err)
 	}
 	res, err := d.Migrate(ctx)
-	if err != nil || len(res.Applied) != 8 || res.Version != 20261230010000 || res.Applied[0].File != "20261226000000_initial.sql" ||
+	if err != nil || len(res.Applied) != 9 || res.Version != 20261231000000 || res.Applied[0].File != "20261226000000_initial.sql" ||
 		res.Applied[2].File != "20261227010000_unredacted.sql" {
 		t.Fatalf("migrate: %+v %v", res, err)
 	}
@@ -111,7 +112,7 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Errorf("file mode %v %v, want 0600", fi.Mode(), err)
 	}
 	snap := tel.Snapshot()
-	if snap["migrations_applied"] != uint64(8) || snap["schema_version"] != int64(20261230010000) || snap["sqlite_db_bytes"].(uint64) == 0 {
+	if snap["migrations_applied"] != uint64(9) || snap["schema_version"] != int64(20261231000000) || snap["sqlite_db_bytes"].(uint64) == 0 {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -467,10 +468,11 @@ func TestFailuresInsideTransactions(t *testing.T) {
 		t.Errorf("a failed batch bumped the generation to %d", g)
 	}
 	for _, q := range []string{
-		`INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash) VALUES ('o', 's', 't', 'e', 'bad', 1, 1, 'not json', x'00')`,
+		`INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash, ingest_seq) VALUES ('o', 's', 't', 'e', 'bad', 1, 1, 'not json', x'00', (SELECT top + 1 FROM sc_ingest_seq))`,
 		`INSERT INTO sc_session_strings (value) VALUES ('o'), ('t')`,
-		`INSERT INTO sc_sessions (org, tenant, event_id, issued_at, kind, access_key_id, role, arn_prefix, caller, provider)
-SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'), (SELECT id FROM sc_session_strings WHERE value = 't'), 'e', 1, 1, 'k', 1, 1, 'not json', 1`,
+		`INSERT INTO sc_sessions (org, tenant, event_id, issued_at, kind, access_key_id, role, arn_prefix, caller, provider, ingest_seq)
+SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'), (SELECT id FROM sc_session_strings WHERE value = 't'), 'e', 1, 1, 'k', 1, 1, 'not json', 1,
+(SELECT top + 1 FROM sc_ingest_seq)`,
 		`INSERT INTO sc_aws_accounts (org_id, account_id, role_arn, external_id, regions, connected_at) VALUES ('o', '111111111111', 'arn:aws:iam::111111111111:role/r', 'x', 'not json', 1)`,
 	} {
 		if _, err := d.db.ExecContext(ctx, q); err != nil {
@@ -493,8 +495,8 @@ SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'), (SELECT id FROM sc
 	}
 	// A change three days later makes the corrupt session old, and a
 	// change that uses its key makes the prune read it whole.
-	if _, err := d.db.ExecContext(ctx, `INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash)
-VALUES ('o', 's', 't', 'e2', 'later', 259200000000000, 1, '{"access_key_id":"k"}', x'00')`); err != nil {
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash, ingest_seq)
+VALUES ('o', 's', 't', 'e2', 'later', 259200000000000, 1, '{"access_key_id":"k"}', x'00', (SELECT top + 1 FROM sc_ingest_seq))`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{}); err == nil {
@@ -648,5 +650,47 @@ func TestCheckpointTruncatesWAL(t *testing.T) {
 	var n int
 	if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM wal_test`).Scan(&n); err != nil || n != 200 {
 		t.Errorf("rows after checkpoint: %d, %v", n, err)
+	}
+}
+
+// The stored attribution answers suite (ADR-0022), which Postgres runs too.
+func TestSharedAnswers(t *testing.T) {
+	storetest.RunAnswers(t, func(t *testing.T) storetest.AnswerStore { return migrated(t, nil) })
+}
+
+// A binary older than the ingest sequence writes rows and sessions without
+// it: the triggers refuse both, an insert and a content update alike.
+func TestOlderWriterRefused(t *testing.T) {
+	d := migrated(t, nil)
+	r := storetest.Row("111111111111", "e1", "a", 0)
+	if _, err := d.ReplaceEvent(ctx, r.EventKey(), r.NormalizerVersion, []timeline.Row{r}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash) VALUES ('o', 's', 't', 'e', 'x', 1, 1, '{}', x'00')`,
+		`UPDATE sc_timeline_rows SET action = 'delete' WHERE org_id = 'o'`,
+		`INSERT INTO sc_sessions (org, tenant, event_id, issued_at, kind, access_key_id, role, arn_prefix, caller, provider) VALUES (1, 1, 'e', 1, 1, 'k', 1, 1, 'x', 1)`,
+	} {
+		_, err := d.db.ExecContext(ctx, q)
+		if err == nil || !strings.Contains(err.Error(), "needs a newer simple-change") {
+			t.Errorf("%s: %v, want the upgrade error", q, err)
+		}
+	}
+}
+
+// A file a newer binary migrated can be read but not written.
+func TestSchemaAheadRefusesWrites(t *testing.T) {
+	d := migrated(t, nil)
+	if _, err := d.CheckWritable(ctx); err != nil {
+		t.Fatalf("current schema: %v", err)
+	}
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO `+MigrationsTable+` (version_id, is_applied) VALUES (29990101000000, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := d.CheckSchema(ctx); err != nil || v != 29990101000000 {
+		t.Errorf("read check: %d %v", v, err)
+	}
+	if _, err := d.CheckWritable(ctx); !errors.Is(err, ErrSchemaAhead) {
+		t.Errorf("write check: %v, want ErrSchemaAhead", err)
 	}
 }

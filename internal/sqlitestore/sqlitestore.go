@@ -131,6 +131,9 @@ type DB struct {
 	// byKey and byARN are the session lookups attribution runs once per
 	// call, prepared on first use (stmt.go).
 	byKey, byARN lazyStmt
+	// eventRowsOf and answersByLink serve the stored attribution answers
+	// (answers.go), one call per reopened change and per link.
+	eventRowsOf, answersByLink lazyStmt
 
 	// strings caches the ids of sc_session_strings (sessiondict.go).
 	stringsMu sync.Mutex
@@ -220,7 +223,8 @@ func Open(ctx context.Context, path string, o Options) (*DB, error) {
 		return nil, fmt.Errorf("sqlitestore: open %s: %w", path, err)
 	}
 	return &DB{db: db, path: path, tel: o.Tel,
-		byKey: lazyStmt{query: sessionsByKey}, byARN: lazyStmt{query: sessionsByARN}}, nil
+		byKey: lazyStmt{query: sessionsByKey}, byARN: lazyStmt{query: sessionsByARN},
+		eventRowsOf: lazyStmt{query: eventRowsOf}, answersByLink: lazyStmt{query: answersByLink}}, nil
 }
 
 // Path is the database file.
@@ -233,6 +237,8 @@ func (d *DB) Close() {
 	d.closeOnce.Do(func() {
 		d.byKey.close()
 		d.byARN.close()
+		d.eventRowsOf.close()
+		d.answersByLink.close()
 		_ = d.db.Close()
 		if d.tel != nil {
 			d.tel.DBBytes.Store(FileBytes(d.path))

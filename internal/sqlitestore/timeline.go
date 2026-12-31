@@ -29,8 +29,8 @@ const rowColumns = `org_id, source, source_tenant, source_event_id, subject, occ
 source_region, event_class, observed_at, outcome, error_code, action, source_action, changed, actor, related,
 subject_path, subject_from, causation_id, raw_ref, normalizer_version, ingest_mode, unredacted`
 
-const upsertRow = `INSERT INTO sc_timeline_rows (` + rowColumns + `, facts_hash)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+const upsertRow = `INSERT INTO sc_timeline_rows (` + rowColumns + `, facts_hash, ingest_seq)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (org_id, source, source_tenant, source_event_id, subject, occurred_at) DO UPDATE SET
   entity_key = excluded.entity_key, entity_type = excluded.entity_type, source_region = excluded.source_region,
   event_class = excluded.event_class, observed_at = excluded.observed_at, outcome = excluded.outcome,
@@ -38,7 +38,7 @@ ON CONFLICT (org_id, source, source_tenant, source_event_id, subject, occurred_a
   changed = excluded.changed, actor = excluded.actor, related = excluded.related, subject_path = excluded.subject_path,
   subject_from = excluded.subject_from, causation_id = excluded.causation_id, raw_ref = excluded.raw_ref,
   normalizer_version = excluded.normalizer_version, ingest_mode = excluded.ingest_mode, unredacted = excluded.unredacted,
-  facts_hash = excluded.facts_hash
+  facts_hash = excluded.facts_hash, ingest_seq = excluded.ingest_seq
 WHERE sc_timeline_rows.facts_hash IS NOT excluded.facts_hash
    OR sc_timeline_rows.unredacted IS NOT excluded.unredacted`
 
@@ -219,6 +219,41 @@ type stmts struct {
 	m   map[string]*sql.Stmt
 	// added are the session strings this transaction added (stringID).
 	added map[string]int64
+	// seqN is the ingest sequence number this transaction gives the rows
+	// and sessions it writes (sc_ingest_seq's top + 1), read on first use;
+	// 0 until then. finishSeq moves top to it before the commit.
+	seqN int64
+}
+
+// seqPlaceholder stands for the transaction's ingest sequence number in a
+// statement's arguments; exec puts the number in (stmts.seq).
+type seqPlaceholder struct{}
+
+// seqArg is the argument an insert or update of sc_timeline_rows or
+// sc_sessions passes for ingest_seq.
+var seqArg any = seqPlaceholder{}
+
+// seq returns the transaction's ingest sequence number (ADR-0022): every
+// row and session the transaction writes carries it, and the triggers of
+// migration 20261231000000 refuse any other.
+func (s *stmts) seq() (int64, error) {
+	if s.seqN == 0 {
+		if err := s.tx.QueryRowContext(s.ctx, `SELECT top + 1 FROM sc_ingest_seq WHERE id = 1`).Scan(&s.seqN); err != nil {
+			return 0, err
+		}
+	}
+	return s.seqN, nil
+}
+
+// finishSeq moves sc_ingest_seq's top to the number this transaction used,
+// if it used one. It must run last before the commit: a later write in the
+// same transaction would be refused by the triggers.
+func (s *stmts) finishSeq() error {
+	if s.seqN == 0 {
+		return nil
+	}
+	_, err := s.tx.ExecContext(s.ctx, `UPDATE sc_ingest_seq SET top = ? WHERE id = 1`, s.seqN)
+	return err
 }
 
 func newStmts(ctx context.Context, tx *sql.Tx) *stmts {
@@ -241,6 +276,15 @@ func (s *stmts) exec(q string, args ...any) (int64, error) {
 	st, err := s.get(q)
 	if err != nil {
 		return 0, err
+	}
+	for i, a := range args {
+		if _, ok := a.(seqPlaceholder); ok {
+			n, err := s.seq()
+			if err != nil {
+				return 0, err
+			}
+			args[i] = n
+		}
 	}
 	r, err := st.ExecContext(s.ctx, args...)
 	if err != nil {
@@ -300,7 +344,7 @@ func (d *DB) replaceTx(st *stmts, batch []store.EventBatch, enc [][]encodedRow, 
 				}
 				continue
 			}
-			n, err := st.exec(upsertSession, args...)
+			n, err := st.exec(upsertSession, append(args, seqArg)...)
 			if err != nil {
 				return nil, fail(err)
 			}
@@ -341,6 +385,9 @@ func (d *DB) replaceTx(st *stmts, batch []store.EventBatch, enc [][]encodedRow, 
 		if err := d.saveCursorTx(st, *cur); err != nil {
 			return nil, err
 		}
+	}
+	if err := st.finishSeq(); err != nil {
+		return nil, err
 	}
 	return results, nil
 }
@@ -481,7 +528,7 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 			}
 		}
 		res.Written++
-		if err := exec(upsertRow, e.args...); err != nil {
+		if err := exec(upsertRow, append(e.args[:len(e.args):len(e.args)], seqArg)...); err != nil {
 			return res, err
 		}
 		old[r.Subject] = stored{occurred: e.occurred, hash: e.hash, version: r.NormalizerVersion}

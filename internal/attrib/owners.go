@@ -9,6 +9,7 @@ import (
 
 	"github.com/LuD1161/SimpleChange/internal/entitykey"
 	"github.com/LuD1161/SimpleChange/internal/store"
+	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
 // OwnerTagKeys are the IAM user tag keys read as naming the user's owner,
@@ -71,27 +72,37 @@ func OwnersFromTimeline(ctx context.Context, st store.Timeline, org string) (Own
 		if err != nil {
 			return nil, fmt.Errorf("attrib: owners: %w", err)
 		}
-		for i := range rows {
-			r := &rows[i]
-			if !r.Succeeded() {
-				continue
-			}
-			if r.Action == "delete" {
-				delete(out, s)
-			}
-			for _, c := range r.Changed {
-				if c.Path != "tags" || !c.AfterKnown {
-					continue
-				}
-				if p, ok := ownerOf(c.After); ok {
-					out[s] = p
-				} else {
-					delete(out, s)
-				}
-			}
+		if p, ok := ownerFromRows(rows); ok {
+			out[s] = p
 		}
 	}
 	return out, nil
+}
+
+// ownerFromRows is the owner an IAM user's rows leave it with, in their
+// order: the last owner tag written, unless a later delete or tag change
+// removed it.
+func ownerFromRows(rows []timeline.Row) (string, bool) {
+	owner, ok := "", false
+	for i := range rows {
+		r := &rows[i]
+		if !r.Succeeded() {
+			continue
+		}
+		if r.Action == "delete" {
+			owner, ok = "", false
+		}
+		for _, c := range r.Changed {
+			if c.Path != "tags" || !c.AfterKnown {
+				continue
+			}
+			owner, ok = ownerOf(c.After)
+			if !ok {
+				owner = ""
+			}
+		}
+	}
+	return owner, ok
 }
 
 // LoadOwners reads a JSON object of IAM user ARN to person, such as an
