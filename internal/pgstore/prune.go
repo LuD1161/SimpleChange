@@ -245,13 +245,20 @@ func (d *DB) pruneTx(ctx context.Context, orgs []string, drop []partition, trimm
 	// and deletion records below the mark go. All in this transaction,
 	// under the org locks, with one ingest sequence number for the whole
 	// prune.
-	startNs, err := answerTS(start)
+	//
+	// Rows go only with whole monthly partitions dropped above, so the
+	// cutoff is the first day of the month containing start, not start
+	// itself: with a mid-month start the current month's partition stays
+	// (rows before start included), and deleting their answers would
+	// leave stored events without answers.
+	cutoff := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+	startNs, err := answerTS(cutoff)
 	if err != nil {
 		return d.wrap("prune: answers window", err)
 	}
 	var seq, prunedAnswers int64
 	for _, org := range answerOrgs {
-		users, n, err := retentionAnswersTx(ctx, tx, org, start, startNs)
+		users, n, err := retentionAnswersTx(ctx, tx, org, cutoff, startNs)
 		if err != nil {
 			return d.wrap("prune: answers", err)
 		}

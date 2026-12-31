@@ -248,3 +248,61 @@ func TestCheckWritableRefusesSchemaAhead(t *testing.T) {
 		t.Fatalf("write check: %v, want ErrSchemaAhead", err)
 	}
 }
+
+// Prune drops whole monthly partitions only, so with a mid-month start the
+// current month's rows stay: their stored answers and IAM user links must
+// stay too, and only the dropped month's go.
+func TestPruneMidMonthKeepsCurrentMonthAnswers(t *testing.T) {
+	d, db := migrated(t)
+	ctx := context.Background()
+	m := open(t, db.migrateURL, nil)
+	old := rowAt("old1", "arn:aws:iam::111111111111:user/build-bot", time.Date(2024, 11, 20, 12, 0, 0, 0, time.UTC))
+	kept := rowAt("kept1", "arn:aws:s3:::example-bucket", time.Date(2024, 12, 5, 12, 0, 0, 0, time.UTC))
+	if _, err := d.ReplaceEvents(ctx, []store.EventBatch{
+		{Key: old.EventKey(), Rows: []timeline.Row{old}},
+		{Key: kept.EventKey(), Rows: []timeline.Row{kept}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldAns := store.StoredAnswer{AnswerKey: store.AnswerKey{Key: old.EventKey(), OccurredAt: old.OccurredAt}, Answer: []byte("old")}
+	keptAns := store.StoredAnswer{AnswerKey: store.AnswerKey{Key: kept.EventKey(), OccurredAt: kept.OccurredAt}, Answer: []byte("kept")}
+	if err := d.PutAnswers(ctx, "o", store.AnswerWrite{Put: []store.StoredAnswer{oldAns, keptAns}}); err != nil {
+		t.Fatal(err)
+	}
+	meta := store.AttrMeta{Mark: 0, Engine: "e", Config: "c"}
+	if err := d.PutAnswers(ctx, "o", store.AnswerWrite{Meta: &meta}); err != nil {
+		t.Fatal(err)
+	}
+	// Start mid-month: November's partition is dropped; December's stays.
+	if _, err := m.Prune(ctx, time.Date(2024, 12, 15, 0, 0, 0, 0, time.UTC), true, 0); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	from := store.AnswerKey{Key: timeline.EventKey{Org: "o"}, OccurredAt: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}
+	to := store.AnswerKey{Key: timeline.EventKey{Org: "o", EventID: "~", Source: "~", Tenant: "~"}, OccurredAt: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if err := d.AnswersBetween(ctx, "o", from, to, func(a *store.StoredAnswer) error {
+		got = append(got, a.Key.EventID+"="+string(a.Answer))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"kept1=kept"}) {
+		t.Errorf("answers after mid-month prune %v, want only kept1", got)
+	}
+	// Only the dropped month's IAM user is a deletion record.
+	top, err := d.TopSeq(ctx, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var links []store.Link
+	if err := d.ChangedReopens(ctx, "o", 0, top, func(l store.Link) error {
+		links = append(links, l)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []store.Link{{Kind: store.LinkIAMUser, Value: "arn:aws:iam::111111111111:user/build-bot"}}
+	if !slices.Equal(links, want) {
+		t.Errorf("deletion records %v, want %v", links, want)
+	}
+}
