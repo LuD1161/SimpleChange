@@ -49,11 +49,11 @@ func roleCall(id string, sec int, key string) timeline.Row {
 }
 
 // carolSession is the AssumeRole by carol that issued key.
-func carolSession(id, key string, sec int) timeline.Session {
+func carolSession(id, key string) timeline.Session {
 	return timeline.Session{Tenant: "111111111111", EventID: id, Kind: timeline.SessionAssumeRole, AccessKeyID: key,
 		RoleARN: "arn:aws:iam::111111111111:role/deploy", SessionName: "s-" + key,
 		SessionARN: "arn:aws:sts::111111111111:assumed-role/deploy/s-" + key,
-		IssuedAt:   t0.Add(time.Duration(sec) * time.Second), Expires: t0.Add(time.Duration(sec)*time.Second + time.Hour),
+		IssuedAt:   t0, Expires: t0.Add(time.Hour),
 		Caller: timeline.Actor{Type: "IAMUser", SourceIdentity: carol, AccessKeyID: "AKIAEXAMPLECAROL0001"}}
 }
 
@@ -157,7 +157,7 @@ func TestUpdateReopensAndMatchesFullPass(t *testing.T) {
 	}
 	// The session that issued e2's key arrives late: e2 is reopened
 	// through its access key link and walks back to carol.
-	store1(t, d, nil, carolSession("s1", "ASIAEXAMPLEKEY000001", 0))
+	store1(t, d, nil, carolSession("s1", "ASIAEXAMPLEKEY000001"))
 	res = mustUpdate(t, d, o, ModeIncremental)
 	if res.Reopened["K"] == 0 {
 		t.Errorf("no access key reopen: %+v", res)
@@ -386,7 +386,7 @@ func TestAnswerCodecAndHelpers(t *testing.T) {
 // stored with the answer).
 func TestReadStoredAndManualRows(t *testing.T) {
 	d := answerDB(t)
-	store1(t, d, []timeline.Row{carolCall("e1", 1), roleCall("e2", 2, "ASIAEXAMPLEKEY000001")}, carolSession("s1", "ASIAEXAMPLEKEY000001", 0))
+	store1(t, d, []timeline.Row{carolCall("e1", 1), roleCall("e2", 2, "ASIAEXAMPLEKEY000001")}, carolSession("s1", "ASIAEXAMPLEKEY000001"))
 	mustUpdate(t, d, UpdateOptions{}, ModeFill)
 	if _, err := d.PutManualActor(ctx, "o", store.ManualActor{Principal: carol, PrincipalKind: PrincipalIAMUser,
 		ActorKind: "person", ActorID: "carol@example.com", Reason: "her key", SetBy: "admin@example.com", SetAt: t0}); err != nil {

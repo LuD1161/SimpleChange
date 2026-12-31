@@ -129,7 +129,7 @@ func storedLifecycle(f *flaky) error {
 	if _, err := Update(ctx, f, f, "o", UpdateOptions{Batch: 1}); err != nil {
 		return err
 	}
-	if err := putRows(f.DB, []timeline.Row{carolCall("e3", 3)}, carolSession("s1", "ASIAEXAMPLEKEY000001", 0)); err != nil {
+	if err := putRows(f.DB, []timeline.Row{carolCall("e3", 3)}, carolSession("s1", "ASIAEXAMPLEKEY000001")); err != nil {
 		return err
 	}
 	if err := f.PutReopens(ctx, "o", []store.Link{{Kind: store.LinkIAMUser, Value: carol}}); err != nil {
