@@ -441,8 +441,8 @@ type env struct {
 	importTel map[string]any
 	// mergeTel holds the local counters and elapsed time of `db merge`.
 	mergeTel map[string]any
-	pgTel     *pgstore.Telemetry
-	sqlTel    *sqlitestore.Telemetry
+	pgTel    *pgstore.Telemetry
+	sqlTel   *sqlitestore.Telemetry
 	// storeTel holds the store counters every backend reports (write
 	// batches, entity reads) of a command that uses the timeline store.
 	storeTel *telemetry.Store
