@@ -96,7 +96,15 @@ func (d *DB) Prune(ctx context.Context, start time.Time, apply bool, _ time.Dura
 		if res.Rows+res.Sessions+res.DroppedWrites+res.RawRecords == 0 && len(trimmed) == 0 {
 			return nil
 		}
+		var answers int64
 		for _, org := range orgs {
+			// Stored answers first: they are found by the rows' age, and
+			// the IAM users whose rows go are read from the rows.
+			n, err := retentionAnswers(st, org, startN)
+			if err != nil {
+				return err
+			}
+			answers += n
 			for _, q := range []struct {
 				sql string
 				at  int64
@@ -137,7 +145,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, org, iv.Source, iv.Tenant, iv.Region, iv.Ev
 				return err
 			}
 		}
-		return nil
+		if d.tel != nil {
+			d.tel.AnswersPruned.Add(uint64(answers))
+		}
+		return st.finishSeq()
 	})
 	if err != nil {
 		return res, err

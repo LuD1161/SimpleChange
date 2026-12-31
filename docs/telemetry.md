@@ -214,6 +214,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.sqlite_write_txs` | SQLite only: write transactions committed (one per write batch, cursor save, coverage interval, account upsert, generation bump and applied prune). |
 | `store.sqlite_busy_retries` | SQLite only: write transactions run again because another process held the database's write lock past the busy timeout (at most 3 per transaction). Writes inside one process queue and never count here. |
 | `store.sqlite_db_bytes` | SQLite only: size in bytes of the database file, plus its -wal file if one is left, when the command closed the store. |
+| `store.sqlite_answer_reopens` | SQLite only: deletion records session cleanup wrote because a stored attribution answer recorded a deleted session's access key or session ARN (ADR-0022 section 4). Expected 0: a non-zero count means the cleanup rules and the answers disagree. |
+| `store.sqlite_answers_pruned` | SQLite only: stored attribution answers retention deleted with their events' rows. |
 | `store.sqlite_session_merges` | SQLite only: merges that moved the sessions an ingest staged in `sc_sessions_staged` into `sc_sessions` (ADR-0021). |
 | `store.sqlite_sessions_merged` | SQLite only: staged sessions those merges moved. |
 | `store.sqlite_sessions_changed` | SQLite only: of the sessions merged, those inserted or changed; the rest were stored already, alike (a re-delivery). |

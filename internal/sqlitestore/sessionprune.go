@@ -468,8 +468,9 @@ func (d *DB) deleteOld(ctx context.Context, org string, orgID int64, old, oldNoI
 			testHookBeforeDelete(batch)
 		}
 		var n int64
+		var reopened int
 		err = d.write(ctx, "session prune", func(tx *sql.Tx) error {
-			n = 0
+			n, reopened = 0, 0
 			var g int64
 			if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT generation FROM sc_org_generation WHERE org_id = ?), 0)`, org).Scan(&g); err != nil {
 				return err
@@ -487,7 +488,13 @@ func (d *DB) deleteOld(ctx context.Context, org string, orgID int64, old, oldNoI
 				// Still old: the cutoff only moves forward, so a session
 				// old when read is old now. The unary plus keeps SQLite on
 				// the rowid list instead of walking the time index.
-				var err error
+				// The stored answers' check (ADR-0022 section 4), before
+				// the rows go: expected to write nothing.
+				hits, err := cleanupReopens(stm, org, string(ids))
+				if err != nil {
+					return err
+				}
+				reopened = hits
 				if n, err = stm.exec(`DELETE FROM sc_sessions WHERE rowid IN (SELECT value FROM json_each(?)) AND +org = ? AND `+oldNoIndex, string(ids), orgID); err != nil {
 					return err
 				}
@@ -512,10 +519,13 @@ ON CONFLICT (org_id) DO UPDATE SET rowid_mark = excluded.rowid_mark, kept = excl
 				}
 			}
 			gen = g
-			return nil
+			return stm.finishSeq()
 		})
 		if err != nil {
 			return pruned, batches, err
+		}
+		if d.tel != nil {
+			d.tel.AnswerReopens.Add(uint64(reopened))
 		}
 		pruned += int(n)
 		batches++

@@ -342,6 +342,9 @@ func Commands() []*Command {
 			},
 			run: runServe,
 		},
+		actorCommands()[0],
+		actorCommands()[1],
+		actorCommands()[2],
 		dbMigrateCommand(),
 		dbPruneCommand(),
 		dbImportCommand(),
@@ -561,6 +564,12 @@ func commonOf(o any) *common {
 	case *dbImportOpts:
 		return &v.common
 	case *backfillOpts:
+		return &v.common
+	case *actorSetOpts:
+		return &v.common
+	case *actorListOpts:
+		return &v.common
+	case *actorRevokeOpts:
 		return &v.common
 	}
 	panic("cli: unknown options type")

@@ -13,6 +13,9 @@ Usage:
   simple-change timeline find    List every change where a secret with this fingerprint was set.
   simple-change timeline raw     Print the CloudTrail record a change came from, as CloudTrail logged it, and where it was read (file#L12, s3://bucket/key#3).
   simple-change serve            Serve the web UI (at /; the pages without JavaScript under /classic/) and its API (docs/openapi.json) from the state file, or from the database when a database URL is set, re-reading it as a running ingest saves, so results show while the backfill is still reading.
+  simple-change actor set        Record that a principal (an IAM user, role, session ARN, access key or account) was a given actor over a time range.
+  simple-change actor list       List the manual actor rows in force, or with --all every row ever set, revoked ones included, with who set and revoked each.
+  simple-change actor revoke     Revoke a manual actor row by its id (from actor list).
   simple-change db migrate       Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing).
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
   simple-change db import        Copy a JSONL timeline snapshot (timeline.jsonl, the store of earlier versions) into the timeline store: its rows, raw records, dropped writes, STS sessions and coverage, a batch per transaction, coverage last.
@@ -258,6 +261,97 @@ simple-change serve --addr 127.0.0.1:8080   # then open http://127.0.0.1:8080/
     	ARN of the role your own remediation automation uses (arn:aws:iam::<account>:role/<name>); its sessions are attributed to it and marked actor_is_platform. A role of the same name in another account is not matched. Repeat for each account
   -reload duration
     	how often to check the state file for new rows (default 2s)
+  -state string
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change actor set
+
+Record that a principal (an IAM user, role, session ARN, access key or account) was a given actor over a time range. Attribution applies the row when it reads a change, over whatever the records say, at high confidence with the rule manual, and keeps what the records alone said in the evidence. Rows are never edited or deleted, only revoked; --by is required.
+
+```bash
+simple-change actor set --by admin@example.com --principal arn:aws:iam::111111111111:user/build-bot --actor person:carol@example.com --from 2026-11-01 --to 2026-11-15 --reason "covering for bob"
+```
+
+```text
+  -actor string
+    	the actor, as kind:id: person:<email or name>, repo:<owner/name> or automation:<name> (service:<name> is the same) (required)
+  -by string
+    	who is setting the row, for the audit trail (required)
+  -config string
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -from string
+    	start of the range, inclusive: a date (2026-11-01, UTC midnight) or RFC 3339 time; empty for no start
+  -json
+    	print the stored row as JSON
+  -org string
+    	org id the rows belong to (default "local")
+  -principal string
+    	IAM user ARN, role ARN, session ARN, access key ID or 12-digit account ID (required)
+  -reason string
+    	why, in a few words; shown in the evidence
+  -state string
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+  -to string
+    	end of the range, exclusive: a date or RFC 3339 time; empty for no end
+```
+
+## simple-change actor list
+
+List the manual actor rows in force, or with --all every row ever set, revoked ones included, with who set and revoked each.
+
+```bash
+simple-change actor list --all
+```
+
+```text
+  -all
+    	include revoked rows
+  -config string
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -json
+    	print the rows as JSON lines
+  -org string
+    	org id the rows belong to (default "local")
+  -state string
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change actor revoke
+
+Revoke a manual actor row by its id (from actor list). The row stays in the audit trail with who revoked it and when; attribution stops applying it at the next read.
+
+```bash
+simple-change actor revoke --by admin@example.com --id 3
+```
+
+```text
+  -by string
+    	who is revoking the row, for the audit trail (required)
+  -config string
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -id int
+    	the row's id, as actor list prints it (required)
+  -org string
+    	org id the rows belong to (default "local")
   -state string
     	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
