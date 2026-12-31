@@ -206,3 +206,48 @@ func TestReadKeyDoesNotCreateAndReadsExistingKey(t *testing.T) {
 		t.Fatalf("environment key: found=%v key=%q err=%v", found, envKey, err)
 	}
 }
+
+func TestVerbatimHinter(t *testing.T) {
+	if (*Hinter)(nil).Verbatim() {
+		t.Error("a nil hinter reports verbatim")
+	}
+	h := NewVerbatim([]byte("0123456789abcdef0123456789abcdef"))
+	if !h.Verbatim() {
+		t.Error("NewVerbatim hinter does not report verbatim")
+	}
+	if NewHinter([]byte("0123456789abcdef0123456789abcdef")).Verbatim() {
+		t.Error("NewHinter hinter reports verbatim")
+	}
+}
+
+func TestReadKeyRejectsBadKeys(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	shortEnv := func(name string) string {
+		if name == EnvKey {
+			return "short"
+		}
+		return ""
+	}
+	if _, found, err := ReadKey(t.TempDir(), shortEnv); err == nil || found {
+		t.Errorf("short environment key: found=%v err=%v", found, err)
+	}
+	for name, content := range map[string]string{"bad hex": "xyz\n", "too short": "0123456789abcdef\n"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, KeyFile), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := ReadKey(dir, noEnv); err == nil || found {
+			t.Errorf("%s key file: found=%v err=%v", name, found, err)
+		}
+	}
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		dir := t.TempDir()
+		path := filepath.Join(dir, KeyFile)
+		if err := os.WriteFile(path, []byte("0123456789abcdef0123456789abcdef\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := ReadKey(dir, noEnv); err == nil || found || !strings.Contains(err.Error(), "chmod 600") {
+			t.Errorf("world-readable key file: found=%v err=%v", found, err)
+		}
+	}
+}

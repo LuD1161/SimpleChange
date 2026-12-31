@@ -141,6 +141,38 @@ func TestPruneJSONL(t *testing.T) {
 	}
 }
 
+// A JSONL snapshot is pruned in place: the dry run changes nothing, --yes
+// rewrites it under the state lock, and a second prune finds nothing left.
+func TestPruneJSONLSnapshot(t *testing.T) {
+	t.Setenv(pgstore.URLEnv, "")
+	dir := t.TempDir()
+	state := filepath.Join(dir, "timeline.jsonl")
+	tel := filepath.Join(dir, "tel.jsonl")
+	in := retentionInput(t, dir)
+	if r := sc(t, "timeline", "ingest", "--db", "jsonl", "--state", state, "--telemetry", "off", "--in", in,
+		"--window-from", "2026-06-01T00:00:00Z", "--window-to", "2026-10-31T00:00:00Z"); r.code != 0 {
+		t.Fatalf("ingest: %s%s", r.stdout, r.stderr)
+	}
+	r := sc(t, "db", "prune", "--db", "jsonl", "--state", state, "--telemetry", tel, "--months", "2")
+	if r.code != 0 || !strings.Contains(r.stdout, "would drop timeline rows of 2026-06 (1 rows)") {
+		t.Fatalf("dry run: code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if s := readSummaries(t, tel)[0]; s.Prune["applied"] != 0 || s.Prune["rows_removed"] != 1 {
+		t.Errorf("dry telemetry %+v", s.Prune)
+	}
+	r = sc(t, "db", "prune", "--db", "jsonl", "--state", state, "--telemetry", tel, "--months", "2", "--yes")
+	if r.code != 0 || !strings.Contains(r.stdout, "dropped timeline rows of 2026-06 (1 rows)") {
+		t.Fatalf("prune: code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if s := readSummaries(t, tel)[1]; s.Prune["applied"] != 1 || s.Prune["rows_removed"] != 1 {
+		t.Errorf("prune telemetry %+v", s.Prune)
+	}
+	r = sc(t, "db", "prune", "--db", "jsonl", "--state", state, "--telemetry", "off", "--months", "2", "--yes")
+	if r.code != 0 || !strings.Contains(r.stdout, "no month is older than the window") {
+		t.Errorf("second prune: code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
 // The same on Postgres, as the migrate role (the test server's admin);
 // the output is the JSONL one, plus the empty months sc_ensure_month made.
 func TestPrunePostgres(t *testing.T) {
