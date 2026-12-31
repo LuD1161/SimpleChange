@@ -23,6 +23,9 @@ type Input struct {
 	Write bool
 	// Subjects are the resources the event changed.
 	Subjects []string
+	// Key names the event, so an engine reading stored answers
+	// (UseStored) can find its answer; InputOf sets it.
+	Key timeline.EventKey
 }
 
 // InputOf builds the input of one event from its rows (all rows of one
@@ -31,7 +34,7 @@ func InputOf(rows []timeline.Row) Input {
 	if len(rows) == 0 {
 		return Input{}
 	}
-	in := Input{Tenant: rows[0].SourceTenant, OccurredAt: rows[0].OccurredAt, Actor: rows[0].Actor}
+	in := Input{Tenant: rows[0].SourceTenant, OccurredAt: rows[0].OccurredAt, Actor: rows[0].Actor, Key: rows[0].EventKey()}
 	for i := range rows {
 		in.Subjects = append(in.Subjects, rows[i].Subject)
 		in.Write = in.Write || rows[i].Succeeded()
@@ -95,7 +98,15 @@ type Engine struct {
 	// progress reads (ADR-0022 section 3); see AttributeStored. An engine
 	// that records links is used by one goroutine at a time.
 	links map[store.Link]struct{}
+	// manual is the manual actor rows applied to every answer (SetManual);
+	// stored, when set, serves answers from the store (UseStored).
+	manual *ManualRows
+	stored *storedAnswers
 }
+
+// SetManual makes every answer the engine gives apply m (ADR-0022 section
+// 5). Call it before the engine is used.
+func (e *Engine) SetManual(m *ManualRows) { e.manual = m }
 
 // link records one stored input the answer in progress read, or looked
 // for and did not find.
@@ -222,8 +233,13 @@ const sessionSkew = 5 * time.Minute
 
 // Attribute attributes one event.
 func (e *Engine) Attribute(in Input) Result {
+	if e.stored != nil && in.Key != (timeline.EventKey{}) {
+		if r, si, ok := e.stored.get(e, &in); ok {
+			return e.finishManual(r, &in, si, e.manual)
+		}
+	}
 	r, si := e.actorPart(&in)
-	return e.finish(r, &in, si)
+	return e.finishManual(r, &in, si, e.manual)
 }
 
 // actorPart is the part of an event's result that depends only on its
@@ -412,7 +428,7 @@ func otherRoleNote(r Result, a *timeline.Actor, s *timeline.Session) Result {
 // noSession runs the rules for an identity whose access key no stored
 // session issued.
 func (e *Engine) noSession(a *timeline.Actor) Result {
-	e.link(store.LinkRole, a.IssuerARN)
+	e.link(store.LinkRole, RoleLinkValue(a.IssuerARN))
 	if isGitHub(a.IdentityProvider) || e.ciRoles[a.IssuerARN] {
 		return ciRole(a)
 	}
@@ -538,7 +554,7 @@ func PlatformRoleKey(arn string) (string, error) {
 func (e *Engine) isPlatform(issuer string) bool {
 	// Recorded whether or not a platform role is configured, so a later
 	// --platform-role change finds the answers it touches.
-	e.link(store.LinkRole, issuer)
+	e.link(store.LinkRole, RoleLinkValue(issuer))
 	if issuer == "" || len(e.platform) == 0 {
 		return false
 	}
@@ -587,16 +603,31 @@ func ssoSession(a *timeline.Actor) (Result, bool) {
 }
 
 func (e *Engine) iamUser(arn, via string) Result {
-	e.link(store.LinkIAMUser, nameOnlyIAM(arn))
+	user := nameOnlyIAM(arn)
+	e.link(store.LinkIAMUser, user)
 	var ev []string
 	if via != "" {
 		ev = append(ev, via)
 	}
 	if p, tag, ok := e.owners.Owner(arn); ok {
 		return Result{ActorKind: KindPerson, ActorID: p, Confidence: Low, Rule: RuleIAMUserOwnerTag,
-			Evidence: append(ev, fmt.Sprintf("IAM user %s has the tag %s=%s; tags are set by whoever administers the user, so the link is low confidence", arn, tag, p))}
+			Evidence: append(ev, fmt.Sprintf("IAM user %s has the tag %s=%s; tags are set by whoever administers the user, so the link is low confidence", arn, tag, p)),
+			origin:   []string{user}}
 	}
-	return unattributed(ReasonIAMUserNoOwner, append(ev, "IAM user "+arn+" has no owner or email tag that names a person")...)
+	r := unattributed(ReasonIAMUserNoOwner, append(ev, "IAM user "+arn+" has no owner or email tag that names a person")...)
+	r.origin = []string{user}
+	return r
+}
+
+// RoleLinkValue is the one form a role is stored under in the link index
+// (ADR-0022 section 3): the ARN without its IAM path, lowercased, as
+// sameRole compares roles. The recorder and every configuration diff use
+// it, so a link written by one is found by the other.
+func RoleLinkValue(arn string) string {
+	if n, _, ok := entitykey.SplitIAMPath(arn); ok {
+		arn = n
+	}
+	return strings.ToLower(arn)
 }
 
 // session returns the session that issued key for a call made by the role

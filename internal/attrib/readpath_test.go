@@ -74,7 +74,7 @@ func TestTerraformStateChangesOutputWithoutReopen(t *testing.T) {
 		{"state with the bucket", stateIndex{"arn:aws:s3:::b": true}, Yes},
 	} {
 		reader := New(Options{Sessions: sessions, Managed: tc.idx})
-		got := reader.FinishStored(part, si, in, nil, nil)
+		got := reader.FinishStored(part, si, in, nil)
 		if got.ManagedInCode != tc.managed {
 			t.Errorf("%s: managed %s, want %s", tc.name, got.ManagedInCode, tc.managed)
 		}
@@ -82,7 +82,7 @@ func TestTerraformStateChangesOutputWithoutReopen(t *testing.T) {
 			t.Errorf("%s: stored read differs from the full engine:\n got %+v\nwant %+v", tc.name, got, want)
 		}
 	}
-	if got := New(Options{Managed: stateIndex{"arn:aws:s3:::b": true}}).FinishStored(part, si, in, nil, nil); got.PlannedInCode != Yes {
+	if got := New(Options{Managed: stateIndex{"arn:aws:s3:::b": true}}).FinishStored(part, si, in, nil); got.PlannedInCode != Yes {
 		t.Errorf("repo write to a managed bucket: planned %s", got.PlannedInCode)
 	}
 }
@@ -94,8 +94,8 @@ func TestFinishStoredAppliesManualRows(t *testing.T) {
 	m := NewManualRows([]store.ManualActor{manualRow(1, PrincipalIAMUser, botARN, "person", "carol@example.com", t0)}, nil)
 	e := New(Options{})
 	part, si := e.actorPart(&in)
-	got := e.FinishStored(part, si, in, m, nil)
-	if want := e.AttributeManual(in, m, nil); !reflect.DeepEqual(got, want) || got.Rule != RuleManual {
+	got := e.FinishStored(part, si, in, m)
+	if want := e.AttributeManual(in, m); !reflect.DeepEqual(got, want) || got.Rule != RuleManual {
 		t.Fatalf("stored %+v\nfull %+v", got, want)
 	}
 }

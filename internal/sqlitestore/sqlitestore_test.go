@@ -444,6 +444,7 @@ func TestErrorsAfterClose(t *testing.T) {
 			t.Errorf("%s after close succeeded", name)
 		}
 	}
+	storetest.AttributionFailsAfterClose(t, d, "o")
 }
 
 // A statement that fails inside a batch rolls the whole batch back, and

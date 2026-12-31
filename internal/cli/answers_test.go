@@ -110,6 +110,15 @@ func TestStoredAnswersMatchFullPass(t *testing.T) {
 		t.Fatalf("ingest fixtures: %s", r.stderr)
 	}
 	attr("fixtures", cfg...)
+	// A manual row is applied at read, the same way on both paths.
+	if r := sc(t, "actor", "set", "--telemetry", "off", "--by", "admin@example.com", "--principal", "arn:aws:iam::111111111111:user/deploy-legacy",
+		"--actor", "person:carol@example.com", "--reason", "shared key"); r.code != 0 {
+		t.Fatalf("actor set: %s", r.stderr)
+	}
+	attr("manual", cfg...)
+	if b, _ := os.ReadFile(filepath.Join(dir, "manual.stored.jsonl")); !strings.Contains(string(b), `"rule":"manual"`) {
+		t.Error("the manual row changed no answer")
+	}
 	// Another configuration: rebuilt, and the same as the full engine.
 	attr("noconfig")
 	attr("noconfig-again")

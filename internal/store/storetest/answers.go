@@ -27,6 +27,38 @@ func RunAnswers(t *testing.T, open func(t *testing.T) AnswerStore) {
 	t.Run("AnswersMetaCompareAndSet", func(t *testing.T) { testAnswersMeta(t, open(t)) })
 	t.Run("AnswersOrgIsolationAndReset", func(t *testing.T) { testAnswersIsolation(t, open(t)) })
 	t.Run("EventRowsOf", func(t *testing.T) { testEventRowsOf(t, open(t)) })
+	t.Run("CallbackErrorsStop", func(t *testing.T) { testAnswerCallbackErrors(t, open(t)) })
+}
+
+// An error from a callback ends the read and comes back unchanged, so an
+// update that fails half way does not advance its mark.
+func testAnswerCallbackErrors(t *testing.T, s AnswerStore) {
+	r := Row("111111111111", "e1", "arn:aws:iam::111111111111:user/carol", 1)
+	if _, err := s.ReplaceEvent(ctx, r.EventKey(), r.NormalizerVersion, []timeline.Row{r}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSession(ctx, "o", Session("s1", "ASIAEXAMPLE", 1)); err != nil {
+		t.Fatal(err)
+	}
+	a := answer("o", "e1", 1, "one", linkK1)
+	if err := s.PutAnswers(ctx, "o", store.AnswerWrite{Put: []store.StoredAnswer{a}}); err != nil {
+		t.Fatal(err)
+	}
+	top, err := s.TopSeq(ctx, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("stop")
+	for name, err := range map[string]error{
+		"ChangedRows":     s.ChangedRows(ctx, "o", 0, top, func(timeline.EventKey, string) error { return stop }),
+		"ChangedSessions": s.ChangedSessions(ctx, "o", 0, top, func(*timeline.Session) error { return stop }),
+		"AnswersByLink":   s.AnswersByLink(ctx, "o", linkK1, func(timeline.EventKey) error { return stop }),
+		"AnswersBetween":  s.AnswersBetween(ctx, "o", a.AnswerKey, a.AnswerKey, func(*store.StoredAnswer) error { return stop }),
+	} {
+		if !errors.Is(err, stop) {
+			t.Errorf("%s: callback error came back as %v", name, err)
+		}
+	}
 }
 
 type changed struct {

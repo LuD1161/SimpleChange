@@ -130,6 +130,10 @@ type Result struct {
 	// walk counts what the engine found on the way to this result, for
 	// telemetry; it is not part of the contract.
 	walk walkCounts
+	// origin is the IAM users the answer's walk ended at (name-only
+	// ARNs): a manual row on such a user also covers role chains it
+	// started. Stored with the answer.
+	origin []string
 }
 
 // walkCounts are the outcome counters of one attribution walk. They ride
@@ -185,7 +189,7 @@ const (
 )
 
 // Rules lists every rule name, in order, then RuleUnattributed.
-var Rules = []string{RuleAWSService, RuleRoot, RulePlatformRole, RuleSSOSession, RuleGitHubOIDC, RuleSAMLSession,
+var Rules = []string{RuleManual, RuleAWSService, RuleRoot, RulePlatformRole, RuleSSOSession, RuleGitHubOIDC, RuleSAMLSession,
 	RuleWebIdentity, RuleRoleChain, RuleSessionARN, RuleSessionARNAgree, RuleGitHubSessionName, RuleCIRole, RuleIAMUserOwnerTag, RuleUnattributed}
 
 // Reasons an event is unattributed.
@@ -222,6 +226,7 @@ var Reasons = []string{ReasonSelfAssertedSession, ReasonIAMUserNoOwner, ReasonCr
 // RuleDocs says what each rule matches and the confidence it gives, for
 // docs/attribution.md.
 var RuleDocs = map[string][2]string{
+	RuleManual:            {"high", "A manual row (`simple-change actor set`) names who used the call's access key, session ARN, IAM user (or a role chain it started), role or account in the call's time range; it is applied when the answer is read, over whatever the records said, and the evidence keeps both. Most specific principal first: access key, session ARN, IAM user, role, account."},
 	RuleAWSService:        {"high", "An AWS service: identity type AWSService, or a session of a service-linked role (issuer under /aws-service-role/). Actor: the service principal."},
 	RuleRoot:              {"high", "The account root user. Actor: the account id. The person behind root is not known."},
 	RulePlatformRole:      {"high", "A session whose issuer is a role ARN registered with --platform-role: your own remediation automation's role. Matched on the full ARN, so a role of the same name in another account does not match. Actor kind platform; sets actor_is_platform."},

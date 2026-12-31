@@ -180,6 +180,21 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `attribution.rule.<rule>` | Events each rule decided, unattributed included (docs/attribution.md lists the rules). |
 | `attribution.confidence.<level>` | Events per confidence: high, medium, low, none. |
 | `attribution.unattributed_reason.<reason>` | Unattributed events per reason. |
+| `stored_answers.engine_version` | The attribution engine version stored answers are worked out under (ADR-0022). Set on `timeline attribute`, `show`, `export`, `serve` and `timeline ingest` with a database store. |
+| `stored_answers.runs.<mode>` | Stored-answer updates by mode: `current` (nothing new), `incremental` (changes since the last run), `fill` (first fill, or one resumed), `rebuild` (engine version changed), `skipped` (ingest on a store not filled yet), `error`. |
+| `stored_answers.run_ns.<mode>` | Wall time of those updates, in nanoseconds. |
+| `stored_answers.reopened.<trigger>` | Answers worked out again, by what brought them back: `row` (the change itself was stored or replaced), `K` (a session for an access key or sign-in key they read), `A` (a session ARN), `R` (a web identity role joined or left the role set), `U` (an IAM user's rows), `reopen` (deletion records of session cleanup and retention), `config` (an --owners or --platform-role change). An answer reached by two triggers counts under both. |
+| `stored_answers.answers_written` | Answers written. |
+| `stored_answers.answers_deleted` | Answers removed because their change is no longer stored. |
+| `stored_answers.link_lookups` | Link index lookups, those that found nothing included. |
+| `stored_answers.errors` | Updates that failed (the command then attributes in full, or ingest leaves it to the next command). |
+| `stored_answers.last_mode` | The last update's mode. |
+| `stored_answers.last_ns` | The last update's wall time, in nanoseconds. |
+| `stored_answers.read_stored` | Events printed from a stored answer (manual rows and flags worked out at read). |
+| `stored_answers.read_full` | Events attributed with the full engine because no answer was stored or it could not be read. Expected 0. |
+| `stored_answers.read_choice.attr_read_stored` | Commands that chose stored answers. |
+| `stored_answers.read_choice.attr_read_full_engine` | Commands that used the full engine instead (the reason is on stderr). |
+| `stored_answers.manual_matches.<principal>` | Answers a manual row changed, by the row's principal kind: access_key, session_arn, iam_user, role, account. |
 | `terraform_state.states_read` | Terraform states read and indexed. |
 | `terraform_state.states_failed` | States that could not be fetched or parsed (the command then fails: a configured state is never silently skipped). |
 | `terraform_state.resources` | Resource blocks in the states read, data sources and other providers included. |
@@ -211,6 +226,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.partitions_ensured` | Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process. |
 | `store.session_strings_added` | Postgres only: strings (accounts, roles, session ARN prefixes, providers, callers) write batches added to an organisation's session dictionary, sc_session_strings (ADR-0020). It grows with new roles and accounts, not with sessions. |
 | `store.default_partition_rows` | Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug. |
+| `store.answer_reopens` | Postgres only: deletion records session cleanup wrote because a stored attribution answer recorded a deleted session's access key or session ARN (ADR-0022 section 4). Expected 0: a non-zero count means the cleanup rules and the answers disagree. |
+| `store.answers_pruned` | Postgres only: stored attribution answers retention deleted with their events' rows. |
 | `store.sqlite_write_txs` | SQLite only: write transactions committed (one per write batch, cursor save, coverage interval, account upsert, generation bump and applied prune). |
 | `store.sqlite_busy_retries` | SQLite only: write transactions run again because another process held the database's write lock past the busy timeout (at most 3 per transaction). Writes inside one process queue and never count here. |
 | `store.sqlite_db_bytes` | SQLite only: size in bytes of the database file, plus its -wal file if one is left, when the command closed the store. |

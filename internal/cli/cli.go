@@ -165,8 +165,11 @@ func (a *attribFlags) managed(e *env) (attrib.ManagedIndex, error) {
 	return a.index, a.indexErr
 }
 
-// engine builds the attribution engine over a store.
-func (a *attribFlags) engine(e *env, st store.Store, org string) (*attrib.Engine, error) {
+// engine builds the attribution engine over a store, applying the
+// store's manual actor rows. With read, it serves stored answers when they
+// are ready for this configuration (attrib.Engine.ReadStored), saying on
+// stderr why not when they are not (quiet: no line).
+func (a *attribFlags) engine(e *env, st store.Store, org string, read, quiet bool) (*attrib.Engine, error) {
 	owners := attrib.OwnerMap{}
 	if a.owners != "" {
 		if err := owners.LoadOwners(a.owners); err != nil {
@@ -182,7 +185,33 @@ func (a *attribFlags) engine(e *env, st store.Store, org string) (*attrib.Engine
 	if err != nil {
 		return nil, err
 	}
-	return attrib.NewForStore(e.ctx, st, org, attrib.Options{Managed: managed, Owners: owners, PlatformRoleARNs: a.platformRoles, Tel: e.attribTel})
+	eng, err := attrib.NewForStore(e.ctx, st, org, attrib.Options{Managed: managed, Owners: owners, PlatformRoleARNs: a.platformRoles, Tel: e.attribTel})
+	if err != nil {
+		return nil, err
+	}
+	if err := e.readSetup(eng, st, org, attrib.NewConfig(a.platformRoles, owners), read, quiet); err != nil {
+		return nil, err
+	}
+	return eng, nil
+}
+
+// readSetup applies the store's manual rows to eng and, with read, makes
+// it serve stored answers when they are ready under cfg.
+func (e *env) readSetup(eng *attrib.Engine, st store.Store, org string, cfg attrib.Config, read, quiet bool) error {
+	if e.incrTel == nil && e.attribTel != nil {
+		e.incrTel = &attrib.IncrTelemetry{}
+	}
+	if err := eng.LoadManual(e.ctx, st, org, e.manualTel); err != nil {
+		return err
+	}
+	if !read {
+		return nil
+	}
+	w := e.stderr
+	if quiet {
+		w = nil
+	}
+	return eng.ReadStored(e.ctx, st, org, cfg, w, e.readTel, e.incrTel)
 }
 
 // answerConfig is the configuration stored answers depend on (attrib.Config).
@@ -376,6 +405,10 @@ type env struct {
 	// incrTel holds the stored attribution answer counters (ADR-0022) of
 	// a command that updates or reads them.
 	incrTel *attrib.IncrTelemetry
+	// readTel and manualTel count how reads went (stored answers or the
+	// full engine) and which manual rows matched.
+	readTel   *attrib.ReadTelemetry
+	manualTel *attrib.ManualTelemetry
 	// stagedErr is why sessions an earlier ingest left staged could not be
 	// merged when the store was opened (mergeStaged).
 	stagedErr error
@@ -668,6 +701,13 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	s := telemetry.Summarize(run, e.now(), timeline.SourceCloudTrail, mode, e.rules.NormalizerVersion, ing, rd)
 	s.Attribution = e.attribTel.Snapshot()
 	s.StoredAnswers = e.incrTel.Snapshot()
+	if rt := e.readTel.Snapshot(); rt != nil {
+		if s.StoredAnswers == nil {
+			s.StoredAnswers = map[string]any{}
+		}
+		s.StoredAnswers["read_choice"] = rt
+		s.StoredAnswers["manual_matches"] = e.manualTel.Snapshot()
+	}
 	s.TerraformState = e.tfTel.Snapshot()
 	if len(e.tfStates) > 0 {
 		s.TerraformStates = e.tfStates
@@ -1183,7 +1223,7 @@ func runShow(e *env, o any) (err error) {
 	case !opts.all:
 		only = ent.Current()
 	}
-	eng, err := opts.engine(e, st, opts.org)
+	eng, err := opts.engine(e, st, opts.org, true, false)
 	if err != nil {
 		return err
 	}
@@ -1215,6 +1255,7 @@ func runExport(e *env, o any) (err error) {
 	tel := newReadTel(&opts.common)
 	if tel != nil {
 		e.attribTel = &attrib.Telemetry{}
+		e.readTel, e.manualTel = &attrib.ReadTelemetry{}, &attrib.ManualTelemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
 	st, closeStore, err := e.openStore(&opts.common)
@@ -1227,6 +1268,9 @@ func runExport(e *env, o any) (err error) {
 	}
 	rd := &view.Reader{Store: st, Rules: e.rules, Tel: tel}
 	eng, err := attrib.NewForStore(e.ctx, st, opts.org, attrib.Options{Tel: e.attribTel})
+	if err == nil {
+		err = e.readSetup(eng, st, opts.org, attrib.Config{}, true, false)
+	}
 	if err != nil {
 		return err
 	}
@@ -1277,6 +1321,7 @@ func runAttribute(e *env, o any) (err error) {
 	tel := newReadTel(&opts.common)
 	if tel != nil {
 		e.attribTel = &attrib.Telemetry{}
+		e.readTel, e.manualTel = &attrib.ReadTelemetry{}, &attrib.ManualTelemetry{}
 		e.tfTel = &tfstate.Telemetry{}
 		e.incrTel = &attrib.IncrTelemetry{}
 	}
@@ -1286,7 +1331,7 @@ func runAttribute(e *env, o any) (err error) {
 		return err
 	}
 	defer closeStore()
-	eng, err := opts.engine(e, st, opts.org)
+	eng, err := opts.engine(e, st, opts.org, false, false)
 	if err != nil {
 		return err
 	}
@@ -1360,7 +1405,11 @@ func (e *env) storedAnswers(st store.Store, opts *attributeOpts) (func(context.C
 	if err != nil {
 		return nil, false
 	}
-	res, err := attrib.Update(e.ctx, st, ans, opts.org, attrib.UpdateOptions{Config: cfg, Tel: e.incrTel, SessionTel: e.attribTel})
+	res, err := attrib.Update(e.ctx, st, ans, opts.org, attrib.UpdateOptions{Config: cfg, Tel: e.incrTel, SessionTel: e.attribTel,
+		Reopens: attrib.StoreReopens(st)})
+	if res.ConfigChanged {
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: --owners or --platform-role changed: reopened %d stored answers\n", res.Reopened["config"])
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers not updated (%v); attributing every event in full\n", err)
 		return nil, false
@@ -1392,7 +1441,8 @@ func (e *env) updateStoredAnswers(st store.Store, org string) {
 	if !ok {
 		return
 	}
-	res, err := attrib.Update(e.ctx, st, ans, org, attrib.UpdateOptions{StoredConfig: true, NoFill: true, Tel: e.incrTel})
+	res, err := attrib.Update(e.ctx, st, ans, org, attrib.UpdateOptions{StoredConfig: true, NoFill: true, Tel: e.incrTel,
+		Reopens: attrib.StoreReopens(st)})
 	if err != nil {
 		e.log.Warn("stored attribution answers not updated; the next timeline attribute will", "err", err)
 		return

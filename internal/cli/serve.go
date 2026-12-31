@@ -82,6 +82,7 @@ func runServe(e *env, o any) (err error) {
 	if opts.telemetry != "off" {
 		tel = telemetry.NewServe(server.RouteNames())
 		e.attribTel = &attrib.Telemetry{}
+		e.readTel, e.manualTel = &attrib.ReadTelemetry{}, &attrib.ManualTelemetry{}
 		e.tfTel = &tfstate.Telemetry{}
 		e.rawReads = &telemetry.RawReads{}
 		if ob, err = telemetry.OpenOnboarding(onboardingPath(opts.state)); err != nil {
@@ -119,7 +120,7 @@ func runServe(e *env, o any) (err error) {
 		src = instrumentedSource{Source: src, tel: e.storeTel}
 	}
 	attributor := func(_ context.Context, st store.Store, org string) (unexplained.Attributor, error) {
-		eng, err := opts.engine(e, st, org)
+		eng, err := opts.engine(e, st, org, true, true)
 		if err != nil {
 			return nil, err
 		}

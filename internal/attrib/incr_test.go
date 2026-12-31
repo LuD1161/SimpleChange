@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,13 +216,25 @@ func TestUpdateConfigChange(t *testing.T) {
 	if ok, why, _ := Ready(ctx, d, "o", cfg); ok || why == "" {
 		t.Error("another configuration read as ready")
 	}
-	mustUpdate(t, d, UpdateOptions{Config: cfg}, ModeRebuild)
+	// By default the change is a link diff: carol's two answers reopen.
+	res := mustUpdate(t, d, UpdateOptions{Config: cfg}, ModeIncremental)
+	if res.Reopened["config"] != 2 || !res.ConfigChanged {
+		t.Errorf("config diff %+v", res)
+	}
 	evs := same(t, d, cfg, owners)
 	if got := actorOf(evs, "e1"); got != "person boss@example.com iam_user_owner_tag" {
 		t.Fatalf("e1 with --owners: %s", got)
 	}
+	// A hook that declines rebuilds.
+	mustUpdate(t, d, UpdateOptions{Config: NewConfig([]string{"arn:aws:iam::111111111111:role/team/Bot"}, owners),
+		ConfigLinks: func(Config, Config) ([]store.Link, bool) { return nil, false }}, ModeRebuild)
+	if got := ConfigLinks(NewConfig([]string{"arn:aws:iam::111111111111:role/team/Bot"}, owners), cfg); len(got) != 1 ||
+		got[0] != (store.Link{Kind: store.LinkRole, Value: "arn:aws:iam::111111111111:role/bot"}) {
+		t.Errorf("platform role diff %v", got)
+	}
+	mustUpdate(t, d, UpdateOptions{Config: cfg}, ModeIncremental)
 	// Back, through the hook: only carol's answers are reopened.
-	res := mustUpdate(t, d, UpdateOptions{ConfigLinks: func(old, cur Config) ([]store.Link, bool) {
+	res = mustUpdate(t, d, UpdateOptions{ConfigLinks: func(old, cur Config) ([]store.Link, bool) {
 		if old.Owners[carol] != "boss@example.com" || len(cur.Owners) != 0 {
 			t.Errorf("hook got %+v -> %+v", old, cur)
 		}
@@ -342,5 +355,109 @@ func TestAnswerCodecAndHelpers(t *testing.T) {
 	}
 	if nameOnlyIAM("arn:aws:iam::111111111111:user/team/carol") != carol || nameOnlyIAM("x") != "x" {
 		t.Error("nameOnlyIAM")
+	}
+}
+
+// show, export and the web read stored answers through Attribute once
+// ReadStored found them ready, with manual rows applied at read; a row on
+// an IAM user reaches the calls of a role chain it started (the origin is
+// stored with the answer).
+func TestReadStoredAndManualRows(t *testing.T) {
+	d := answerDB(t)
+	store1(t, d, []timeline.Row{carolCall("e1", 1), roleCall("e2", 2, "ASIAEXAMPLEKEY000001")}, carolSession("s1", "ASIAEXAMPLEKEY000001", 0))
+	mustUpdate(t, d, UpdateOptions{}, ModeFill)
+	if _, err := d.PutManualActor(ctx, "o", store.ManualActor{Principal: carol, PrincipalKind: PrincipalIAMUser,
+		ActorKind: "person", ActorID: "carol@example.com", Reason: "her key", SetBy: "admin@example.com", SetAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	attribute := func(read bool) (map[string]Result, *IncrTelemetry) {
+		e, err := NewForStore(ctx, d, "o", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.LoadManual(ctx, d, "o", nil); err != nil {
+			t.Fatal(err)
+		}
+		it := &IncrTelemetry{}
+		if read {
+			var w bytes.Buffer
+			if err := e.ReadStored(ctx, d, "o", Config{}, &w, nil, it); err != nil || w.Len() != 0 {
+				t.Fatalf("ReadStored: %v %q", err, w.String())
+			}
+		}
+		out := map[string]Result{}
+		for _, id := range []string{"e1", "e2"} {
+			rows, err := d.EventRowsOf(ctx, timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[id] = e.Attribute(InputOf(rows))
+		}
+		if err := e.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out, it
+	}
+	full, _ := attribute(false)
+	stored, it := attribute(true)
+	for id, want := range full {
+		a, _ := json.Marshal(stored[id])
+		b, _ := json.Marshal(want)
+		if string(a) != string(b) {
+			t.Errorf("%s: stored %s\nfull   %s", id, a, b)
+		}
+		if want.Rule != RuleManual {
+			t.Errorf("%s: manual row not applied: %+v", id, want)
+		}
+	}
+	if it.ReadStore.Load() != 2 || it.ReadLive.Load() != 0 {
+		t.Errorf("reads: %d stored, %d full", it.ReadStore.Load(), it.ReadLive.Load())
+	}
+	// Not ready (a change since): the full engine, with the reason.
+	store1(t, d, []timeline.Row{carolCall("e3", 3)})
+	e, _ := NewForStore(ctx, d, "o", Options{})
+	var w bytes.Buffer
+	if err := e.ReadStored(ctx, d, "o", Config{}, &w, nil, nil); err != nil || !bytes.Contains(w.Bytes(), []byte("changes were stored")) {
+		t.Errorf("not ready: %v %q", err, w.String())
+	}
+}
+
+// An answer reopened for an event whose rows are all gone is removed.
+func TestReopenedEventWithNoRowsIsDeleted(t *testing.T) {
+	d := answerDB(t)
+	store1(t, d, []timeline.Row{carolCall("e1", 1)})
+	mustUpdate(t, d, UpdateOptions{}, ModeFill)
+	ghost := store.StoredAnswer{AnswerKey: store.AnswerKey{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: "111111111111", EventID: "gone"}, OccurredAt: t0},
+		Answer: []byte{answerCodecV1}, Links: []store.Link{{Kind: store.LinkAccessKey, Value: "ASIAEXAMPLEGONE00001"}}}
+	if err := d.PutAnswers(ctx, "o", store.AnswerWrite{Put: []store.StoredAnswer{ghost}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutReopens(ctx, "o", []store.Link{{Kind: store.LinkAccessKey, Value: "ASIAEXAMPLEGONE00001"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := mustUpdate(t, d, UpdateOptions{Reopens: StoreReopens(d)}, ModeIncremental)
+	if res.Deleted != 1 || res.Reopened["reopen"] != 1 {
+		t.Errorf("%+v", res)
+	}
+	same(t, d, Config{}, nil)
+	if StoreReopens(store.NewMemory()) != nil {
+		t.Error("a store without deletion records has a Reopens hook")
+	}
+	if got := RoleLinkValue("arn:aws:iam::111111111111:role/Team/Deploy"); got != "arn:aws:iam::111111111111:role/deploy" {
+		t.Errorf("role link %q", got)
+	}
+}
+
+// Every stored_answers telemetry key has a description, so the generated
+// docs/telemetry.md never lists a key without saying what it counts.
+func TestIncrTelemetryFieldsDocumented(t *testing.T) {
+	f := IncrTelemetryFields()
+	if len(f) == 0 {
+		t.Fatal("no fields")
+	}
+	for _, kv := range f {
+		if !strings.HasPrefix(kv[0], "stored_answers.") || kv[1] == "" {
+			t.Errorf("field %q: %q", kv[0], kv[1])
+		}
 	}
 }

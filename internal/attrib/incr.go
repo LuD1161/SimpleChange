@@ -133,6 +133,9 @@ type UpdateResult struct {
 	Reopened map[string]int
 	Lookups  int // link index lookups, misses included
 	Duration time.Duration
+	// ConfigChanged is set when the configuration changed and the answers
+	// it can change were reopened through the link index (trigger 10).
+	ConfigChanged bool
 }
 
 // Ready reports whether the stored answers of org can be read as they are
@@ -217,10 +220,14 @@ func update(ctx context.Context, st store.Store, ans store.Answers, org string, 
 		}
 		return fill(ctx, st, ans, org, cfg, nil, ModeRebuild, o)
 	case m.Config != cfg.Hash():
-		if o.ConfigLinks != nil {
-			if links, ok := o.ConfigLinks(s.Config, cfg); ok {
-				return incremental(ctx, st, ans, org, m, s, cfg, links, o)
-			}
+		diff := o.ConfigLinks
+		if diff == nil {
+			diff = func(old, cur Config) ([]store.Link, bool) { return ConfigLinks(old, cur), true }
+		}
+		if links, ok := diff(s.Config, cfg); ok {
+			res, err := incremental(ctx, st, ans, org, m, s, cfg, links, o)
+			res.ConfigChanged = true
+			return res, err
 		}
 		return fill(ctx, st, ans, org, cfg, nil, ModeRebuild, o)
 	}
@@ -230,9 +237,10 @@ func update(ctx context.Context, st store.Store, ans store.Answers, org string, 
 // stored is the encoded form of an actor part: the Result as JSON and the
 // Identity Center sign-in the flags read.
 type stored struct {
-	Result     Result `json:"r"`
-	SignInKind string `json:"sk,omitempty"`
-	SignInEv   string `json:"se,omitempty"`
+	Result     Result   `json:"r"`
+	SignInKind string   `json:"sk,omitempty"`
+	SignInEv   string   `json:"se,omitempty"`
+	Origin     []string `json:"o,omitempty"`
 }
 
 // answerCodecV1 is the first byte of an encoded answer: DEFLATE of the
@@ -248,7 +256,7 @@ var answerWriters = sync.Pool{New: func() any {
 }}
 
 func encodeAnswer(r *Result, si signIn) []byte {
-	j, _ := json.Marshal(stored{Result: *r, SignInKind: si.kind, SignInEv: si.evidence}) // cannot fail: no channels or funcs
+	j, _ := json.Marshal(stored{Result: *r, SignInKind: si.kind, SignInEv: si.evidence, Origin: r.origin}) // cannot fail: no channels or funcs
 	var out bytes.Buffer
 	out.Grow(len(j)/3 + 8)
 	out.WriteByte(answerCodecV1)
@@ -260,23 +268,43 @@ func encodeAnswer(r *Result, si signIn) []byte {
 	return out.Bytes()
 }
 
+// answerReader is a reusable inflater: a new flate reader per answer
+// allocated tens of kilobytes, which on a read of every stored answer cost
+// more than the attribution it replaced.
+type answerReader struct {
+	src bytes.Reader
+	r   io.ReadCloser
+	out bytes.Buffer
+}
+
+var answerReaders = sync.Pool{New: func() any {
+	d := &answerReader{}
+	d.r = flate.NewReader(&d.src)
+	return d
+}}
+
 func decodeAnswer(b []byte) (Result, signIn, error) {
 	if len(b) == 0 || b[0] != answerCodecV1 {
 		return Result{}, signIn{}, errors.New("attrib: stored answer in a format this version does not know")
 	}
-	r := flate.NewReader(bytes.NewReader(b[1:]))
-	defer func() { _ = r.Close() }()
-	j, err := io.ReadAll(io.LimitReader(r, 4<<20))
-	if err != nil {
+	d := answerReaders.Get().(*answerReader)
+	defer answerReaders.Put(d)
+	d.src.Reset(b[1:])
+	if err := d.r.(flate.Resetter).Reset(&d.src, nil); err != nil {
+		return Result{}, signIn{}, fmt.Errorf("attrib: stored answer: %w", err)
+	}
+	d.out.Reset()
+	if _, err := d.out.ReadFrom(io.LimitReader(d.r, 4<<20)); err != nil {
 		return Result{}, signIn{}, fmt.Errorf("attrib: stored answer: %w", err)
 	}
 	var s stored
-	if err := json.Unmarshal(j, &s); err != nil {
+	if err := json.Unmarshal(d.out.Bytes(), &s); err != nil {
 		return Result{}, signIn{}, fmt.Errorf("attrib: stored answer: %w", err)
 	}
 	if s.Result.Evidence == nil {
 		s.Result.Evidence = []string{}
 	}
+	s.Result.origin = s.Origin
 	return s.Result, signIn{kind: s.SignInKind, evidence: s.SignInEv}, nil
 }
 
@@ -545,7 +573,7 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		return res, err
 	}
 	for _, r := range roleDiff(s.Roles, roles) {
-		touch(store.Link{Kind: store.LinkRole, Value: r}, string(store.LinkRole))
+		touch(store.Link{Kind: store.LinkRole, Value: RoleLinkValue(r)}, string(store.LinkRole))
 	}
 	for _, l := range extra {
 		touch(l, "config")
@@ -693,7 +721,7 @@ func EachStoredEvent(ctx context.Context, st store.Timeline, ans store.Answers, 
 				if err != nil {
 					return err
 				}
-				r = eng.finish(part, &in, si)
+				r = eng.finishManual(part, &in, si, eng.manual)
 				tel.read(true)
 			} else {
 				r = eng.Attribute(in)
@@ -718,4 +746,106 @@ func EachStoredEvent(ctx context.Context, st store.Timeline, ans store.Answers, 
 		return fmt.Errorf("attrib: %w", err)
 	}
 	return eng.Err()
+}
+
+// ConfigLinks is the links a configuration change can change answers
+// through (trigger 10): the role link of each platform role added or
+// removed, and the IAM user link of each --owners entry added, removed or
+// changed.
+func ConfigLinks(old, cur Config) []store.Link {
+	set := map[store.Link]struct{}{}
+	roles := func(c Config) map[string]bool {
+		m := map[string]bool{}
+		for _, k := range c.PlatformRoles {
+			m[k] = true
+		}
+		return m
+	}
+	or, nr := roles(old), roles(cur)
+	for k := range or {
+		if !nr[k] {
+			set[store.Link{Kind: store.LinkRole, Value: RoleLinkValue(strings.TrimPrefix(k, "aws:"))}] = struct{}{}
+		}
+	}
+	for k := range nr {
+		if !or[k] {
+			set[store.Link{Kind: store.LinkRole, Value: RoleLinkValue(strings.TrimPrefix(k, "aws:"))}] = struct{}{}
+		}
+	}
+	for u, p := range old.Owners {
+		if q, ok := cur.Owners[u]; !ok || q != p {
+			set[store.Link{Kind: store.LinkIAMUser, Value: nameOnlyIAM(u)}] = struct{}{}
+		}
+	}
+	for u := range cur.Owners {
+		if _, ok := old.Owners[u]; !ok {
+			set[store.Link{Kind: store.LinkIAMUser, Value: nameOnlyIAM(u)}] = struct{}{}
+		}
+	}
+	out := make([]store.Link, 0, len(set))
+	for l := range set {
+		out = append(out, l)
+	}
+	slices.SortFunc(out, func(a, b store.Link) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value))
+	})
+	return out
+}
+
+// StoreReopens is the Reopens hook over a store's deletion records
+// (store.Reopens, written by session cleanup and retention), or nil when
+// the store keeps none.
+func StoreReopens(st store.Store) func(ctx context.Context, org string, after, upTo int64) ([]store.Link, error) {
+	r, ok := store.ReopensOf(st)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context, org string, after, upTo int64) ([]store.Link, error) {
+		var out []store.Link
+		err := r.ChangedReopens(ctx, org, after, upTo, func(l store.Link) error {
+			out = append(out, l)
+			return nil
+		})
+		return out, err
+	}
+}
+
+// storedAnswers serves an engine's answers from the store (UseStored).
+type storedAnswers struct {
+	ctx context.Context
+	ans store.Answers
+	org string
+	tel *IncrTelemetry
+}
+
+// UseStored makes Attribute read each event's actor part from ans (the
+// caller has checked Ready), working out only manual rows and flags. An
+// event with no stored answer, or one that cannot be read, is attributed
+// in full. Call it before the engine is used.
+func (e *Engine) UseStored(ctx context.Context, ans store.Answers, org string, tel *IncrTelemetry) {
+	e.stored = &storedAnswers{ctx: ctx, ans: ans, org: org, tel: tel}
+}
+
+func (s *storedAnswers) get(e *Engine, in *Input) (Result, signIn, bool) {
+	k := store.AnswerKey{Key: in.Key, OccurredAt: in.OccurredAt}
+	var b []byte
+	err := s.ans.AnswersBetween(s.ctx, s.org, k, k, func(a *store.StoredAnswer) error {
+		if a.Key == in.Key {
+			b = a.Answer
+		}
+		return nil
+	})
+	if err == nil && b != nil {
+		r, si, derr := decodeAnswer(b)
+		if derr == nil {
+			s.tel.read(true)
+			return r, si, true
+		}
+		err = derr
+	}
+	if err != nil {
+		e.setErr(err)
+	}
+	s.tel.read(false)
+	return Result{}, signIn{}, false
 }

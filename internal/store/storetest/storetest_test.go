@@ -51,3 +51,34 @@ func TestSQLitePruneSessionsInterrupted(t *testing.T) {
 	t.Run("between batches", func(t *testing.T) { PruneSessionsInterrupted(t, open(t), hook, batch) })
 	t.Run("before deletes", func(t *testing.T) { PruneSessionsInterruptedBeforeDeletes(t, open(t), hook, batch) })
 }
+
+func sqliteStore(t *testing.T) *sqlitestore.DB {
+	t.Helper()
+	d, err := sqlitestore.Open(context.Background(), filepath.Join(t.TempDir(), "sc.db"), sqlitestore.Options{Create: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	if _, err := d.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// The suites only the database stores implement run here against SQLite,
+// so a fault in a suite itself shows in this package too (each SQL store's
+// own tests run them as well).
+func TestSQLiteDatabaseSuites(t *testing.T) {
+	RunAnswers(t, func(t *testing.T) AnswerStore { return sqliteStore(t) })
+	RunReopens(t, func(t *testing.T) ReopenStore { return sqliteStore(t) })
+	RunManualActors(t, func(t *testing.T) ManualStore { return sqliteStore(t) })
+	RunCursors(t, func(t *testing.T) CursorStore { return sqliteStore(t) })
+	RunAccounts(t, func(t *testing.T) store.Accounts { return sqliteStore(t) })
+	RunGeneration(t, func(t *testing.T) GenerationStore { return sqliteStore(t) })
+}
+
+func TestSQLiteAttributionFailsAfterClose(t *testing.T) {
+	d := sqliteStore(t)
+	d.Close()
+	AttributionFailsAfterClose(t, d, "o")
+}

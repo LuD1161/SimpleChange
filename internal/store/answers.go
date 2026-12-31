@@ -154,3 +154,23 @@ func AnswersOf(s Store) (Answers, bool) {
 	a, ok := s.(Answers)
 	return a, ok
 }
+
+// ReopensOf returns the deletion-record side of s, seeing through
+// Instrumented, or false when s keeps none.
+func ReopensOf(s Store) (Reopens, bool) {
+	if i, ok := s.(instrumented); ok {
+		s = i.Store
+	}
+	r, ok := s.(Reopens)
+	return r, ok
+}
+
+// ManualActorsOf returns the manual actor rows side of s, seeing through
+// Instrumented, or false when s keeps none.
+func ManualActorsOf(s Store) (ManualActors, bool) {
+	if i, ok := s.(instrumented); ok {
+		s = i.Store
+	}
+	m, ok := s.(ManualActors)
+	return m, ok
+}

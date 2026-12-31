@@ -28,7 +28,7 @@ Rules are tried in the order shown in the generated table. Proven identities com
 
 | Confidence | Meaning | Rules |
 |---|---|---|
-| high | A party that the caller cannot choose (AWS, the identity provider, the OIDC token) names the actor. | aws_service, root, platform_role, sso_session, github_oidc, saml_session |
+| high | A party that the caller cannot choose (AWS, the identity provider, the OIDC token) names the actor, or a person recorded who used the credentials (a manual row, `simple-change actor set`). | manual, aws_service, root, platform_role, sso_session, github_oidc, saml_session |
 | medium | The actor is known through something the caller influenced: a chain of sessions, a session name following a convention, a CI role. | role_chain, web_identity, github_session_name, ci_role |
 | low | An administrator's label (an IAM user's owner or email tag), or a session found by its name rather than its key. | iam_user_owner_tag, session_arn_match, session_arn_agree |
 | none | Unattributed, with a reason. | unattributed |

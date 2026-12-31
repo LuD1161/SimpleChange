@@ -236,15 +236,15 @@ func applyManual(r Result, row store.ManualActor) (Result, string) {
 // actor exactly as they would an engine actor (a manual repo counts as CI;
 // a manual person over a CI role's call does not). originUsers are the IAM
 // users a role chain behind the change started at, when known.
-func (e *Engine) AttributeManual(in Input, m *ManualRows, originUsers []string) Result {
+func (e *Engine) AttributeManual(in Input, m *ManualRows) Result {
 	r, si := e.actorPart(&in)
-	return e.finishManual(r, &in, si, m, originUsers)
+	return e.finishManual(r, &in, si, m)
 }
 
 // finishManual is finish with the manual rows applied first: the step the
 // stored-answer read runs on a decoded actor part.
-func (e *Engine) finishManual(r Result, in *Input, si signIn, m *ManualRows, originUsers []string) Result {
-	row, ok := m.Match(&in.Actor, in.OccurredAt, originUsers)
+func (e *Engine) finishManual(r Result, in *Input, si signIn, m *ManualRows) Result {
+	row, ok := m.Match(&in.Actor, in.OccurredAt, r.origin)
 	if !ok {
 		return e.finish(r, in, si)
 	}

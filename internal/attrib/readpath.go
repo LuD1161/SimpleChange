@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+
+	"github.com/LuD1161/SimpleChange/internal/store"
 )
 
 // Read path (ADR-0022 section 5): show, export and the web read a change's
@@ -73,6 +75,52 @@ func ChooseRead(ctx context.Context, src ReadySource, org, configHash string, st
 // shows: manual rows first, then the flags under this run's Terraform
 // state. It is exactly what Attribute does after actorPart, so a stored
 // read and a full-engine read of the same change print the same answer.
-func (e *Engine) FinishStored(r Result, si signIn, in Input, m *ManualRows, originUsers []string) Result {
-	return e.finishManual(r, &in, si, m, originUsers)
+func (e *Engine) FinishStored(r Result, si signIn, in Input, m *ManualRows) Result {
+	return e.finishManual(r, &in, si, m)
+}
+
+// LoadManual reads org's manual actor rows from st, when it keeps them,
+// and makes every answer of e apply them (SetManual). Call it once per
+// command, before e is used.
+func (e *Engine) LoadManual(ctx context.Context, st store.Store, org string, tel *ManualTelemetry) error {
+	m, ok := store.ManualActorsOf(st)
+	if !ok {
+		return nil
+	}
+	rows, err := m.ManualActors(ctx, org, false)
+	if err != nil {
+		return fmt.Errorf("attrib: manual rows: %w", err)
+	}
+	e.SetManual(NewManualRows(rows, tel))
+	return nil
+}
+
+// readySource adapts Ready to ReadySource for one configuration.
+type readySource struct {
+	ans store.Answers
+	cfg Config
+}
+
+func (r readySource) Ready(ctx context.Context, org, _ string) (bool, string, error) {
+	return Ready(ctx, r.ans, org, r.cfg)
+}
+
+// ReadStored makes e serve stored answers (UseStored) when st keeps them
+// and they are ready for a run under cfg (ChooseRead); otherwise e runs
+// the full engine, and the reason goes to stderr (nil: no line). Show,
+// export and the web use it; they never write answers.
+func (e *Engine) ReadStored(ctx context.Context, st store.Store, org string, cfg Config, stderr io.Writer, rt *ReadTelemetry, it *IncrTelemetry) error {
+	var src ReadySource
+	ans, ok := store.AnswersOf(st)
+	if ok {
+		src = readySource{ans: ans, cfg: cfg}
+	}
+	mode, err := ChooseRead(ctx, src, org, cfg.Hash(), stderr, rt)
+	if err != nil {
+		return err
+	}
+	if mode.Stored {
+		e.UseStored(ctx, ans, org, it)
+	}
+	return nil
 }

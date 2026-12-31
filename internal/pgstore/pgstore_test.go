@@ -337,6 +337,7 @@ func TestErrorsAfterClose(t *testing.T) {
 	if d.tel.Snapshot()["cursor_save_errors"] != uint64(1) {
 		t.Errorf("cursor save failure not counted: %v", d.tel.Snapshot())
 	}
+	storetest.AttributionFailsAfterClose(t, d, org)
 }
 
 // A runtime role grant to a role that does not exist fails cleanly.

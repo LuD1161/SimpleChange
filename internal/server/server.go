@@ -153,6 +153,12 @@ func DefaultAttributor(ctx context.Context, st store.Store, org string) (unexpla
 	if err != nil {
 		return nil, err
 	}
+	if err := e.LoadManual(ctx, st, org, nil); err != nil {
+		return nil, err
+	}
+	if err := e.ReadStored(ctx, st, org, attrib.Config{}, nil, nil, nil); err != nil {
+		return nil, err
+	}
 	return unexplained.Engine{E: e}, nil
 }
 

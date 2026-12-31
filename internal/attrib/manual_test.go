@@ -75,7 +75,7 @@ func TestManualRangeOverAnUnattributedAnswer(t *testing.T) {
 		at   time.Time
 		want bool
 	}{{from.Add(-time.Second), false}, {from, true}, {to.Add(-time.Second), true}, {to, false}} {
-		got := e.AttributeManual(botCall(c.at), m, nil)
+		got := e.AttributeManual(botCall(c.at), m)
 		if (got.Rule == RuleManual) != c.want {
 			t.Errorf("at %s: rule %s, want manual %v", c.at, got.Rule, c.want)
 		}
@@ -107,10 +107,16 @@ func TestManualIAMUserMatchesChainOrigin(t *testing.T) {
 	m := NewManualRows([]store.ManualActor{manualRow(1, PrincipalIAMUser, botARN, "person", "carol@example.com", t0)}, nil)
 	in := Input{OccurredAt: t0, Write: true, Actor: timeline.Actor{Type: "AssumedRole",
 		SourceIdentity: "arn:aws:sts::111111111111:assumed-role/deploy/s1", IssuerARN: "arn:aws:iam::111111111111:role/deploy", AccessKeyID: "ASIAX"}}
-	if got := New(Options{}).AttributeManual(in, m, nil); got.Rule == RuleManual {
+	if got := New(Options{}).AttributeManual(in, m); got.Rule == RuleManual {
 		t.Fatalf("matched without the chain origin: %+v", got)
 	}
-	if got := New(Options{}).AttributeManual(in, m, []string{"arn:aws:iam::111111111111:user/eng/build-bot"}); got.Rule != RuleManual {
+	// The session behind ASIAX was assumed by the user: the walk ends at
+	// it, so the row applies.
+	sess := timeline.Session{Tenant: "111111111111", EventID: "s1", Kind: timeline.SessionAssumeRole, AccessKeyID: "ASIAX",
+		RoleARN: "arn:aws:iam::111111111111:role/deploy", SessionARN: "arn:aws:sts::111111111111:assumed-role/deploy/s1",
+		IssuedAt: t0.Add(-time.Minute), Expires: t0.Add(time.Hour),
+		Caller: timeline.Actor{Type: "IAMUser", SourceIdentity: "arn:aws:iam::111111111111:user/eng/build-bot", AccessKeyID: "AKIAEXAMPLEBOT000001"}}
+	if got := New(Options{Sessions: []timeline.Session{sess}}).AttributeManual(in, m); got.Rule != RuleManual {
 		t.Fatalf("chain origin not matched: %+v", got)
 	}
 }
@@ -124,11 +130,11 @@ func TestManualFlagsFollowTheManualActor(t *testing.T) {
 		t.Fatalf("CI call path %s", r.Path)
 	}
 	person := NewManualRows([]store.ManualActor{manualRow(1, PrincipalRole, "arn:aws:iam::111111111111:role/ci", "person", "carol@example.com", t0)}, nil)
-	if r := e.AttributeManual(ci, person, nil); r.Rule != RuleManual || r.Path != PathAPI || r.PlannedInCode == Yes {
+	if r := e.AttributeManual(ci, person); r.Rule != RuleManual || r.Path != PathAPI || r.PlannedInCode == Yes {
 		t.Fatalf("person over CI: %+v", r)
 	}
 	repo := NewManualRows([]store.ManualActor{manualRow(1, PrincipalIAMUser, botARN, "repo", "example-org/infra", t0)}, nil)
-	if r := e.AttributeManual(botCall(t0), repo, nil); r.Rule != RuleManual || r.Path != PathCI || r.ActorKind != KindRepo {
+	if r := e.AttributeManual(botCall(t0), repo); r.Rule != RuleManual || r.Path != PathCI || r.ActorKind != KindRepo {
 		t.Fatalf("repo over a person: %+v", r)
 	}
 }
@@ -142,7 +148,7 @@ func TestManualTieBreaks(t *testing.T) {
 	key := manualRow(3, PrincipalAccessKey, "AKIABOT0000000000001", "person", "key@example.com", t0)
 	e := New(Options{})
 	pick := func(rows ...store.ManualActor) string {
-		return e.AttributeManual(in, NewManualRows(rows, nil), nil).ActorID
+		return e.AttributeManual(in, NewManualRows(rows, nil)).ActorID
 	}
 	if got := pick(acct, user, key); got != "key@example.com" {
 		t.Errorf("most specific: %s", got)
@@ -181,15 +187,15 @@ func TestManualOverAttributedAndOtherPrincipals(t *testing.T) {
 		t.Fatalf("not attributed: %+v", r)
 	}
 	sess := NewManualRows([]store.ManualActor{manualRow(1, PrincipalSessionARN, ci.Actor.SourceIdentity, "person", "carol@example.com", t0)}, nil)
-	if r := e.AttributeManual(ci, sess, nil); r.Rule != RuleManual || r.ActorID != "carol@example.com" {
+	if r := e.AttributeManual(ci, sess); r.Rule != RuleManual || r.ActorID != "carol@example.com" {
 		t.Errorf("session ARN row: %+v", r)
 	}
 	acct := NewManualRows([]store.ManualActor{manualRow(1, PrincipalAccount, "111111111111", "automation", "backup", t0)}, nil)
-	if r := e.AttributeManual(ci, acct, nil); r.Rule != RuleManual || r.ActorKind != KindAutomation {
+	if r := e.AttributeManual(ci, acct); r.Rule != RuleManual || r.ActorKind != KindAutomation {
 		t.Errorf("account row: %+v", r)
 	}
 	other := NewManualRows([]store.ManualActor{manualRow(1, PrincipalAccount, "222222222222", "automation", "backup", t0)}, nil)
-	if r := e.AttributeManual(ci, other, nil); r.Rule == RuleManual {
+	if r := e.AttributeManual(ci, other); r.Rule == RuleManual {
 		t.Errorf("another account's row matched: %+v", r)
 	}
 }
