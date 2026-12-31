@@ -2,7 +2,7 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates are ISO-8601. Every user-visible change adds a line under `## Unreleased`. A release renames that heading to `## vX.Y.Z - YYYY-MM-DD`; the release workflow publishes that section as the release notes.
 
-## Unreleased
+## v0.4.0 - 2026-12-31
 
 **TL;DR — stored attribution (ADR-0022):** `timeline attribute` is **2.7× faster at 7 days** (8.3 s → 3.1 s) and **2.9× faster at 14 days** (15.3 s → 5.3 s); peak memory is **60 MB** and flat (was 216 MB and 381 MB); each new day costs **1.2–1.5 s** independent of history; output is byte-identical to the full pass; stored answers take **42 MB** at 7 days (was 94 MB) and **87 MB** at 14 days (was 183 MB).
 
