@@ -127,7 +127,7 @@ func TestLateSessionStillReopens(t *testing.T) {
 	}
 	// The session that signed it arrives a day later in ingest order, with
 	// an issue time before e1.
-	s1 := carolSession("s1", "ASIAEXAMPLEKEY000009", 0)
+	s1 := carolSession("s2", "ASIAEXAMPLEKEY000009", 0)
 	s1.RoleARN, s1.SessionName, s1.SessionARN = "arn:aws:iam::111111111111:role/deploy", "stable", arn
 	store1(t, d, nil, s1)
 	res := mustUpdate(t, d, UpdateOptions{StoredConfig: true, NoFill: true}, ModeIncremental)
