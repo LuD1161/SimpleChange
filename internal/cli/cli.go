@@ -599,6 +599,8 @@ func commonOf(o any) *common {
 		return &v.common
 	case *dbImportOpts:
 		return &v.common
+	case *dbMergeOpts:
+		return &v.common
 	case *backfillOpts:
 		return &v.common
 	case *actorSetOpts:
