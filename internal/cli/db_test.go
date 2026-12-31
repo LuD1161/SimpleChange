@@ -166,4 +166,26 @@ func TestDBMigratePostgres(t *testing.T) {
 	if pw, ok := u.User.Password(); ok && strings.Contains(string(b), pw) {
 		t.Error("telemetry holds the password")
 	}
+	// A database a newer binary migrated is refused by a writing command
+	// before it writes, and still read by a reading one (ADR-0022).
+	conn, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatal(pgstore.RedactURL(err.Error()))
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO `+pgstore.MigrationsTable+` (version_id, is_applied) VALUES (29990101000000, true)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close(ctx)
+	in := filepath.Join(dir, "in.jsonl")
+	if err := os.WriteFile(in, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = sc(t, "timeline", "ingest", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off", "--in", in)
+	if r.code == 0 || !strings.Contains(r.stderr, "newer than this binary") {
+		t.Errorf("ingest into a newer schema: code %d\n%s", r.code, r.stderr)
+	}
+	r = sc(t, "timeline", "show", "--state", filepath.Join(dir, "s.jsonl"), "--telemetry", "off")
+	if strings.Contains(r.stderr, "newer than this binary") {
+		t.Errorf("a read refused: %s", r.stderr)
+	}
 }

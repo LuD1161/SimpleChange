@@ -151,6 +151,12 @@ func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
 			return nil, err
 		}
 	}
+	if p, ok := d.(*pgstore.DB); ok && mode != openRead {
+		if _, err := p.CheckWritable(e.ctx); err != nil {
+			d.Close()
+			return nil, err
+		}
+	}
 	return d, nil
 }
 
