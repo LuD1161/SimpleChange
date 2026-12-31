@@ -191,6 +191,10 @@ func runBackfill(e *env, o any) (err error) {
 		if db, err = e.openDB(&opts.common, openRead); err != nil {
 			return err
 		}
+		if err := checkWritable(e.ctx, db); err != nil {
+			db.Close()
+			return err
+		}
 	}
 	if db != nil {
 		defer db.Close()

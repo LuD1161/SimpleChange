@@ -1326,7 +1326,7 @@ func runAttribute(e *env, o any) (err error) {
 		e.incrTel = &attrib.IncrTelemetry{}
 	}
 	defer func() { e.writeTelemetry(&opts.common, "", nil, tel, err) }()
-	st, closeStore, err := e.openStore(&opts.common)
+	st, closeStore, err := e.openStoreFor(&opts.common, !opts.full)
 	if err != nil {
 		return err
 	}

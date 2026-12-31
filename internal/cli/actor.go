@@ -88,14 +88,21 @@ func actorCommands() []*Command {
 }
 
 // manualStore opens the command's database store as store.ManualActors;
-// the JSONL snapshot keeps none.
-func (e *env) manualStore(c *common) (store.ManualActors, func(), error) {
+// the JSONL snapshot keeps none. writable is set by the commands that
+// write rows (set, revoke): they refuse a store a newer binary migrated.
+func (e *env) manualStore(c *common, writable bool) (store.ManualActors, func(), error) {
 	d, err := e.openDB(c, openRead)
 	if err != nil {
 		return nil, nil, err
 	}
 	if d == nil {
 		return nil, nil, usageError{"manual actor rows need a database store (the default SQLite file, sqlite:// or postgres://), not --db jsonl"}
+	}
+	if writable {
+		if err := checkWritable(e.ctx, d); err != nil {
+			d.Close()
+			return nil, nil, err
+		}
 	}
 	m, ok := d.(store.ManualActors)
 	if !ok {
@@ -172,7 +179,7 @@ func runActorSet(e *env, o any) (err error) {
 	if !from.IsZero() && !to.IsZero() && !to.After(from) {
 		return usageError{"--to must be after --from"}
 	}
-	st, closeStore, err := e.manualStore(&opts.common)
+	st, closeStore, err := e.manualStore(&opts.common, true)
 	if err != nil {
 		return err
 	}
@@ -212,7 +219,7 @@ func rangeText(from, to time.Time) string {
 func runActorList(e *env, o any) (err error) {
 	opts := o.(*actorListOpts)
 	defer func() { e.writeTelemetry(&opts.common, "", nil, nil, err) }()
-	st, closeStore, err := e.manualStore(&opts.common)
+	st, closeStore, err := e.manualStore(&opts.common, false)
 	if err != nil {
 		return err
 	}
@@ -257,7 +264,7 @@ func runActorRevoke(e *env, o any) (err error) {
 	if id <= 0 {
 		return usageError{"actor revoke needs --id, the row id from actor list"}
 	}
-	st, closeStore, err := e.manualStore(&opts.common)
+	st, closeStore, err := e.manualStore(&opts.common, true)
 	if err != nil {
 		return err
 	}

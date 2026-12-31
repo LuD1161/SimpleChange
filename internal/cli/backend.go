@@ -145,19 +145,30 @@ func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
 	}
 	// A writing command refuses a store a newer binary migrated (ADR-0022:
 	// the writer schema version); reading one is safe.
-	if s, ok := d.(*sqlitestore.DB); ok && mode != openRead {
-		if _, err := s.CheckWritable(e.ctx); err != nil {
-			d.Close()
-			return nil, err
-		}
-	}
-	if p, ok := d.(*pgstore.DB); ok && mode != openRead {
-		if _, err := p.CheckWritable(e.ctx); err != nil {
+	if mode != openRead {
+		if err := checkWritable(e.ctx, d); err != nil {
 			d.Close()
 			return nil, err
 		}
 	}
 	return d, nil
+}
+
+// checkWritable refuses a database store a newer binary migrated (ADR-0022
+// section 2, the writer schema version). Commands that write through a
+// store opened for reading (attribute, db prune --yes, actor set/revoke,
+// backfill store mode) call it before their first write; reading a newer
+// schema stays allowed.
+func checkWritable(ctx context.Context, d dbStore) error {
+	switch s := d.(type) {
+	case *sqlitestore.DB:
+		_, err := s.CheckWritable(ctx)
+		return err
+	case *pgstore.DB:
+		_, err := s.CheckWritable(ctx)
+		return err
+	}
+	return nil
 }
 
 // mergeStaged merges the sessions an ingest left staged in a SQLite store
@@ -313,12 +324,25 @@ func (e *env) connectSQLite(cfg config.Config, telemetryFlag, path string, creat
 // store (openDB), or the snapshot at --state with --db jsonl. Entity reads
 // are timed into the run's store counters either way.
 func (e *env) openStore(c *common) (store.Store, func(), error) {
+	return e.openStoreFor(c, false)
+}
+
+// openStoreFor is openStore for a command that also writes the database
+// store (writable true): it refuses a store a newer binary migrated before
+// returning it.
+func (e *env) openStoreFor(c *common, writable bool) (store.Store, func(), error) {
 	e.newStoreTel(c)
 	d, err := e.openDB(c, openRead)
 	if err != nil {
 		return nil, nil, err
 	}
 	if d != nil {
+		if writable {
+			if err := checkWritable(e.ctx, d); err != nil {
+				d.Close()
+				return nil, nil, err
+			}
+		}
 		return store.Instrumented(d, e.storeTel), d.Close, nil
 	}
 	m, err := loadState(c.state)

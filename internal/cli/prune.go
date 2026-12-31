@@ -77,6 +77,11 @@ func runDBPrune(e *env, o any) (err error) {
 			return err
 		}
 		defer d.Close()
+		if opts.yes {
+			if err := checkWritable(e.ctx, d); err != nil {
+				return err
+			}
+		}
 		res, err = d.Prune(e.ctx, start, opts.yes, lockWait)
 	}
 	e.prune["duration_us"] = uint64(time.Since(began).Microseconds())

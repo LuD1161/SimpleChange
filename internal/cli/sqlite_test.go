@@ -316,3 +316,38 @@ func TestReingestWithStagingMovesNoGeneration(t *testing.T) {
 			last["generation_bumps"], last["sqlite_sessions_merged"], last["sqlite_sessions_changed"])
 	}
 }
+
+// A SQLite file a newer binary migrated is refused by every command that
+// writes it (attribute, db prune --yes, actor set/revoke, backfill store
+// mode) before it writes, and still read by reading commands (ADR-0022
+// writer schema version).
+func TestSQLiteWritableRefusesSchemaAhead(t *testing.T) {
+	path := migratedSQLite(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version_id, is_applied) VALUES (?, 1)`, int64(29990101000000)); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	if r := sc(t, "actor", "list", "--telemetry", "off"); r.code != 0 || strings.Contains(r.stderr, "newer than this binary") {
+		t.Errorf("actor list on a newer schema: code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	for _, args := range [][]string{
+		{"timeline", "attribute", "--telemetry", "off", "--out", "-"},
+		{"db", "prune", "--telemetry", "off", "--yes"},
+		{"actor", "set", "--telemetry", "off", "--by", "admin@example.com", "--principal", "111111111111", "--actor", "person:carol@example.com"},
+		{"actor", "revoke", "--telemetry", "off", "--by", "admin@example.com", "--id", "1"},
+	} {
+		r := sc(t, args...)
+		if r.code == 0 || !strings.Contains(r.stderr, "newer than this binary") {
+			t.Errorf("%v on a newer schema: code %d\n%s%s", args, r.code, r.stdout, r.stderr)
+		}
+	}
+	// --full attributes in full and writes no answers: reading is allowed.
+	if r := sc(t, "timeline", "attribute", "--telemetry", "off", "--full", "--out", "-"); r.code != 0 || strings.Contains(r.stderr, "newer than this binary") {
+		t.Errorf("attribute --full on a newer schema: code %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
