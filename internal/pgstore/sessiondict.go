@@ -249,7 +249,7 @@ var errMissingString = errors.New("pgstore: a session string is missing after it
 
 // sessionWrites encodes the sessions of a batch for upsertSession,
 // resolving their strings in tx. ids is what the cache takes after commit.
-func (d *DB) sessionWrites(ctx context.Context, tx pgx.Tx, batch []store.EventBatch) (args [][][]any, ids map[dictKey]int32, added int64, err error) {
+func (d *DB) sessionWrites(ctx context.Context, tx pgx.Tx, batch []store.EventBatch, seq int64) (args [][][]any, ids map[dictKey]int32, added int64, err error) {
 	keys := map[dictKey]int32{}
 	need := func(k dictKey) {
 		if k.value != "" {
@@ -308,7 +308,7 @@ func (d *DB) sessionWrites(ctx context.Context, tx pgx.Tx, batch []store.EventBa
 			}
 			args[i] = append(args[i], []any{e.org, id(e.tenant), kind, id(e.role), id(e.prefix), id(e.provider), callerRef,
 				s.IssuedAt, expires, eventKey(s.EventID), s.AccessKeyID, store.SessionNameColumn(s.SessionName, s.SessionARN),
-				e.tail, caller, s.Subject})
+				e.tail, caller, s.Subject, seq})
 		}
 	}
 	return args, keys, added, nil
@@ -318,12 +318,13 @@ func (d *DB) sessionWrites(ctx context.Context, tx pgx.Tx, batch []store.EventBa
 // jsonb's text form, as the migration keeps it, so re-delivering a session
 // stored before the upgrade changes nothing.
 const upsertSession = `INSERT INTO sc_sessions (org_id, tenant, kind, role, arn_prefix, provider, caller_ref, issued_at, expires,
-  event_key, access_key_id, session_name, arn_tail, caller, subject)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $14::text = '' THEN '' ELSE $14::jsonb::text END, $15)
+  event_key, access_key_id, session_name, arn_tail, caller, subject, ingest_seq)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $14::text = '' THEN '' ELSE $14::jsonb::text END, $15, $16)
 ON CONFLICT (org_id, tenant, event_key, issued_at) DO UPDATE SET
   kind = EXCLUDED.kind, role = EXCLUDED.role, arn_prefix = EXCLUDED.arn_prefix, provider = EXCLUDED.provider,
   caller_ref = EXCLUDED.caller_ref, expires = EXCLUDED.expires, access_key_id = EXCLUDED.access_key_id,
-  session_name = EXCLUDED.session_name, arn_tail = EXCLUDED.arn_tail, caller = EXCLUDED.caller, subject = EXCLUDED.subject
+  session_name = EXCLUDED.session_name, arn_tail = EXCLUDED.arn_tail, caller = EXCLUDED.caller, subject = EXCLUDED.subject,
+  ingest_seq = EXCLUDED.ingest_seq
 WHERE (sc_sessions.kind, sc_sessions.role, sc_sessions.arn_prefix, sc_sessions.provider, sc_sessions.caller_ref,
   sc_sessions.expires, sc_sessions.access_key_id, sc_sessions.session_name, sc_sessions.arn_tail, sc_sessions.caller, sc_sessions.subject)
   IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.role, EXCLUDED.arn_prefix, EXCLUDED.provider, EXCLUDED.caller_ref,

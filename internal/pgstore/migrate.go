@@ -215,6 +215,12 @@ var runtimeExtraGrants = []string{
 	"EXECUTE ON FUNCTION sc_ensure_month(date)",
 	"SELECT ON sc_timeline_rows_default",
 	"SELECT ON sc_sessions_default",
+	// The ingest sequence and the identity sequences of the stored
+	// answers' tables: nextval/last_value for the runtime role.
+	"USAGE, SELECT ON SEQUENCE sc_ingest_seq",
+	"USAGE, SELECT ON SEQUENCE sc_attr_answers_id_seq",
+	"USAGE, SELECT ON SEQUENCE sc_attr_link_values_id_seq",
+	"USAGE, SELECT ON SEQUENCE sc_attr_manual_id_seq",
 }
 
 // RuntimeExtraGrants lists the runtime role's rights beyond DML, for

@@ -40,8 +40,8 @@ const rowColumns = `org_id, source, source_tenant, source_event_id, subject, occ
 source_region, event_class, observed_at, outcome, error_code, action, source_action, changed, actor, related,
 subject_path, subject_from, causation_id, raw_ref, normalizer_version, ingest_mode, unredacted`
 
-const upsertRow = `INSERT INTO sc_timeline_rows (` + rowColumns + `, facts_hash)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+const upsertRow = `INSERT INTO sc_timeline_rows (` + rowColumns + `, facts_hash, ingest_seq)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
 ON CONFLICT (org_id, source, source_tenant, source_event_id, subject, occurred_at) DO UPDATE SET
   entity_key = EXCLUDED.entity_key, entity_type = EXCLUDED.entity_type, source_region = EXCLUDED.source_region,
   event_class = EXCLUDED.event_class, observed_at = EXCLUDED.observed_at, outcome = EXCLUDED.outcome,
@@ -49,7 +49,7 @@ ON CONFLICT (org_id, source, source_tenant, source_event_id, subject, occurred_a
   changed = EXCLUDED.changed, actor = EXCLUDED.actor, related = EXCLUDED.related, subject_path = EXCLUDED.subject_path,
   subject_from = EXCLUDED.subject_from, causation_id = EXCLUDED.causation_id, raw_ref = EXCLUDED.raw_ref,
   normalizer_version = EXCLUDED.normalizer_version, ingest_mode = EXCLUDED.ingest_mode, unredacted = EXCLUDED.unredacted,
-  facts_hash = EXCLUDED.facts_hash
+  facts_hash = EXCLUDED.facts_hash, ingest_seq = EXCLUDED.ingest_seq
 WHERE sc_timeline_rows.facts_hash IS DISTINCT FROM EXCLUDED.facts_hash
    OR sc_timeline_rows.unredacted IS DISTINCT FROM EXCLUDED.unredacted`
 
@@ -108,7 +108,7 @@ func encodeRow(r *timeline.Row) (encodedRow, error) {
 	return e, nil
 }
 
-func (e *encodedRow) args() []any {
+func (e *encodedRow) args(seq int64) []any {
 	r := e.row
 	var changed any
 	if e.changed != nil {
@@ -116,7 +116,7 @@ func (e *encodedRow) args() []any {
 	}
 	return []any{r.OrgID, r.Source, r.SourceTenant, r.SourceEventID, r.Subject, r.OccurredAt, r.EntityKey, r.EntityType,
 		r.SourceRegion, r.EventClass, r.ObservedAt, string(r.Outcome), r.ErrorCode, r.Action, r.SourceAction, changed, string(e.actor),
-		r.Related, r.SubjectPath, r.SubjectFrom, r.CausationID, r.RawRef, r.NormalizerVersion, string(r.IngestMode), r.Unredacted, e.hash}
+		r.Related, r.SubjectPath, r.SubjectFrom, r.CausationID, r.RawRef, r.NormalizerVersion, string(r.IngestMode), r.Unredacted, e.hash, seq}
 }
 
 // stored is what a batch needs to know of a stored row.
@@ -289,7 +289,28 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 	if err != nil {
 		return nil, err
 	}
-	sessions, ids, added, err := d.sessionWrites(ctx, tx, batch)
+	// One ingest sequence number for every row and session this batch
+	// writes or replaces, drawn under the organisation locks. A batch that
+	// writes no row and no session draws none.
+	var seq int64
+	writes := false
+	for i := range batch {
+		if len(batch[i].Rows) > 0 || len(batch[i].Sessions) > 0 {
+			writes = true
+			break
+		}
+	}
+	if writes {
+		if err := tx.QueryRow(ctx, `SELECT nextval('sc_ingest_seq')`).Scan(&seq); err != nil {
+			return nil, d.wrap("ingest sequence", err)
+		}
+		// The sequence guard lets a second write in this transaction (one
+		// event twice in a batch) keep the same number.
+		if _, err := tx.Exec(ctx, `SELECT set_config('simple_change.ingest_seq', $1::text, true)`, fmt.Sprintf("%d", seq)); err != nil {
+			return nil, d.wrap("ingest sequence", err)
+		}
+	}
+	sessions, ids, added, err := d.sessionWrites(ctx, tx, batch, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +329,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 		if b.SessionsOnly {
 			continue
 		}
-		results[i] = decide(b, enc[i], state, dropped, func(sql string, args ...any) { queue(i, sql, args...) })
+		results[i] = decide(b, enc[i], state, dropped, seq, func(sql string, args ...any) { queue(i, sql, args...) })
 	}
 	br := tx.SendBatch(ctx, pb)
 	// An org's generation moves only when its data did: a row written,
@@ -362,7 +383,7 @@ func (d *DB) replaceTx(ctx context.Context, batch []store.EventBatch, enc [][]en
 // decide applies one event to the stored state as store.Memory's
 // ReplaceEvent does, queues the writes that takes, and returns the counts.
 func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]map[string]stored,
-	dropped map[timeline.EventKey]store.DroppedRecord, queue func(string, ...any)) store.Result {
+	dropped map[timeline.EventKey]store.DroppedRecord, seq int64, queue func(string, ...any)) store.Result {
 	var res store.Result
 	old := state[b.Key]
 	versions := make([]string, 0, len(old)+1)
@@ -427,7 +448,7 @@ func decide(b *store.EventBatch, rows []encodedRow, state map[timeline.EventKey]
 			}
 		}
 		res.Written++
-		queue(upsertRow, e.args()...)
+		queue(upsertRow, e.args(seq)...)
 		old[r.Subject] = stored{occurred: r.OccurredAt, hash: e.hash, version: r.NormalizerVersion}
 	}
 	// The raw record follows the rows (store.EventBatch.Raw): it goes with

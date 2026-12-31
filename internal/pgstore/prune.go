@@ -212,12 +212,59 @@ func (d *DB) pruneTx(ctx context.Context, orgs []string, drop []partition, trimm
 	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockWait.Milliseconds())); err != nil {
 		return d.wrap("prune", err)
 	}
+	// Organisations with stored attribution answers may have records and
+	// answers to prune even if the plan above did not name them; they take
+	// their locks with the rest, in the same order.
+	answerRows, err := tx.Query(ctx, `SELECT org_id FROM sc_attr_meta ORDER BY org_id`)
+	if err != nil {
+		return d.wrap("prune: answers orgs", err)
+	}
+	answerOrgs, err := pgx.CollectRows(answerRows, pgx.RowTo[string])
+	if err != nil {
+		return d.wrap("prune: answers orgs", err)
+	}
+	lockSet := map[string]bool{}
+	for _, o := range orgs {
+		lockSet[o] = true
+	}
+	for _, o := range answerOrgs {
+		lockSet[o] = true
+	}
+	lockOrgs := slices.Sorted(maps.Keys(lockSet))
 	// The writer locks first, sorted, as a write batch takes them: a batch
 	// holds its org's lock before it touches a table, so taking the same
 	// locks before DROP TABLE means prune waits for it, never deadlocks.
-	for _, o := range orgs {
+	for _, o := range lockOrgs {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "sc_org:"+o); err != nil {
 			return d.wrap("prune: lock org", err)
+		}
+	}
+	// Stored answers (ADR-0022 section 4), before the rows go: the IAM
+	// users' rows deleted here can move an owner tag, so their links are
+	// written as deletion records; answers of events before the window
+	// and deletion records below the mark go. All in this transaction,
+	// under the org locks, with one ingest sequence number for the whole
+	// prune.
+	startNs, err := answerTS(start)
+	if err != nil {
+		return d.wrap("prune: answers window", err)
+	}
+	var seq, prunedAnswers int64
+	for _, org := range answerOrgs {
+		users, n, err := retentionAnswersTx(ctx, tx, org, start, startNs)
+		if err != nil {
+			return d.wrap("prune: answers", err)
+		}
+		prunedAnswers += n
+		if len(users) > 0 {
+			if seq == 0 {
+				if err := tx.QueryRow(ctx, `SELECT nextval('sc_ingest_seq')`).Scan(&seq); err != nil {
+					return d.wrap("prune: answers sequence", err)
+				}
+			}
+			if err := putReopensTx(ctx, tx, org, seq, users); err != nil {
+				return d.wrap("prune: answers records", err)
+			}
 		}
 	}
 	// Ingest may have created a partition since the plan was read: the
@@ -280,6 +327,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, org, iv.Source, iv.Tenant, iv.Regi
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return d.wrap("prune: commit", err)
+	}
+	if d.tel != nil && prunedAnswers > 0 {
+		d.tel.AnswersPruned.Add(uint64(prunedAnswers))
 	}
 	// A dropped month must be ensured again before a later write to it.
 	d.monthsMu.Lock()

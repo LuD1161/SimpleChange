@@ -180,8 +180,8 @@ func TestPruneSessionsFailures(t *testing.T) {
 		{"no timeline table", `DROP TABLE sc_timeline_rows CASCADE`, 0},
 		{"no prune state table", `DROP TABLE sc_session_prune`, 0.25},
 		{"dictionary caller not JSON", `UPDATE sc_session_strings SET value = '{' WHERE (org_id, id) IN (SELECT org_id, caller_ref FROM sc_sessions WHERE caller_ref <> 0)`, 0},
-		{"sign-in caller not JSON", `UPDATE sc_sessions SET caller = '{"on_behalf_of_user_id": 1' WHERE access_key_id = 'ASIARECENT1'`, 0},
-		{"old caller not JSON", `UPDATE sc_sessions SET caller = '[1]' WHERE access_key_id = 'ASIAOLD0'`, 0},
+		{"sign-in caller not JSON", `UPDATE sc_sessions SET caller = '{"on_behalf_of_user_id": 1', ingest_seq = nextval('sc_ingest_seq') WHERE access_key_id = 'ASIARECENT1'`, 0},
+		{"old caller not JSON", `UPDATE sc_sessions SET caller = '[1]', ingest_seq = nextval('sc_ingest_seq') WHERE access_key_id = 'ASIAOLD0'`, 0},
 		{"delete refused", refuse + `CREATE TRIGGER no_delete BEFORE DELETE ON sc_sessions FOR EACH ROW EXECUTE FUNCTION sc_refuse()`, 0},
 		{"state write refused", refuse + `CREATE TRIGGER no_state BEFORE INSERT ON sc_session_prune FOR EACH ROW EXECUTE FUNCTION sc_refuse()`, 0},
 	} {

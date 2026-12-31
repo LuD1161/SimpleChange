@@ -191,7 +191,7 @@ func (g *pgScaleGen) add(from, to time.Time, usedOnly bool) {
 	q := `WITH s AS (SELECT $2::bigint + i AS j, $3::timestamptz + i * $4::interval AS at FROM generate_series(0, $5::bigint - 1) i ` + usedFilter + `),
 d AS (SELECT value, id FROM sc_session_strings WHERE org_id = $1)
 INSERT INTO sc_sessions (org_id, tenant, kind, role, arn_prefix, provider, caller_ref, issued_at, expires, event_key,
-    access_key_id, session_name, arn_tail, caller, subject)
+    access_key_id, session_name, arn_tail, caller, subject, ingest_seq)
 SELECT $1, (SELECT id FROM d WHERE value = '111111111111'),
        CASE WHEN s.j % 50 = 7 THEN -2 ELSE -1 END,
        (SELECT id FROM d WHERE value = format('arn:aws:iam::111111111111:role/svc-%s', lpad((s.j % ` + roles + `)::text, 3, '0'))),
@@ -208,7 +208,8 @@ SELECT $1, (SELECT id FROM d WHERE value = '111111111111'),
                  CASE WHEN (s.j - 1) % 2 = 0 THEN format('s-%s', s.j - 1) ELSE format('task-%s', (s.j - 1) % 997) END,
               'type', 'AssumedRole')::text
             ELSE '' END,
-       ''
+       '',
+       nextval('sc_ingest_seq')
 FROM s`
 	g.exec(q, org, first, from, step, n)
 	nc := int64(float64(g.changesPerDay) * to.Sub(from).Hours() / 24)
@@ -216,7 +217,7 @@ FROM s`
 	if nc > 0 && used > 0 {
 		cq := `WITH c AS (SELECT $2::bigint + i AS id, ((($3::bigint + 49) / 50) + (i % $4::bigint)) * 50 AS j FROM generate_series(0, $5::bigint - 1) i)
 INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at,
-    entity_key, entity_type, action, source_action, actor, facts_hash)
+    entity_key, entity_type, action, source_action, actor, facts_hash, ingest_seq)
 SELECT $1, 'cloudtrail', '111111111111', format('chg-%s', lpad(c.id::text, 12, '0')),
        format('arn:aws:s3:::bucket-%s', c.id % 5000),
        $6::timestamptz + (c.j - $3::bigint) * $7::interval + interval '5 minutes', $6::timestamptz,
@@ -226,7 +227,8 @@ SELECT $1, 'cloudtrail', '111111111111', format('chg-%s', lpad(c.id::text, 12, '
                           'type', 'AssumedRole', 'access_key_id', format('ASIA%s', lpad(c.j::text, 16, '0')),
                           'user_name', format('svc-%s', lpad((c.j % ` + roles + `)::text, 3, '0')),
                           'evidence', jsonb_build_array('userIdentity.arn', 'userIdentity.accessKeyId', 'sessionContext.sessionIssuer.arn')),
-       '\x00'::bytea
+       '\x00'::bytea,
+       nextval('sc_ingest_seq')
 FROM c`
 		g.exec(cq, org, g.nextChange, first, used, nc, from, step)
 	}

@@ -36,7 +36,10 @@ const (
 	stringsFile   = "20261227030000_session_strings.sql"
 	pruneFile     = "20261227051500_session_prune_state.sql"
 	keptOldFile   = "20261230010000_session_prune_kept_old.sql"
-	latestVersion = int64(20261230010000)
+	answersFile   = "20261231000000_attribution_answers.sql"
+	reopenFile    = "20261231000100_attr_reopens.sql"
+	manualFile    = "20261231000200_attr_manual.sql"
+	latestVersion = int64(20261231000200)
 )
 
 func account(o, id string, regions ...string) Account {
@@ -61,13 +64,14 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Applied) != 11 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
+	if len(res.Applied) != 14 || res.Applied[0].Version != firstVersion || res.Applied[0].File != firstFile ||
 		res.Applied[1].File != timelineFile || res.Applied[2].File != droppedFile || res.Applied[3].File != sessionsFile ||
 		res.Applied[4].File != rawFile || res.Applied[5].File != summaryFile || res.Applied[6].File != unredFile || res.Applied[7].File != rolesFile ||
-		res.Applied[8].File != stringsFile || res.Applied[9].File != pruneFile || res.Applied[10].File != keptOldFile || res.Version != latestVersion {
+		res.Applied[8].File != stringsFile || res.Applied[9].File != pruneFile || res.Applied[10].File != keptOldFile ||
+		res.Applied[11].File != answersFile || res.Applied[12].File != reopenFile || res.Applied[13].File != manualFile || res.Version != latestVersion {
 		t.Fatalf("first run: %+v", res)
 	}
-	wantGrants := []string{"sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_session_prune", "sc_session_strings", "sc_sessions", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
+	wantGrants := []string{"sc_attr_answers", "sc_attr_link_values", "sc_attr_links", "sc_attr_manual", "sc_attr_meta", "sc_attr_reopens", "sc_aws_accounts", "sc_coverage", "sc_dropped_writes", "sc_ingest_cursors", "sc_org_generation", "sc_raw_records", "sc_session_prune", "sc_session_strings", "sc_sessions", "sc_sts_sessions", "sc_timeline_rows", MigrationsTable}
 	if !slices.Equal(res.Granted, wantGrants) {
 		t.Errorf("granted %v, want %v", res.Granted, wantGrants)
 	}
@@ -83,9 +87,10 @@ func TestMigrateFreshThenNoop(t *testing.T) {
 		t.Errorf("check schema: %d %v", v, err)
 	}
 	snap := tel.Snapshot()
-	// 9 tables and the sc_sts_sessions view, the migrations table, EXECUTE
-	// on sc_ensure_month and SELECT on the two DEFAULT partitions.
-	if snap["migrations_applied"] != uint64(11) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(15) {
+	// 15 tables and the sc_sts_sessions view, the migrations table, EXECUTE
+	// on sc_ensure_month, SELECT on the two DEFAULT partitions and the
+	// four sequences.
+	if snap["migrations_applied"] != uint64(14) || snap["schema_version"] != latestVersion || snap["runtime_grants"] != uint64(25) {
 		t.Errorf("telemetry %v", snap)
 	}
 }
@@ -110,8 +115,8 @@ func TestConcurrentMigrateAppliesOnce(t *testing.T) {
 		}
 		total += len(results[i].Applied)
 	}
-	if total != 11 {
-		t.Errorf("%d migrations applied, want each of the 11 once", total)
+	if total != 14 {
+		t.Errorf("%d migrations applied, want each of the 14 once", total)
 	}
 }
 
@@ -155,10 +160,10 @@ SELECT c.relname, a.attname
 		}
 	}
 	rows.Close()
-	// 9 tables plus the two DEFAULT partitions (monthly partitions are
+	// 16 tables plus the two DEFAULT partitions (monthly partitions are
 	// created by ingest, not by migrate).
-	if tables != 12 {
-		t.Errorf("%d sc_ tables, want 12", tables)
+	if tables != 18 {
+		t.Errorf("%d sc_ tables, want 18", tables)
 	}
 	idx, err := d.pool.Query(ctx, `
 SELECT i.indexrelid::regclass::text, a.attname
@@ -248,6 +253,14 @@ func TestSharedCursorsAccountsGeneration(t *testing.T) {
 	storetest.RunCursors(t, func(t *testing.T) storetest.CursorStore { d, _ := migrated(t); return d })
 	storetest.RunAccounts(t, func(t *testing.T) store.Accounts { d, _ := migrated(t); return d })
 	storetest.RunGeneration(t, func(t *testing.T) storetest.GenerationStore { d, _ := migrated(t); return d })
+}
+
+// The shared stored-answers suites (storetest.RunAnswers, RunReopens and
+// RunManualActors, ADR-0022), run as the runtime role against Postgres.
+func TestSharedAnswers(t *testing.T) {
+	storetest.RunAnswers(t, func(t *testing.T) storetest.AnswerStore { d, _ := migrated(t); return d })
+	storetest.RunReopens(t, func(t *testing.T) storetest.ReopenStore { d, _ := migrated(t); return d })
+	storetest.RunManualActors(t, func(t *testing.T) storetest.ManualStore { d, _ := migrated(t); return d })
 }
 
 func TestAccountsUniqueAndCounted(t *testing.T) {

@@ -385,15 +385,30 @@ func (d *DB) deleteSlice(ctx context.Context, org string, cutoff time.Time, lo *
 	// The kept sessions' keys, encoded as sc_sessions stores them: the
 	// tenant's id (0 for none) and the event key. Still old: the cutoff
 	// only moves forward, so a session old when read is old now.
-	tag, err := tx.Exec(ctx, `DELETE FROM sc_sessions s WHERE s.org_id = $1 AND ($6::timestamptz IS NULL OR s.issued_at >= $6)
-AND s.issued_at < $7 AND s.issued_at < $2 AND `+sessionExpirySQL("s")+` < $2
-AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::bytea[], $5::timestamptz[]) AS k(t, e, i)
-  LEFT JOIN sc_session_strings ts ON ts.org_id = $1 AND ts.value = k.t
-  WHERE s.tenant = coalesce(ts.id, 0) AND s.event_key = k.e AND s.issued_at = k.i)`, org, cutoff, tenants, events, issued, lo, end)
+	args := []any{org, cutoff, tenants, events, issued, lo, end}
+	// The stored answers' check (ADR-0022 section 4), before the rows go:
+	// every deleted session's key and ARN that a stored answer recorded
+	// becomes a deletion record. Expected to write nothing.
+	hits, err := cleanupReopensTx(ctx, tx, org, deleteSliceWhere, args...)
+	if err != nil {
+		return 0, d.wrap("delete sessions answers", err)
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM sc_sessions s WHERE `+deleteSliceWhere, args...)
 	if err != nil {
 		return 0, d.wrap("delete sessions", err)
 	}
 	n := int(tag.RowsAffected())
+	written := 0
+	if n > 0 && len(hits) > 0 {
+		var seq int64
+		if err := tx.QueryRow(ctx, `SELECT nextval('sc_ingest_seq')`).Scan(&seq); err != nil {
+			return 0, d.wrap("delete sessions sequence", err)
+		}
+		if err := putReopensTx(ctx, tx, org, seq, hits); err != nil {
+			return 0, d.wrap("delete sessions answers", err)
+		}
+		written = len(hits)
+	}
 	if n > 0 {
 		// Attribution reads sessions, so a served page built before the
 		// prune is rebuilt; the rules keep every session a stored change
@@ -412,8 +427,21 @@ ON CONFLICT (org_id) DO UPDATE SET kept = excluded.kept, newest = excluded.newes
 	if err := tx.Commit(ctx); err != nil {
 		return 0, d.wrap("commit session prune", err)
 	}
+	if d.tel != nil && written > 0 {
+		d.tel.AnswerReopens.Add(uint64(written))
+	}
 	return n, nil
 }
+
+// deleteSliceWhere is the predicate of one delete slice: the old sessions
+// issued in [lo, end) except the kept ones. It is used both to read the
+// sessions about to go (for their links) and to delete them, under the
+// org lock.
+var deleteSliceWhere = `s.org_id = $1 AND ($6::timestamptz IS NULL OR s.issued_at >= $6)
+AND s.issued_at < $7 AND s.issued_at < $2 AND ` + sessionExpirySQL("s") + ` < $2
+AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::bytea[], $5::timestamptz[]) AS k(t, e, i)
+  LEFT JOIN sc_session_strings ts ON ts.org_id = $1 AND ts.value = k.t
+  WHERE s.tenant = coalesce(ts.id, 0) AND s.event_key = k.e AND s.issued_at = k.i)`
 
 // pruneCandidates reads the old sessions (expired before cutoff) that
 // store.PlanSessionPrune could keep: every one reachable from refs and

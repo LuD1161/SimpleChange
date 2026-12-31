@@ -20,6 +20,10 @@ type Telemetry struct {
 	SessionStringsAdded atomic.Uint64
 	// rows and sessions in the DEFAULT partitions at the end of an ingest
 	DefaultPartitionRows atomic.Uint64
+	// deletion records session cleanup wrote (expected 0, ADR-0022)
+	AnswerReopens atomic.Uint64
+	// stored attribution answers retention deleted
+	AnswersPruned atomic.Uint64
 
 	// Cursor saves happen once per page read, not per event, so a
 	// mutex-guarded map is cheap enough here.
@@ -59,6 +63,8 @@ func (t *Telemetry) Snapshot() map[string]any {
 		"partitions_ensured":     t.PartitionsEnsured.Load(),
 		"default_partition_rows": t.DefaultPartitionRows.Load(),
 		"session_strings_added":  t.SessionStringsAdded.Load(),
+		"answer_reopens":         t.AnswerReopens.Load(),
+		"answers_pruned":         t.AnswersPruned.Load(),
 	}
 	if v := t.SchemaVersion.Load(); v > 0 {
 		s["schema_version"] = v
@@ -89,5 +95,7 @@ func TelemetryFields() [][2]string {
 		{"store.partitions_ensured", "Postgres only: months whose partitions (timeline rows and sessions) a write batch created or found present, once per month per process."},
 		{"store.session_strings_added", "Postgres only: strings (accounts, roles, session ARN prefixes, providers, callers) write batches added to an organisation's session dictionary, sc_session_strings (ADR-0020). It grows with new roles and accounts, not with sessions."},
 		{"store.default_partition_rows", "Postgres only, ingest: rows and sessions in the DEFAULT partitions at the end of the run. Ingest creates each month's partition before writing to it, so anything above 0 is a bug."},
+		{"store.answer_reopens", "Postgres only: deletion records session cleanup wrote because a stored attribution answer recorded a deleted session's access key or session ARN (ADR-0022 section 4). Expected 0: a non-zero count means the cleanup rules and the answers disagree."},
+		{"store.answers_pruned", "Postgres only: stored attribution answers retention deleted with their events' rows."},
 	}
 }

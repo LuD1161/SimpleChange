@@ -105,8 +105,8 @@ func TestDefaultPartitionRowsCounted(t *testing.T) {
 	d, db := migrated(t)
 	ctx := context.Background()
 	m := open(t, db.migrateURL, nil)
-	if _, err := m.pool.Exec(ctx, `INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash)
-VALUES ('o', 's', '111111111111', 'e', 'x', '2031-01-01T00:00:00Z', now(), '{}', '\x00')`); err != nil {
+	if _, err := m.pool.Exec(ctx, `INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at, actor, facts_hash, ingest_seq)
+VALUES ('o', 's', '111111111111', 'e', 'x', '2031-01-01T00:00:00Z', now(), '{}', '\x00', nextval('sc_ingest_seq'))`); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := d.DefaultPartitionRows(ctx); err != nil || n != 1 {
