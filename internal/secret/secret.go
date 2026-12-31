@@ -196,6 +196,27 @@ func LoadKey(dir string, getenv func(string) string) ([]byte, error) {
 	return key, nil
 }
 
+// ReadKey returns the effective key already present for dir without creating
+// a key file. found is false only when neither the environment override nor
+// fingerprint.key exists; callers that compare stores must not silently
+// create a new installation key just to inspect them.
+func ReadKey(dir string, getenv func(string) string) (key []byte, found bool, err error) {
+	if k := getenv(EnvKey); k != "" {
+		if len(k) < minEnvKey {
+			return nil, false, fmt.Errorf("%s is shorter than %d bytes", EnvKey, minEnvKey)
+		}
+		return []byte(k), true, nil
+	}
+	k, err := readKey(filepath.Join(dir, KeyFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return k, true, nil
+}
+
 // readKey reads a key file. It refuses one that others can read, as ssh
 // does: a leaked key lets anyone test guesses against the fingerprints.
 func readKey(path string) ([]byte, error) {

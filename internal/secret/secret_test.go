@@ -1,6 +1,7 @@
 package secret
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -171,5 +172,37 @@ func TestLoadKey(t *testing.T) {
 	}
 	if _, err := LoadKey(filepath.Join(file, "sub"), noEnv); err == nil {
 		t.Error("a key under a file was made")
+	}
+}
+
+func TestReadKeyDoesNotCreateAndReadsExistingKey(t *testing.T) {
+	dir := t.TempDir()
+	noEnv := func(string) string { return "" }
+	if key, found, err := ReadKey(dir, noEnv); err != nil || found || len(key) != 0 {
+		t.Fatalf("missing key: found=%v len=%d err=%v", found, len(key), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, KeyFile)); !os.IsNotExist(err) {
+		t.Fatalf("read created fingerprint key: %v", err)
+	}
+	wantHex := "0123456789abcdef0123456789abcdef"
+	want, err := hex.DecodeString(wantHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, KeyFile), []byte(wantHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, found, err := ReadKey(dir, noEnv)
+	if err != nil || !found || string(key) != string(want) {
+		t.Fatalf("existing key: found=%v key=%q err=%v", found, key, err)
+	}
+	envKey, found, err := ReadKey(dir, func(name string) string {
+		if name == EnvKey {
+			return "abcdef0123456789abcdef0123456789"
+		}
+		return ""
+	})
+	if err != nil || !found || string(envKey) != "abcdef0123456789abcdef0123456789" {
+		t.Fatalf("environment key: found=%v key=%q err=%v", found, envKey, err)
 	}
 }

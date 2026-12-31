@@ -17,6 +17,7 @@ Usage:
   simple-change actor list       List the manual actor rows in force, or with --all every row ever set, revoked ones included, with who set and revoked each.
   simple-change actor revoke     Revoke a manual actor row by its id (from actor list).
   simple-change db migrate       Create or update SimpleChange's database tables (connected accounts, ingest cursors, store generation, timeline rows, STS sessions, coverage) with the migrations built into the binary, on Postgres or on a SQLite file (sqlite:///path.db, created when missing).
+  simple-change db merge         Merge one or more migrated SQLite part stores into the destination SQLite store.
   simple-change db prune         Apply the retention window (`retention.months`, default 13; 0 turns it off): drop whole months of timeline rows older than the window, STS sessions one month later, and merge and trim coverage so dropped history reads as before the log, never as a wrong date (ADR-0005).
   simple-change db import        Copy a JSONL timeline snapshot (timeline.jsonl, the store of earlier versions) into the timeline store: its rows, raw records, dropped writes, STS sessions and coverage, a batch per transaction, coverage last.
   simple-change backfill         Pull the last 90 days of CloudTrail into the timeline, newest first.
@@ -373,6 +374,35 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
     	write a pprof CPU profile to this file
   -db string
     	database URL (postgres://... or sqlite:///path.db); overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the default store .simple-change/simplechange.db. Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -telemetry string
+    	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
+```
+
+## simple-change db merge
+
+Merge one or more migrated SQLite part stores into the destination SQLite store. Parts are read in bounded batches; only sessions reachable from stored changes (plus one web-identity session per role/provider) are retained. Sources are not changed. Use the same fingerprint key for every part and destination.
+
+```bash
+simple-change db merge --db sqlite:///data/final.db --from sqlite:///data/part-1.db --from sqlite:///data/part-2.db
+```
+
+```text
+  -batch-size int
+    	events and sessions copied per write transaction (default 1000)
+  -config string
+    	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
+  -cpuprofile string
+    	write a pprof CPU profile to this file
+  -db string
+    	timeline store: postgres://... for Postgres, sqlite:///abs/path.db (or sqlite:relative/path.db) for a SQLite file on a local disk, or jsonl for the JSONL snapshot at --state; overrides SIMPLE_CHANGE_DATABASE_URL. With neither set, the timeline lives in simplechange.db in the directory of --state, a SQLite file created on first ingest. A database named here must be migrated first (simple-change db migrate). Prefer the variable: a password given here shows in the process list and the shell history. Never logged or written to telemetry
+  -from value
+    	source SQLite database URL; repeat for each part (sqlite:///path.db)
+  -from-state value
+    	state file used by a source part, to locate its fingerprint.key; repeat once per --from, or omit to use --state for all parts
+  -org string
+    	org id the rows belong to (default "local")
+  -state string
+    	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string
     	file the run's telemetry summary line is appended to; - for stderr, off to disable (default ".simple-change/telemetry.jsonl")
 ```

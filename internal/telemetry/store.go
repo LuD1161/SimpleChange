@@ -147,6 +147,15 @@ func StoreFields() [][2]string {
 		{"store.session_prune.read_candidates_us", "Part of read_us: reading the old sessions the plan could keep (candidates), following callers up role chains."},
 		{"store.session_prune.candidates", "Old sessions the full pass read to plan (reachable from a stored change or a recent session, or the newest of their role); every other old session is deleted without being read."},
 		{"store.session_prune.interrupted", "1 when another writer changed the store while the prune deleted, so it stopped early; pruned counts what it deleted. 0 otherwise."},
+		{"store.merge.sources", "Number of SQLite source stores passed to `db merge`."},
+		{"store.merge.batch_size", "Maximum events or sessions copied per write transaction."},
+		{"store.merge.events", "Events visited in the sources."},
+		{"store.merge.rows", "Timeline rows visited in the sources."},
+		{"store.merge.sessions", "Source sessions selected by the combined stored-change reference graph and web-identity role/provider fallback."},
+		{"store.merge.dropped_writes", "Dropped writes visited in the sources."},
+		{"store.merge.raw_records", "Raw records visited in the sources."},
+		{"store.merge.coverage_intervals", "Coverage intervals visited in the sources."},
+		{"store.merge.duration_us", "Total command duration in microseconds."},
 	}
 }
 

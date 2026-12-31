@@ -98,6 +98,9 @@ const (
 	// openImport is openWrite without the check for an earlier JSONL
 	// snapshot, which is what db import reads.
 	openImport
+	// openMerge opens an existing target without auto-merging staged sessions;
+	// db merge must refuse those stores rather than change them first.
+	openMerge
 )
 
 // errNoTimeline is a reading command on a default store that does not exist.
@@ -141,7 +144,9 @@ func (e *env) openDB(c *common, mode openMode) (dbStore, error) {
 			d.Close()
 			return nil, err
 		}
-		d = e.mergeStaged(d)
+		if mode != openMerge {
+			d = e.mergeStaged(d)
+		}
 	}
 	// A writing command refuses a store a newer binary migrated (ADR-0022:
 	// the writer schema version); reading one is safe.
@@ -205,7 +210,7 @@ func (e *env) openDefault(cfg config.Config, c *common, path string, mode openMo
 			return nil, errors.New(legacySnapshotHint(c.state, path))
 		}
 	}
-	if mode == openRead {
+	if mode == openRead || mode == openMerge {
 		if missing {
 			return nil, fmt.Errorf("%w: %s does not exist. Ingest CloudTrail first: `simple-change timeline ingest --in <file or directory>`, or `simple-change backfill ... --out - | simple-change timeline ingest --in -`", errNoTimeline, path)
 		}
@@ -216,6 +221,9 @@ func (e *env) openDefault(cfg config.Config, c *common, path string, mode openMo
 		if _, err := d.CheckSchema(e.ctx); err != nil {
 			d.Close()
 			return nil, err
+		}
+		if mode == openMerge {
+			return d, nil
 		}
 		return e.mergeStaged(d), nil
 	}

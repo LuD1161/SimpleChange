@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -44,26 +45,105 @@ func scanSessions(rows *sql.Rows) ([]timeline.Session, error) {
 	defer func() { _ = rows.Close() }()
 	var out []timeline.Session
 	for rows.Next() {
-		var s timeline.Session
-		var issued int64
-		var expires sql.NullInt64
-		var caller string
-		if err := rows.Scan(&s.Tenant, &s.EventID, &issued, &s.Kind, &s.AccessKeyID, &expires, &s.RoleARN,
-			&s.SessionName, &s.SessionARN, &caller, &s.Provider, &s.Subject); err != nil {
+		s, err := scanSession(rows)
+		if err != nil {
 			return nil, err
 		}
-		s.SessionName = store.SessionNameFrom(s.SessionName, s.SessionARN)
-		s.IssuedAt = fromTS(issued)
-		if expires.Valid {
-			s.Expires = fromTS(expires.Int64)
-		}
-		if err := json.Unmarshal([]byte(caller), &s.Caller); err != nil {
-			return nil, fmt.Errorf("caller: %w", err)
-		}
-		store.InternSession(&s)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func scanSession(rows *sql.Rows) (timeline.Session, error) {
+	var s timeline.Session
+	var issued int64
+	var expires sql.NullInt64
+	var caller string
+	if err := rows.Scan(&s.Tenant, &s.EventID, &issued, &s.Kind, &s.AccessKeyID, &expires, &s.RoleARN,
+		&s.SessionName, &s.SessionARN, &caller, &s.Provider, &s.Subject); err != nil {
+		return s, err
+	}
+	s.SessionName = store.SessionNameFrom(s.SessionName, s.SessionARN)
+	s.IssuedAt = fromTS(issued)
+	if expires.Valid {
+		s.Expires = fromTS(expires.Int64)
+	}
+	if err := json.Unmarshal([]byte(caller), &s.Caller); err != nil {
+		return s, fmt.Errorf("caller: %w", err)
+	}
+	store.InternSession(&s)
+	return s, nil
+}
+
+// sessionByIdentity reads one session by the key shared with the timeline
+// store's upsert. ok is false when the destination does not have that row.
+func (d *DB) sessionByIdentity(ctx context.Context, org string, want timeline.Session) (got timeline.Session, ok bool, err error) {
+	issued, err := ts(want.IssuedAt)
+	if err != nil {
+		return got, false, err
+	}
+	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND source_tenant = ? AND source_event_id = ? AND issued_at = ?`, org, want.Tenant, want.EventID, issued)
+	if err != nil {
+		return got, false, d.wrap("session by identity", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return got, false, d.wrap("session by identity", err)
+		}
+		return got, false, nil
+	}
+	got, err = scanSession(rows)
+	if err != nil {
+		return got, false, d.wrap("session by identity", err)
+	}
+	if rows.Next() {
+		return got, false, errors.New("sqlitestore: duplicate session identity")
+	}
+	if err := rows.Err(); err != nil {
+		return got, false, d.wrap("session by identity", err)
+	}
+	return got, true, nil
+}
+
+// WalkSessions visits an organisation's sessions in stable order without
+// retaining them in memory. The callback receives a short-lived batch.
+func (d *DB) WalkSessions(ctx context.Context, org string, size int, fn func([]timeline.Session) error) error {
+	if size < 1 {
+		size = 1
+	}
+	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ?`+sessionOrder, org)
+	if err != nil {
+		return d.wrap("walk sessions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	batch := make([]timeline.Session, 0, size)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := fn(batch); err != nil {
+			return err
+		}
+		batch = make([]timeline.Session, 0, size)
+		return nil
+	}
+	for rows.Next() {
+		s, err := scanSession(rows)
+		if err != nil {
+			return d.wrap("walk sessions", err)
+		}
+		batch = append(batch, s)
+		if len(batch) == size {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return d.wrap("walk sessions", err)
+	}
+	return flush()
 }
 
 // SessionsByKey returns the org's sessions that issued accessKeyID with

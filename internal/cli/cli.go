@@ -375,6 +375,7 @@ func Commands() []*Command {
 		actorCommands()[1],
 		actorCommands()[2],
 		dbMigrateCommand(),
+		dbMergeCommand(),
 		dbPruneCommand(),
 		dbImportCommand(),
 		backfillCommand(),
@@ -438,6 +439,8 @@ type env struct {
 	defaultStore bool
 	// importTel holds the counts of `db import`; nil otherwise.
 	importTel map[string]any
+	// mergeTel holds the local counters and elapsed time of `db merge`.
+	mergeTel map[string]any
 	pgTel     *pgstore.Telemetry
 	sqlTel    *sqlitestore.Telemetry
 	// storeTel holds the store counters every backend reports (write
@@ -723,6 +726,9 @@ func (e *env) writeTelemetry(c *common, mode string, ing *telemetry.Ingest, rd *
 	s.Store["default_store"] = e.defaultStore
 	if e.importTel != nil {
 		s.Store["import"] = e.importTel
+	}
+	if e.mergeTel != nil {
+		s.Store["merge"] = e.mergeTel
 	}
 	maps.Copy(s.Store, e.pgTel.Snapshot())
 	maps.Copy(s.Store, e.sqlTel.Snapshot())
