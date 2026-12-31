@@ -25,6 +25,15 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	if err := left.PutSession(ctx, "o", orphan); err != nil {
 		t.Fatal(err)
 	}
+	webOld := storetest.Session("web-old", "ASIAEXAMPLEWEBOLD", 0)
+	webOld.Kind, webOld.RoleARN, webOld.Provider, webOld.IssuedAt = timeline.SessionWebIdentity,
+		"arn:aws:iam::111111111111:role/example", "arn:aws:iam::111111111111:oidc-provider/example.invalid", old
+	webNew := storetest.Session("web-new", "ASIAEXAMPLEWEBNEW", 0)
+	webNew.Kind, webNew.RoleARN, webNew.Provider, webNew.IssuedAt = timeline.SessionWebIdentity,
+		webOld.RoleARN, webOld.Provider, old.Add(time.Hour)
+	if err := left.PutSession(ctx, "o", webOld); err != nil {
+		t.Fatal(err)
+	}
 
 	row := storetest.Row("o", "change-later-part", "resource", 0)
 	row.OccurredAt = old.Add(48 * time.Hour)
@@ -41,12 +50,15 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	if found, err := left.SessionsByKey(ctx, "o", used.AccessKeyID, time.Time{}, maxTime); err != nil || len(found) != 1 {
 		t.Fatalf("fixture session lookup = %d, err %v", len(found), err)
 	}
+	if err := right.PutSession(ctx, "o", webNew); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := dst.MergeFrom(ctx, []*DB{left, right}, 32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Rows != 1 || res.Sessions != 1 || res.Raw != 1 || res.Coverage != 1 {
+	if res.Rows != 1 || res.Sessions != 2 || res.Raw != 1 || res.Coverage != 1 {
 		t.Fatalf("merge result = %+v", res)
 	}
 	got, err := dst.SessionsByKey(ctx, "o", used.AccessKeyID, time.Time{}, time.Now().Add(time.Hour))
@@ -56,6 +68,14 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	got, err = dst.SessionsByKey(ctx, "o", orphan.AccessKeyID, time.Time{}, time.Now().Add(time.Hour))
 	if err != nil || len(got) != 0 {
 		t.Fatalf("unreferenced old session survived: got %d, err %v", len(got), err)
+	}
+	got, err = dst.SessionsByKey(ctx, "o", webOld.AccessKeyID, time.Time{}, time.Now().Add(time.Hour))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("older web-identity fallback survived: got %d, err %v", len(got), err)
+	}
+	got, err = dst.SessionsByKey(ctx, "o", webNew.AccessKeyID, time.Time{}, time.Now().Add(time.Hour))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("newer web-identity fallback missing: got %d, err %v", len(got), err)
 	}
 	if rows, err := dst.EventRowsOf(ctx, row.EventKey()); err != nil || len(rows) != 1 {
 		t.Fatalf("merged rows = %d, err %v", len(rows), err)
