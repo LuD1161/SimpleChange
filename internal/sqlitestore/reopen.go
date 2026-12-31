@@ -3,6 +3,7 @@ package sqlitestore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/store"
@@ -100,7 +101,7 @@ func (d *DB) RevokeManualActor(ctx context.Context, org string, id int64, by str
 		var revoked sql.NullString
 		err := tx.QueryRowContext(ctx, `SELECT revoked_by FROM sc_attr_manual WHERE org_id = ? AND id = ?`, org, id).Scan(&revoked)
 		switch {
-		case err == sql.ErrNoRows:
+		case errors.Is(err, sql.ErrNoRows):
 			return &keepError{store.ErrManualActorNotFound}
 		case err != nil:
 			return err

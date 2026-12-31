@@ -250,7 +250,7 @@ func (d *DB) AttrMeta(ctx context.Context, org string) (store.AttrMeta, bool, er
 	var m store.AttrMeta
 	err := d.pool.QueryRow(ctx, `SELECT mark, engine, config, state FROM sc_attr_meta WHERE org_id = $1`, org).
 		Scan(&m.Mark, &m.Engine, &m.Config, &m.State)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return store.AttrMeta{}, false, nil
 	}
 	if err != nil {
@@ -263,7 +263,7 @@ func attrMetaTx(ctx context.Context, tx pgx.Tx, org string) (store.AttrMeta, boo
 	var m store.AttrMeta
 	err := tx.QueryRow(ctx, `SELECT mark, engine, config, state FROM sc_attr_meta WHERE org_id = $1`, org).
 		Scan(&m.Mark, &m.Engine, &m.Config, &m.State)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return store.AttrMeta{}, false, nil
 	}
 	if err != nil {
