@@ -67,6 +67,11 @@ type answerState struct {
 	Config Config              `json:"config"`
 	Roles  []store.SessionRole `json:"roles,omitempty"`
 	Fill   *store.AnswerKey    `json:"fill,omitempty"`
+	// Dict is the preset dictionary every answer is compressed with
+	// (answerCodecDict), chosen from the first answers the fill wrote;
+	// DictSet says it was chosen (it may be empty).
+	Dict    []byte `json:"dict,omitempty"`
+	DictSet bool   `json:"dict_set,omitempty"`
 }
 
 func decodeState(b []byte) (answerState, error) {
@@ -243,29 +248,69 @@ type stored struct {
 	Origin     []string `json:"o,omitempty"`
 }
 
-// answerCodecV1 is the first byte of an encoded answer: DEFLATE of the
-// JSON form of stored.
-const answerCodecV1 = 1
+// The first byte of an encoded answer says how the JSON form of stored
+// follows it: answerCodecV1 is DEFLATE of it, answerCodecDict DEFLATE with
+// the org's preset dictionary (answerState.Dict). Answers repeat the same
+// keys, ARNs and evidence sentences, and one answer is too short for
+// DEFLATE to find them in itself: with the dictionary an answer takes
+// about a third of the space.
+const (
+	answerCodecV1   = 1
+	answerCodecDict = 2
+)
 
-var answerWriters = sync.Pool{New: func() any {
-	w, err := flate.NewWriter(io.Discard, flate.BestSpeed)
+// answerDictMax is the dictionary's size: DEFLATE looks back at most 32 KiB.
+const answerDictMax = 32 << 10
+
+// answerJSON is the uncompressed form of an answer.
+func answerJSON(r *Result, si signIn) []byte {
+	j, _ := json.Marshal(stored{Result: *r, SignInKind: si.kind, SignInEv: si.evidence, Origin: r.origin}) // cannot fail: no channels or funcs
+	return j
+}
+
+// answerDict chooses the dictionary from the uncompressed answers of the
+// first batch a fill writes: as many whole answers as fit. It is never nil.
+func answerDict(raw []store.StoredAnswer) []byte {
+	d := []byte{}
+	for i := range raw {
+		if len(d)+len(raw[i].Answer) > answerDictMax {
+			break
+		}
+		d = append(d, raw[i].Answer...)
+	}
+	return d
+}
+
+// answerCodec compresses answers with one dictionary; one per run, not
+// safe for concurrent use.
+type answerCodec struct {
+	w   *flate.Writer
+	out bytes.Buffer
+}
+
+func newAnswerCodec(dict []byte) *answerCodec {
+	w, err := flate.NewWriterDict(io.Discard, flate.BestSpeed, dict)
 	if err != nil { // only an invalid level fails, and it is a constant
 		panic(err)
 	}
-	return w
-}}
+	return &answerCodec{w: w}
+}
 
-func encodeAnswer(r *Result, si signIn) []byte {
-	j, _ := json.Marshal(stored{Result: *r, SignInKind: si.kind, SignInEv: si.evidence, Origin: r.origin}) // cannot fail: no channels or funcs
-	var out bytes.Buffer
-	out.Grow(len(j)/3 + 8)
-	out.WriteByte(answerCodecV1)
-	w := answerWriters.Get().(*flate.Writer)
-	defer answerWriters.Put(w)
-	w.Reset(&out)
-	_, _ = w.Write(j)
-	_ = w.Close()
-	return out.Bytes()
+// encode compresses the uncompressed answer j into a new slice.
+func (c *answerCodec) encode(j []byte) []byte {
+	c.out.Reset()
+	c.out.WriteByte(answerCodecDict)
+	c.w.Reset(&c.out) // keeps the dictionary
+	_, _ = c.w.Write(j)
+	_ = c.w.Close()
+	return bytes.Clone(c.out.Bytes())
+}
+
+// encodeAll compresses each answer of put in place.
+func (c *answerCodec) encodeAll(put []store.StoredAnswer) {
+	for i := range put {
+		put[i].Answer = c.encode(put[i].Answer)
+	}
 }
 
 // answerReader is a reusable inflater: a new flate reader per answer
@@ -283,14 +328,17 @@ var answerReaders = sync.Pool{New: func() any {
 	return d
 }}
 
-func decodeAnswer(b []byte) (Result, signIn, error) {
-	if len(b) == 0 || b[0] != answerCodecV1 {
+func decodeAnswer(b []byte, dict []byte) (Result, signIn, error) {
+	if len(b) == 0 || (b[0] != answerCodecV1 && b[0] != answerCodecDict) {
 		return Result{}, signIn{}, errors.New("attrib: stored answer in a format this version does not know")
+	}
+	if b[0] == answerCodecV1 {
+		dict = nil
 	}
 	d := answerReaders.Get().(*answerReader)
 	defer answerReaders.Put(d)
 	d.src.Reset(b[1:])
-	if err := d.r.(flate.Resetter).Reset(&d.src, nil); err != nil {
+	if err := d.r.(flate.Resetter).Reset(&d.src, dict); err != nil {
 		return Result{}, signIn{}, fmt.Errorf("attrib: stored answer: %w", err)
 	}
 	d.out.Reset()
@@ -391,7 +439,7 @@ func answerOf(e *Engine, owners *storeOwners, rows []timeline.Row) (store.Stored
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value))
 	})
 	return store.StoredAnswer{AnswerKey: store.AnswerKey{Key: rows[0].EventKey(), OccurredAt: rows[0].OccurredAt},
-		Answer: encodeAnswer(&r, si), Links: links}, nil
+		Answer: answerJSON(&r, si), Links: links}, nil
 }
 
 func sortedRoles(ctx context.Context, st store.Store, org string) ([]store.SessionRole, error) {
@@ -448,10 +496,18 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 	after := *s.Fill
 	e, owners := answerEngine(ctx, st, org, cfg, s.Roles, o.SessionTel)
 	var put []store.StoredAnswer
+	var codec *answerCodec
 	flush := func(done bool) error {
 		if len(put) == 0 && !done {
 			return nil
 		}
+		if !s.DictSet {
+			s.Dict, s.DictSet = answerDict(put), true
+		}
+		if codec == nil {
+			codec = newAnswerCodec(s.Dict)
+		}
+		codec.encodeAll(put)
 		ns := s
 		if done {
 			ns.Fill = nil
@@ -607,6 +663,8 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		return cmp.Or(cmp.Compare(a.EventID, b.EventID), cmp.Compare(a.Tenant, b.Tenant), cmp.Compare(a.Source, b.Source))
 	})
 	e, owners := answerEngine(ctx, st, org, cfg, roles, o.SessionTel)
+	s.DictSet = true // a state written before the fill chose one: no dictionary
+	codec := newAnswerCodec(s.Dict)
 	batch := o.Batch
 	if batch <= 0 {
 		batch = 2000
@@ -625,6 +683,7 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		if err != nil {
 			return res, err
 		}
+		a.Answer = codec.encode(a.Answer)
 		w.Put = append(w.Put, a)
 		if len(w.Put)+len(w.Delete) >= batch && len(keys) > batch {
 			w.Expect = &m
@@ -681,6 +740,10 @@ func roleDiff(old, cur []store.SessionRole) []string {
 // stored answer is attributed by eng in full, and counted as such in tel.
 // The caller checks Ready first.
 func EachStoredEvent(ctx context.Context, st store.Timeline, ans store.Answers, org string, eng *Engine, tel *IncrTelemetry, fn func(ev *Event) error) error {
+	dict, err := storedDict(ctx, ans, org)
+	if err != nil {
+		return err
+	}
 	arns, err := lifetimeARNs(ctx, st, org)
 	if err != nil {
 		return err
@@ -717,7 +780,7 @@ func EachStoredEvent(ctx context.Context, st store.Timeline, ans store.Answers, 
 			in := InputOf(rows)
 			var r Result
 			if b, ok := got[k]; ok {
-				part, si, err := decodeAnswer(b)
+				part, si, err := decodeAnswer(b, dict)
 				if err != nil {
 					return err
 				}
@@ -816,6 +879,20 @@ type storedAnswers struct {
 	ans store.Answers
 	org string
 	tel *IncrTelemetry
+	// dict is the answers' dictionary, read with the first answer.
+	dict     []byte
+	dictRead bool
+}
+
+// storedDict reads the dictionary org's answers are compressed with from
+// its meta row (none when no answers are stored).
+func storedDict(ctx context.Context, ans store.Answers, org string) ([]byte, error) {
+	m, ok, err := ans.AttrMeta(ctx, org)
+	if err != nil || !ok {
+		return nil, err
+	}
+	s, err := decodeState(m.State)
+	return s.Dict, err
 }
 
 // UseStored makes Attribute read each event's actor part from ans (the
@@ -835,8 +912,12 @@ func (s *storedAnswers) get(e *Engine, in *Input) (Result, signIn, bool) {
 		}
 		return nil
 	})
+	if err == nil && b != nil && !s.dictRead {
+		s.dict, err = storedDict(s.ctx, s.ans, s.org)
+		s.dictRead = err == nil
+	}
 	if err == nil && b != nil {
-		r, si, derr := decodeAnswer(b)
+		r, si, derr := decodeAnswer(b, s.dict)
 		if derr == nil {
 			s.tel.read(true)
 			return r, si, true

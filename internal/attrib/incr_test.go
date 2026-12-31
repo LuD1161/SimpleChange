@@ -324,15 +324,37 @@ func TestIncrementalBatches(t *testing.T) {
 }
 
 func TestAnswerCodecAndHelpers(t *testing.T) {
-	for _, b := range [][]byte{nil, {9}, {answerCodecV1, 0xff, 0x00}} {
-		if _, _, err := decodeAnswer(b); err == nil {
+	for _, b := range [][]byte{nil, {9}, {answerCodecV1, 0xff, 0x00}, {answerCodecDict, 0xff, 0x00}} {
+		if _, _, err := decodeAnswer(b, nil); err == nil {
 			t.Errorf("%x decoded", b)
 		}
 	}
 	r := Result{ActorKind: KindPerson, ActorID: "carol@example.com", Rule: RuleSSOSession}
-	got, si, err := decodeAnswer(encodeAnswer(&r, signIn{kind: "k", evidence: "ev"}))
-	if err != nil || got.ActorID != r.ActorID || got.Evidence == nil || si.kind != "k" || si.evidence != "ev" {
-		t.Errorf("round trip %+v %+v %v", got, si, err)
+	raw := answerJSON(&r, signIn{kind: "k", evidence: "ev"})
+	// The dictionary is whole answers of the first batch, up to 32 KiB.
+	many := make([]store.StoredAnswer, 1000)
+	for i := range many {
+		many[i].Answer = raw
+	}
+	dict := answerDict(many)
+	if len(dict) > answerDictMax || len(dict) < answerDictMax-len(raw) || len(dict)%len(raw) != 0 {
+		t.Errorf("dictionary of %d bytes from %d-byte answers", len(dict), len(raw))
+	}
+	if d := answerDict(nil); d == nil || len(d) != 0 {
+		t.Errorf("empty batch: %v", d)
+	}
+	withDict, plain := newAnswerCodec(dict).encode(raw), newAnswerCodec(nil).encode(raw)
+	if len(withDict) >= len(plain) {
+		t.Errorf("dictionary did not help: %d vs %d bytes", len(withDict), len(plain))
+	}
+	for name, c := range map[string]struct{ b, dict []byte }{"dict": {withDict, dict}, "no dict": {plain, nil}} {
+		got, si, err := decodeAnswer(c.b, c.dict)
+		if err != nil || got.ActorID != r.ActorID || got.Evidence == nil || si.kind != "k" || si.evidence != "ev" {
+			t.Errorf("%s: round trip %+v %+v %v", name, got, si, err)
+		}
+	}
+	if _, _, err := decodeAnswer(withDict, []byte("another dictionary")); err == nil {
+		t.Error("decoded with the wrong dictionary")
 	}
 	if _, err := decodeState([]byte("{")); err == nil {
 		t.Error("bad state decoded")
