@@ -117,8 +117,8 @@ func TestConcurrentMigrateAppliesOnce(t *testing.T) {
 		}
 		total += len(results[i].Applied)
 	}
-	if total != 14 {
-		t.Errorf("%d migrations applied, want each of the 14 once", total)
+	if total != 15 {
+		t.Errorf("%d migrations applied, want each of the 15 once", total)
 	}
 }
 

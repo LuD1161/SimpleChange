@@ -158,7 +158,7 @@ func TestDBMigratePostgres(t *testing.T) {
 		t.Fatalf("%d summaries", len(s))
 	}
 	// JSON numbers decode as float64.
-	if s[0].Store["backend"] != "postgres" || s[0].Store["migrations_applied"] != float64(14) || s[0].Store["runtime_grants"] != float64(25) ||
+	if s[0].Store["backend"] != "postgres" || s[0].Store["migrations_applied"] != float64(15) || s[0].Store["runtime_grants"] != float64(25) ||
 		s[1].Store["migrations_applied"] != float64(0) || s[1].Store["schema_version"] != float64(20261231000300) {
 		t.Errorf("store telemetry %v / %v", s[0].Store, s[1].Store)
 	}
