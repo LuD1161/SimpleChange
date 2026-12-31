@@ -133,11 +133,17 @@ type UpdateResult struct {
 	Attributed int   // answers written
 	Deleted    int   // answers of events no longer stored
 	// Reopened counts the answers each link kind reopened (an answer
-	// reopened by two kinds counts under both); "row" counts changed
-	// events, "reopen" the Reopens hook's links, "config" ConfigLinks'.
+	// reopened by two kinds counts under both); "row" counts the new or
+	// replaced changes, "reopen" the Reopens hook's links, "config"
+	// ConfigLinks'. Link kinds count stored answers only, not new changes.
 	Reopened map[string]int
-	Lookups  int // link index lookups, misses included
-	Duration time.Duration
+	// New counts the changes stored since the mark (and replaced ones) that
+	// were attributed in this run; ReopenedExisting counts stored answers
+	// recomputed because a link they recorded changed.
+	New              int
+	ReopenedExisting int
+	Lookups          int // link index lookups, misses included
+	Duration         time.Duration
 	// ConfigChanged is set when the configuration changed and the answers
 	// it can change were reopened through the link index (trigger 10).
 	ConfigChanged bool
@@ -598,28 +604,60 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		return res, nil
 	}
 	todo := map[timeline.EventKey]struct{}{}
-	links := map[store.Link]string{} // link to the trigger that touched it
-	touch := func(l store.Link, why string) {
+	newKeys := map[timeline.EventKey]struct{}{}
+	// A touched link reopens the answers that recorded it, but a session
+	// link only those whose event is not older than the session: a call
+	// before a session was issued cannot have read it, and a role session
+	// name or Identity Center sign-in key repeats across days. from is the
+	// earliest event time such an answer can have (zero: every answer).
+	type touch struct {
+		why  string
+		from time.Time
+	}
+	links := map[store.Link]touch{}
+	link := func(l store.Link, why string, from time.Time) {
 		if l.Value == "" {
 			return
 		}
-		if _, ok := links[l]; !ok {
-			links[l] = why
+		if old, ok := links[l]; ok {
+			if old.from.IsZero() || from.IsZero() {
+				old.from = time.Time{}
+			} else if from.Before(old.from) {
+				old.from = from
+			}
+			links[l] = old
+			return
 		}
+		links[l] = touch{why: why, from: from}
 	}
 	if err := ans.ChangedRows(ctx, org, m.Mark, top, func(k timeline.EventKey, subject string) error {
-		todo[k] = struct{}{}
+		todo[k], newKeys[k] = struct{}{}, struct{}{}
 		if strings.Contains(subject, ":user/") {
-			touch(store.Link{Kind: store.LinkIAMUser, Value: nameOnlyIAM(subject)}, string(store.LinkIAMUser))
+			rows, err := ans.EventRowsOf(ctx, k)
+			if err != nil {
+				return err
+			}
+			if ownerRowsChanged(rows) {
+				link(store.Link{Kind: store.LinkIAMUser, Value: nameOnlyIAM(subject)}, string(store.LinkIAMUser), time.Time{})
+			}
 		}
 		return nil
 	}); err != nil {
 		return res, err
 	}
+	res.New = len(todo)
 	res.Reopened["row"] = len(todo)
 	if err := ans.ChangedSessions(ctx, org, m.Mark, top, func(ss *timeline.Session) error {
-		touch(store.Link{Kind: store.LinkAccessKey, Value: ss.AccessKeyID}, string(store.LinkAccessKey))
-		touch(store.Link{Kind: store.LinkSessionARN, Value: ss.SessionARN}, string(store.LinkSessionARN))
+		from := time.Time{}
+		if !ss.IssuedAt.IsZero() {
+			// The same skew the live joins allow by key (session), by
+			// session ARN (sessionByARN) and for an Identity Center sign-in
+			// (ssoSignIn, whose lookup is inside the session's creation
+			// window): a call earlier than this cannot read the session.
+			from = ss.IssuedAt.Add(-sessionSkew)
+		}
+		link(store.Link{Kind: store.LinkAccessKey, Value: ss.AccessKeyID}, string(store.LinkAccessKey), from)
+		link(store.Link{Kind: store.LinkSessionARN, Value: ss.SessionARN}, string(store.LinkSessionARN), from)
 		return nil
 	}); err != nil {
 		return res, err
@@ -629,10 +667,10 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		return res, err
 	}
 	for _, r := range roleDiff(s.Roles, roles) {
-		touch(store.Link{Kind: store.LinkRole, Value: RoleLinkValue(r)}, string(store.LinkRole))
+		link(store.Link{Kind: store.LinkRole, Value: RoleLinkValue(r)}, string(store.LinkRole), time.Time{})
 	}
 	for _, l := range extra {
-		touch(l, "config")
+		link(l, "config", time.Time{})
 	}
 	if o.Reopens != nil {
 		more, err := o.Reopens(ctx, org, m.Mark, top)
@@ -640,21 +678,25 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 			return res, err
 		}
 		for _, l := range more {
-			touch(l, "reopen")
+			link(l, "reopen", time.Time{})
 		}
 	}
-	for l, why := range links {
+	for l, t := range links {
 		res.Lookups++
-		if err := ans.AnswersByLink(ctx, org, l, func(k timeline.EventKey) error {
+		if err := ans.AnswersByLink(ctx, org, l, t.from, func(k timeline.EventKey) error {
+			_, isNew := newKeys[k]
 			if _, ok := todo[k]; !ok {
 				todo[k] = struct{}{}
 			}
-			res.Reopened[why]++
+			if !isNew {
+				res.Reopened[t.why]++
+			}
 			return nil
 		}); err != nil {
 			return res, err
 		}
 	}
+	res.ReopenedExisting = len(todo) - len(newKeys)
 	keys := make([]timeline.EventKey, 0, len(todo))
 	for k := range todo {
 		keys = append(keys, k)
@@ -706,6 +748,27 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 	res.Deleted += len(w.Delete)
 	res.Mark = top
 	return res, nil
+}
+
+// ownerRowsChanged reports whether any of an event's rows on an IAM user
+// can change the owner tags ownerFromRows reads: a successful delete, or a
+// change to its tags with the new value known.
+func ownerRowsChanged(rows []timeline.Row) bool {
+	for i := range rows {
+		r := &rows[i]
+		if !strings.Contains(r.Subject, ":user/") || !r.Succeeded() {
+			continue
+		}
+		if r.Action == "delete" {
+			return true
+		}
+		for _, c := range r.Changed {
+			if c.Path == "tags" && c.AfterKnown {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // roleDiff is every role ARN whose web identity providers differ between

@@ -39,9 +39,10 @@ type Answers interface {
 	// when the event has no rows (deleted, or another org's).
 	EventRowsOf(ctx context.Context, k timeline.EventKey) ([]timeline.Row, error)
 	// AnswersByLink calls fn with the event key of each of org's stored
-	// answers that recorded link l, in no particular order. It is one index
-	// range on (org, kind, value): it never scans the answers.
-	AnswersByLink(ctx context.Context, org string, l Link, fn func(k timeline.EventKey) error) error
+	// answers that recorded link l and whose event time is at or after
+	// since, in no particular order. A zero since asks for every answer. It
+	// is one index range on (org, kind, value): it never scans the answers.
+	AnswersByLink(ctx context.Context, org string, l Link, since time.Time, fn func(k timeline.EventKey) error) error
 	// AnswersBetween calls fn with org's stored answers whose event is in
 	// [from, to] in event order (occurred_at, then source_event_id,
 	// source_tenant and source, as CompareEventOrder orders events), in that

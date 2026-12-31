@@ -1415,7 +1415,7 @@ func (e *env) storedAnswers(st store.Store, opts *attributeOpts) (func(context.C
 		return nil, false
 	}
 	if res.Mode != attrib.ModeCurrent {
-		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers: %s, %d written, %d removed in %s\n", res.Mode, res.Attributed, res.Deleted, res.Duration.Round(time.Millisecond))
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers: %s, %s in %s\n", res.Mode, storedAnswersSummary(res), res.Duration.Round(time.Millisecond))
 	}
 	ready, why, err := attrib.Ready(e.ctx, ans, opts.org, cfg)
 	if err != nil || !ready {
@@ -1465,8 +1465,28 @@ func (e *env) updateStoredAnswers(db dbStore, st store.Store, org string) {
 		return
 	}
 	if res.Mode != attrib.ModeSkipped && res.Mode != attrib.ModeCurrent {
-		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers: %s, %d written, %d removed in %s\n", res.Mode, res.Attributed, res.Deleted, res.Duration.Round(time.Millisecond))
+		_, _ = fmt.Fprintf(e.stderr, "simple-change: stored answers: %s, %s in %s\n", res.Mode, storedAnswersSummary(res), res.Duration.Round(time.Millisecond))
 	}
+}
+
+// storedAnswersSummary says what a stored-answer update wrote: answers,
+// and for an incremental run how many were new changes and how many were
+// stored answers reopened by a link, by trigger.
+func storedAnswersSummary(res attrib.UpdateResult) string {
+	if res.Mode != attrib.ModeIncremental {
+		return fmt.Sprintf("%d written, %d removed", res.Attributed, res.Deleted)
+	}
+	reasons := make([]string, 0, 6)
+	for _, k := range []string{string(store.LinkAccessKey), string(store.LinkSessionARN), string(store.LinkRole), string(store.LinkIAMUser), "reopen", "config"} {
+		if n := res.Reopened[k]; n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%s=%d", k, n))
+		}
+	}
+	by := ""
+	if len(reasons) > 0 {
+		by = " (" + strings.Join(reasons, ", ") + ")"
+	}
+	return fmt.Sprintf("%d written (%d new, %d reopened by link%s), %d removed", res.Attributed, res.New, res.ReopenedExisting, by, res.Deleted)
 }
 
 // attributeEntity attributes the event behind each of an entity's rows,

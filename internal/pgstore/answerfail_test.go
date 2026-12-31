@@ -70,7 +70,7 @@ func TestAnswerWritesFailInsideTransaction(t *testing.T) {
 			t.Errorf("%s %s: meta after the failed write %+v %v %v", c.op, c.table, m, ok, err)
 		}
 		var got []string
-		if err := d.AnswersByLink(ctx, org, k1, func(k timeline.EventKey) error { got = append(got, k.EventID); return nil }); err != nil || len(got) != 1 {
+		if err := d.AnswersByLink(ctx, org, k1, time.Time{}, func(k timeline.EventKey) error { got = append(got, k.EventID); return nil }); err != nil || len(got) != 1 {
 			t.Errorf("%s %s: answers by link after the failed write %v %v", c.op, c.table, got, err)
 		}
 	}

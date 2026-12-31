@@ -186,6 +186,8 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `stored_answers.reopened.<trigger>` | Answers worked out again, by what brought them back: `row` (the change itself was stored or replaced), `K` (a session for an access key or sign-in key they read), `A` (a session ARN), `R` (a web identity role joined or left the role set), `U` (an IAM user's rows), `reopen` (deletion records of session cleanup and retention), `config` (an --owners or --platform-role change). An answer reached by two triggers counts under both. |
 | `stored_answers.answers_written` | Answers written. |
 | `stored_answers.answers_deleted` | Answers removed because their change is no longer stored. |
+| `stored_answers.answers_new` | Answers written for changes stored since the mark (or replaced). |
+| `stored_answers.answers_reopened` | Stored answers recomputed because a link they recorded changed, not counting new changes; by reason, see reopened.<trigger>. |
 | `stored_answers.link_lookups` | Link index lookups, those that found nothing included. |
 | `stored_answers.errors` | Updates that failed (the command then attributes in full, or ingest leaves it to the next command). |
 | `stored_answers.last_mode` | The last update's mode. |

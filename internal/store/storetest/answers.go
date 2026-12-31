@@ -52,7 +52,7 @@ func testAnswerCallbackErrors(t *testing.T, s AnswerStore) {
 	for name, err := range map[string]error{
 		"ChangedRows":     s.ChangedRows(ctx, "o", 0, top, func(timeline.EventKey, string) error { return stop }),
 		"ChangedSessions": s.ChangedSessions(ctx, "o", 0, top, func(*timeline.Session) error { return stop }),
-		"AnswersByLink":   s.AnswersByLink(ctx, "o", linkK1, func(timeline.EventKey) error { return stop }),
+		"AnswersByLink":   s.AnswersByLink(ctx, "o", linkK1, time.Time{}, func(timeline.EventKey) error { return stop }),
 		"AnswersBetween":  s.AnswersBetween(ctx, "o", a.AnswerKey, a.AnswerKey, func(*store.StoredAnswer) error { return stop }),
 	} {
 		if !errors.Is(err, stop) {
@@ -215,8 +215,13 @@ func between(t *testing.T, s AnswerStore, org string, from, to store.AnswerKey) 
 
 func byLink(t *testing.T, s AnswerStore, org string, l store.Link) []string {
 	t.Helper()
+	return byLinkSince(t, s, org, l, time.Time{})
+}
+
+func byLinkSince(t *testing.T, s AnswerStore, org string, l store.Link, since time.Time) []string {
+	t.Helper()
 	var out []string
-	if err := s.AnswersByLink(ctx, org, l, func(k timeline.EventKey) error {
+	if err := s.AnswersByLink(ctx, org, l, since, func(k timeline.EventKey) error {
 		out = append(out, k.EventID)
 		return nil
 	}); err != nil {
@@ -255,6 +260,16 @@ func testAnswersRoundTrip(t *testing.T, s AnswerStore) {
 	}
 	if got := byLink(t, s, "o", linkK1); !slices.Equal(got, []string{"e1", "e2"}) {
 		t.Errorf("by key %v", got)
+	}
+	// since keeps answers at or after that event time, and drops earlier ones.
+	if got := byLinkSince(t, s, "o", linkK1, a2.OccurredAt); !slices.Equal(got, []string{"e2"}) {
+		t.Errorf("by key since e2 %v", got)
+	}
+	if got := byLinkSince(t, s, "o", linkK1, a1.OccurredAt.Add(time.Second)); !slices.Equal(got, []string{"e2"}) {
+		t.Errorf("by key since e2 minus its own time %v", got)
+	}
+	if got := byLinkSince(t, s, "o", linkK1, a2.OccurredAt.Add(time.Second)); len(got) != 0 {
+		t.Errorf("by key since after e2 %v", got)
 	}
 	if got := byLink(t, s, "o", linkA1); !slices.Equal(got, []string{"e2"}) {
 		t.Errorf("by ARN %v", got)

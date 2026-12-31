@@ -39,7 +39,7 @@ func AttributionFailsAfterClose(t *testing.T, s AttributionStore, org string) {
 			return s.ChangedSessions(ctx, org, 0, 10, func(*timeline.Session) error { return nil })
 		},
 		"EventRowsOf":   func() error { _, err := s.EventRowsOf(ctx, k); return err },
-		"AnswersByLink": func() error { return s.AnswersByLink(ctx, org, l, none) },
+		"AnswersByLink": func() error { return s.AnswersByLink(ctx, org, l, time.Time{}, none) },
 		"AnswersBetween": func() error {
 			return s.AnswersBetween(ctx, org, ak, ak, func(*store.StoredAnswer) error { return nil })
 		},

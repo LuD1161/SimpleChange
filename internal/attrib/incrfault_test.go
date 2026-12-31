@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
 	"github.com/LuD1161/SimpleChange/internal/store"
@@ -56,11 +57,11 @@ func (f *flaky) EventRowsOf(ctx context.Context, k timeline.EventKey) ([]timelin
 	return f.DB.EventRowsOf(ctx, k)
 }
 
-func (f *flaky) AnswersByLink(ctx context.Context, org string, l store.Link, fn func(timeline.EventKey) error) error {
+func (f *flaky) AnswersByLink(ctx context.Context, org string, l store.Link, since time.Time, fn func(timeline.EventKey) error) error {
 	if err := f.hit(); err != nil {
 		return err
 	}
-	return f.DB.AnswersByLink(ctx, org, l, fn)
+	return f.DB.AnswersByLink(ctx, org, l, since, fn)
 }
 
 func (f *flaky) AnswersBetween(ctx context.Context, org string, from, to store.AnswerKey, fn func(*store.StoredAnswer) error) error {

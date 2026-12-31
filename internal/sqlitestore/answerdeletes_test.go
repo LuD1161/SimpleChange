@@ -13,7 +13,7 @@ import (
 func linkedAnswers(t *testing.T, d *DB, l store.Link) []timeline.EventKey {
 	t.Helper()
 	var out []timeline.EventKey
-	if err := d.AnswersByLink(ctx, "o", l, func(k timeline.EventKey) error {
+	if err := d.AnswersByLink(ctx, "o", l, time.Time{}, func(k timeline.EventKey) error {
 		out = append(out, k)
 		return nil
 	}); err != nil {

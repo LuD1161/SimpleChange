@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
@@ -120,16 +121,21 @@ func (d *DB) EventRowsOf(ctx context.Context, k timeline.EventKey) ([]timeline.R
 
 const answersByLink = `SELECT a.source, a.source_tenant, a.source_event_id FROM sc_attr_link_values v
 JOIN sc_attr_links l ON l.org_id = v.org_id AND l.link = v.id JOIN sc_attr_answers a ON a.id = l.answer
-WHERE v.org_id = ? AND v.kind = ? AND v.value = ?`
+WHERE v.org_id = ? AND v.kind = ? AND v.value = ? AND a.occurred_at >= ?`
 
 // AnswersByLink implements store.Answers: the link's interned id, then its
-// answers off sc_attr_links_link.
-func (d *DB) AnswersByLink(ctx context.Context, org string, l store.Link, fn func(k timeline.EventKey) error) error {
+// answers off sc_attr_links_link, keeping those at or after since (ts
+// maps a zero time to the smallest storable time, so every answer).
+func (d *DB) AnswersByLink(ctx context.Context, org string, l store.Link, since time.Time, fn func(k timeline.EventKey) error) error {
+	sinceNs, err := ts(since)
+	if err != nil {
+		return err
+	}
 	st, err := d.answersByLink.get(d.db)
 	if err != nil {
 		return d.wrap("answers by link", err)
 	}
-	rows, err := st.QueryContext(ctx, org, string(l.Kind), l.Value)
+	rows, err := st.QueryContext(ctx, org, string(l.Kind), l.Value, sinceNs)
 	if err != nil {
 		return d.wrap("answers by link", err)
 	}
