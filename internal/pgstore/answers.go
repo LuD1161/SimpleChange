@@ -145,16 +145,15 @@ WHERE org_id = $1 AND source = $2 AND source_tenant = $3 AND source_event_id = $
 // then its answers off sc_attr_links_link, keeping those at or after since
 // (a zero since keeps every answer).
 func (d *DB) AnswersByLink(ctx context.Context, org string, l store.Link, since time.Time, fn func(k timeline.EventKey) error) error {
-	var lower any
-	if !since.IsZero() {
-		lower = since
+	sinceAt, err := answerTS(since)
+	if err != nil {
+		return err
 	}
 	rows, err := d.pool.Query(ctx, `SELECT a.source, a.source_tenant, a.source_event_id
 FROM sc_attr_link_values v
 JOIN sc_attr_links l ON l.org_id = v.org_id AND l.link = v.id
 JOIN sc_attr_answers a ON a.id = l.answer
-WHERE v.org_id = $1 AND v.kind = $2 AND v.value = $3
-  AND ($4::timestamptz IS NULL OR a.occurred_at >= $4)`, org, string(l.Kind), l.Value, lower)
+WHERE v.org_id = $1 AND v.kind = $2 AND v.value = $3 AND a.occurred_at >= $4`, org, string(l.Kind), l.Value, sinceAt)
 	if err != nil {
 		return d.wrap("answers by link", err)
 	}
