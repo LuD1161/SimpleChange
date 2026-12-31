@@ -240,6 +240,19 @@ func (d *DB) PutAnswers(ctx context.Context, org string, w store.AnswerWrite) er
 		}
 		st := newStmts(ctx, tx)
 		defer st.close()
+		if w.Fill {
+			// A full rebuild (fill) writes events that have no stored answer
+			// yet, so the per-answer deleteAnswer below is pure waste, and
+			// maintaining the random-keyed event index on every insert
+			// scatters each write to its own B-tree page (the write
+			// amplification of feedback 1.2). Drop it for the bulk inserts and
+			// rebuild it once, after the fill, in one sorted pass. DROP IF
+			// EXISTS is idempotent: only the fill's first batch does work, and
+			// a resumed fill whose earlier run already dropped it is a no-op.
+			if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS sc_attr_answers_event`); err != nil {
+				return err
+			}
+		}
 		for _, k := range w.Delete {
 			if err := deleteAnswer(st, k); err != nil {
 				return err
@@ -252,9 +265,12 @@ func (d *DB) PutAnswers(ctx context.Context, org string, w store.AnswerWrite) er
 				return &keepError{&store.EventError{EventID: a.Key.EventID, Err: errAnswerOrg}}
 			}
 			// A replaced event may have moved in time: its old answer goes
-			// by key, whatever its time.
-			if err := deleteAnswer(st, a.Key); err != nil {
-				return err
+			// by key, whatever its time. A fill writes only events with no
+			// stored answer yet (see AnswerWrite.Fill), so it skips this.
+			if !w.Fill {
+				if err := deleteAnswer(st, a.Key); err != nil {
+					return err
+				}
 			}
 			at, err := ts(a.OccurredAt)
 			if err != nil {
@@ -294,6 +310,13 @@ VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
 				if _, err := st.exec(`INSERT OR IGNORE INTO sc_attr_links (org_id, answer, link) VALUES (?, ?, ?)`, org, id, lid); err != nil {
 					return err
 				}
+			}
+		}
+		if w.FillEnd {
+			// The fill is done: rebuild the event index dropped for the bulk
+			// inserts, in one sorted pass. The DDL matches the migration's.
+			if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS sc_attr_answers_event ON sc_attr_answers (org_id, source_event_id, source_tenant, source)`); err != nil {
+				return err
 			}
 		}
 		if w.Meta != nil {

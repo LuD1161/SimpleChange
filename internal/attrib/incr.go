@@ -523,7 +523,10 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 		}
 		next := cur
 		next.State = ns.encode()
-		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Put: put, Meta: &next, Expect: &cur}); err != nil {
+		// A fill writes events that have no stored answer yet: the store may
+		// skip its per-answer delete and defer the scattering event index to
+		// one sorted build, which it does on the last write (done).
+		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Put: put, Meta: &next, Expect: &cur, Fill: true, FillEnd: done}); err != nil {
 			return err
 		}
 		res.Attributed += len(put)

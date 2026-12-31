@@ -134,6 +134,18 @@ type AnswerWrite struct {
 	Delete []timeline.EventKey
 	Meta   *AttrMeta
 	Expect *AttrMeta
+	// Fill marks a write that is part of a full rebuild (the first fill, or
+	// an engine/config rebuild): the events in Put have no stored answer
+	// yet, since the fill emits each event key at most once over an answers
+	// table that started empty (ResetAnswers) and a resumed fill skips the
+	// keys already written. A store may use this to skip the delete-before-
+	// insert it would otherwise do per answer, and to defer a scattering
+	// secondary index to one sorted build after the fill. It is only an
+	// optimisation hint: a store may ignore it and stay correct.
+	Fill bool
+	// FillEnd marks the last write of a fill (Fill is also set). A store
+	// that deferred an index for the fill rebuilds it in this write.
+	FillEnd bool
 }
 
 // SameMeta reports whether a stored meta row (ok false: none) is what
