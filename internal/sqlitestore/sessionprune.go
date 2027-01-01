@@ -43,6 +43,18 @@ var oldSession = `issued_at < ?cutoff AND ` + sessionExpiry + ` < ?cutoff`
 // (docs/adr/0015-prune-unused-sessions.md). Tests lower it.
 var pruneBatch = 20000
 
+// pruneSwapMinSessions is the smallest number of sessions a full pass
+// removes by copying the kept ones into a new table and swapping it in
+// (more than half of the org's sessions must go too). Small prunes use the
+// batched deletes: building the indexes of a new table costs more than
+// deleting a few rows.
+var pruneSwapMinSessions = 1000
+
+const (
+	prunePathDelete = "delete"
+	prunePathSwap   = "swap"
+)
+
 // pruneReadCacheKiB is the page cache the session prune's reads run with
 // (PRAGMA cache_size, per connection). They scan the stored changes and
 // sessions once, so a larger cache only holds pages that are not read
@@ -285,7 +297,21 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 		return st, nil
 	}
 	deleteStart := time.Now()
-	pruned, batches, err := d.deleteOld(ctx, org, orgID, old, oldNoIndex, kept, gen, staged, st.Before, newest.UnixNano())
+	st.Timing.Path = prunePathDelete
+	var (
+		pruned   int
+		batches  int
+		reopened int
+	)
+	if st.Pruned > st.Before/2 && st.Pruned >= pruneSwapMinSessions {
+		st.Timing.Path = prunePathSwap
+		pruned, reopened, batches, err = d.swapOld(ctx, org, orgID, old, kept, gen, staged, st.Before, newest.UnixNano(), st.Pruned)
+		if d.tel != nil && reopened > 0 {
+			d.tel.AnswerReopens.Add(uint64(reopened))
+		}
+	} else {
+		pruned, batches, err = d.deleteOld(ctx, org, orgID, old, oldNoIndex, kept, gen, staged, st.Before, newest.UnixNano())
+	}
 	st.Timing.Delete, st.Timing.Batches = time.Since(deleteStart), batches
 	if errors.Is(err, errPruneInterrupted) {
 		st.Pruned, st.Interrupted = pruned, true
@@ -299,7 +325,7 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 	if pruned != st.Pruned {
 		// No other writer changed the org (its generation held), so this
 		// is a bug, not a race.
-		return st, fmt.Errorf("sqlitestore: session prune deleted %d sessions, planned %d", pruned, st.Pruned)
+		return st, fmt.Errorf("sqlitestore: session prune removed %d sessions, planned %d", pruned, st.Pruned)
 	}
 	return st, nil
 }
@@ -455,6 +481,250 @@ FROM sc_sessions WHERE org = ? AND NOT (`+old+`)`, orgID)
 		return seeds, nil, 0, err
 	}
 	return seeds, covered, n, nil
+}
+
+// swapOld removes the org's old sessions that are not in kept by copying
+// every row of sc_sessions except those into a new table with the same
+// columns, constraints and rowids, building its indexes, and swapping it
+// in, all in one transaction. It is used when removing the sessions in
+// batches would touch most of the table: deleting a large share of the
+// rows and keeping the rest rewrites the table's pages and every index
+// page row by row, while the copy writes the kept rows once in table
+// order. The generation and staging high-water checks run first in the
+// transaction, as in deleteOld; a failure rolls back every change.
+func (d *DB) swapOld(ctx context.Context, org string, orgID int64, old string, kept map[int64]bool, gen, staged int64, before int, newest int64, planned int) (pruned, reopened, batches int, err error) {
+	if testHookBeforeDelete != nil {
+		testHookBeforeDelete(0)
+	}
+	err = d.write(ctx, "session prune: swap", func(tx *sql.Tx) error {
+		var g int64
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT generation FROM sc_org_generation WHERE org_id = ?), 0)`, org).Scan(&g); err != nil {
+			return err
+		}
+		var m int64
+		if err := tx.QueryRowContext(ctx, stagedMark).Scan(&m); err != nil {
+			return err
+		}
+		if g != gen || m != staged {
+			return &keepError{errPruneInterrupted}
+		}
+		stm := newStmts(ctx, tx)
+		defer stm.close()
+		var oldCount int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions WHERE org = ? AND `+old, orgID).Scan(&oldCount); err != nil {
+			return err
+		}
+		if oldCount-len(kept) != planned {
+			return fmt.Errorf("session prune: swap found %d old sessions, planned %d kept and %d removed", oldCount, len(kept), planned)
+		}
+		// Stored answers record deletion links for the sessions that go
+		// (ADR-0022 section 4), as the delete path does per batch. The
+		// old table is still in place here.
+		reopened = 0
+		hasAns, err := hasAnswers(ctx, tx, org)
+		if err != nil {
+			return err
+		}
+		if hasAns {
+			var last int64 = -1
+			for {
+				rows, err := tx.QueryContext(ctx, `SELECT rowid FROM sc_sessions WHERE org = ? AND `+old+` AND rowid > ? ORDER BY rowid LIMIT 20000`, orgID, last)
+				if err != nil {
+					return err
+				}
+				var chunk []int64
+				n := 0
+				for rows.Next() {
+					var sid int64
+					if err := rows.Scan(&sid); err != nil {
+						_ = rows.Close()
+						return err
+					}
+					last = sid
+					n++
+					if !kept[sid] {
+						chunk = append(chunk, sid)
+					}
+				}
+				if err := rows.Err(); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				_ = rows.Close()
+				if len(chunk) > 0 {
+					ids, err := json.Marshal(chunk)
+					if err != nil {
+						return err
+					}
+					hits, err := cleanupReopens(stm, org, string(ids))
+					if err != nil {
+						return err
+					}
+					reopened += hits
+				}
+				if n < 20000 {
+					break
+				}
+			}
+		}
+		// The kept old sessions' rowids go into a temp table, so the copy
+		// predicate checks membership once per old row instead of carrying
+		// a large JSON array.
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS temp.sc_sessions_keep`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE sc_sessions_keep (id INTEGER PRIMARY KEY) STRICT`); err != nil {
+			return err
+		}
+		if len(kept) > 0 {
+			ids := make([]int64, 0, len(kept))
+			for sid := range kept {
+				ids = append(ids, sid)
+			}
+			for i := 0; i < len(ids); i += 10000 {
+				chunk := ids[i:min(i+10000, len(ids))]
+				js, err := json.Marshal(chunk)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO temp.sc_sessions_keep (id) SELECT value FROM json_each(?)`, string(js)); err != nil {
+					return err
+				}
+			}
+		}
+		var tableSQL sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'sc_sessions'`).Scan(&tableSQL); err != nil {
+			return err
+		}
+		if !tableSQL.Valid {
+			return errors.New("session prune: sc_sessions table not found")
+		}
+		const oldName = "sc_sessions"
+		i := strings.Index(tableSQL.String, oldName)
+		if i < 0 {
+			return errors.New("session prune: sc_sessions schema has no table name")
+		}
+		newSQL := tableSQL.String[:i] + "sc_sessions_new" + tableSQL.String[i+len(oldName):]
+		if _, err := tx.ExecContext(ctx, newSQL); err != nil {
+			return err
+		}
+		cols, err := sessionTableColumns(ctx, tx)
+		if err != nil {
+			return err
+		}
+		quoted := make([]string, len(cols))
+		for j, c := range cols {
+			quoted[j] = `"` + strings.ReplaceAll(c, `"`, `""`) + `"`
+		}
+		colList := strings.Join(quoted, ", ")
+		copySQL := `INSERT INTO sc_sessions_new (rowid, ` + colList + `) SELECT rowid, ` + colList + ` FROM sc_sessions
+WHERE NOT (org = ?1 AND ` + old + ` AND rowid NOT IN (SELECT id FROM temp.sc_sessions_keep))`
+		if _, err := tx.ExecContext(ctx, copySQL, orgID); err != nil {
+			return err
+		}
+		// Keep the indexes and triggers of sc_sessions; CREATE TABLE above
+		// recreated the UNIQUE constraint and its autoindex.
+		rows, err := tx.QueryContext(ctx, `SELECT sql FROM sqlite_schema WHERE tbl_name = 'sc_sessions' AND type IN ('index', 'trigger') AND sql IS NOT NULL
+ORDER BY CASE type WHEN 'index' THEN 0 ELSE 1 END, name`)
+		if err != nil {
+			return err
+		}
+		var deps []string
+		for rows.Next() {
+			var q string
+			if err := rows.Scan(&q); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			deps = append(deps, q)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		// Swap the names: legacy_alter_table keeps SQLite from rewriting the
+		// view and other references to sc_sessions to the temporary old
+		// name. The old table and its indexes exist until the drop below,
+		// so the deps are recreated afterwards.
+		var legacy int
+		if err := tx.QueryRowContext(ctx, `PRAGMA legacy_alter_table`).Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy == 0 {
+			if _, err := tx.ExecContext(ctx, `PRAGMA legacy_alter_table = ON`); err != nil {
+				return err
+			}
+		}
+		defer func() {
+			if legacy == 0 {
+				_, _ = tx.ExecContext(ctx, `PRAGMA legacy_alter_table = OFF`)
+			}
+		}()
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE sc_sessions RENAME TO sc_sessions_old`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE sc_sessions_new RENAME TO sc_sessions`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE sc_sessions_old`); err != nil {
+			return err
+		}
+		for _, q := range deps {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE temp.sc_sessions_keep`); err != nil {
+			return err
+		}
+		var keptTotal int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions WHERE org = ?`, orgID).Scan(&keptTotal); err != nil {
+			return err
+		}
+		if keptTotal != before-planned {
+			return fmt.Errorf("session prune: swap kept %d sessions, planned %d", keptTotal, before-planned)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sc_session_prune (org_id, rowid_mark, kept, newest, kept_old)
+VALUES (?, (SELECT coalesce(max(rowid), 0) FROM sc_sessions), ?, ?, ?)
+ON CONFLICT (org_id) DO UPDATE SET rowid_mark = excluded.rowid_mark, kept = excluded.kept, newest = excluded.newest,
+  kept_old = excluded.kept_old, interrupted = 0`,
+			org, before-planned, newest, len(kept)); err != nil {
+			return err
+		}
+		if _, err := d.bumpTx(stm, org); err != nil {
+			return err
+		}
+		if err := stm.finishSeq(); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return planned, reopened, 1, nil
+}
+
+// sessionTableColumns lists sc_sessions's columns in schema order.
+func sessionTableColumns(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info('sc_sessions') ORDER BY cid`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var cols []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		cols = append(cols, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
 }
 
 // deleteOld deletes the org's old sessions that are not in kept (by

@@ -136,9 +136,14 @@ type SessionPruneStats struct {
 // PruneTiming splits a full pass: the reads that plan it, outside any
 // write transaction, and the delete transactions.
 type PruneTiming struct {
-	Read    time.Duration `json:"read"`
-	Delete  time.Duration `json:"delete"`
-	Batches int           `json:"batches"` // delete transactions committed
+	Read   time.Duration `json:"read"`
+	Delete time.Duration `json:"delete"`
+	// Path is how a SQLite full pass removed sessions: "delete" for the
+	// batched delete transactions, or "swap" when it copied the kept
+	// sessions into a new table and swapped it in instead. Empty when
+	// skipped, a dry run, or another store.
+	Path    string `json:"path,omitempty"`
+	Batches int    `json:"batches"` // delete transactions committed (1 for a swap)
 	// The reads, split: the stored changes' references, the recent
 	// sessions, and the old sessions the planner could keep (Candidates
 	// of them). Their sum is about Read.

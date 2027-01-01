@@ -182,3 +182,72 @@ func TestSessionCleanupWritesDeletionRecords(t *testing.T) {
 		t.Errorf("top %d not above the mark %d: a read would serve the stale answer", after, top)
 	}
 }
+
+// The copy-and-swap path writes the same deletion records and bumps the
+// top sequence as the delete path.
+func TestSessionCleanupSwapWritesDeletionRecords(t *testing.T) {
+	defer func(swap int) { pruneSwapMinSessions = swap }(pruneSwapMinSessions)
+	pruneSwapMinSessions = 1
+	tel := &Telemetry{}
+	d := migrated(t, tel)
+	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	gone := timeline.Session{Tenant: "111111111111", EventID: "gone", Kind: timeline.SessionAssumeRole,
+		AccessKeyID: "ASIAGONE00000001", IssuedAt: base, Expires: base.Add(time.Hour),
+		RoleARN: "arn:aws:iam::111111111111:role/deploy", SessionName: "carol",
+		SessionARN: "arn:aws:sts::111111111111:assumed-role/deploy/carol"}
+	unrelated := gone
+	unrelated.EventID, unrelated.AccessKeyID, unrelated.SessionName, unrelated.SessionARN = "other", "ASIAOTHER0000001", "dave",
+		"arn:aws:sts::111111111111:assumed-role/deploy/dave"
+	newest := gone
+	newest.EventID, newest.AccessKeyID, newest.SessionName, newest.SessionARN = "newest", "ASIANEWEST000001", "newest",
+		"arn:aws:sts::111111111111:assumed-role/deploy/newest"
+	newest.IssuedAt, newest.Expires = base.AddDate(0, 0, 10), base.AddDate(0, 0, 10).Add(time.Hour)
+	var batch []store.EventBatch
+	for _, s := range []timeline.Session{gone, unrelated, newest} {
+		batch = append(batch, store.EventBatch{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: s.Tenant, EventID: s.EventID},
+			SessionsOnly: true, Sessions: []timeline.Session{s}})
+	}
+	if _, err := d.ReplaceEvents(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	c := storetest.Row("111111111111", "change", "arn:aws:s3:::bucket", 0)
+	c.OccurredAt = base.Add(time.Minute)
+	if _, err := d.ReplaceEvent(ctx, c.EventKey(), c.NormalizerVersion, []timeline.Row{c}); err != nil {
+		t.Fatal(err)
+	}
+	top, _ := d.TopSeq(ctx, "o")
+	keyLink := store.Link{Kind: store.LinkAccessKey, Value: gone.AccessKeyID}
+	arnLink := store.Link{Kind: store.LinkSessionARN, Value: gone.SessionARN}
+	if err := d.PutAnswers(ctx, "o", store.AnswerWrite{
+		Put:  []store.StoredAnswer{{AnswerKey: store.AnswerKey{Key: c.EventKey(), OccurredAt: c.OccurredAt}, Answer: []byte("a"), Links: []store.Link{keyLink, arnLink}}},
+		Meta: &store.AttrMeta{Mark: top, Engine: "e", Config: "c"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Timing.Path != prunePathSwap || st.Pruned < 2 {
+		t.Fatalf("pruned %+v, want the swap path and the two old sessions gone", st)
+	}
+	got := reopensSince(t, d, top)
+	slices.SortFunc(got, func(a, b store.Link) int {
+		if a.Kind < b.Kind {
+			return -1
+		}
+		if a.Kind > b.Kind {
+			return 1
+		}
+		return 0
+	})
+	if !slices.Equal(got, []store.Link{arnLink, keyLink}) {
+		t.Fatalf("deletion records %v, want the recorded key and ARN only", got)
+	}
+	if n := tel.AnswerReopens.Load(); n != 2 {
+		t.Errorf("answer reopens counter %d, want 2", n)
+	}
+	if after, _ := d.TopSeq(ctx, "o"); after <= top {
+		t.Errorf("top %d not above the mark %d: a read would serve the stale answer", after, top)
+	}
+}
