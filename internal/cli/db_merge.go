@@ -18,6 +18,7 @@ type dbMergeOpts struct {
 	from, fromState multi
 	batchSize       int
 	sessionGrace    time.Duration
+	sqliteCacheMB   int
 }
 
 func dbMergeCommand() *Command {
@@ -32,6 +33,7 @@ func dbMergeCommand() *Command {
 			fs.Var(&o.fromState, "from-state", "state file used by a source part, to locate its fingerprint.key; repeat once per --from, or omit to use --state for all parts")
 			fs.IntVar(&o.batchSize, "batch-size", 1000, "events and sessions copied per write transaction")
 			fs.DurationVar(&o.sessionGrace, "session-grace", 0, "also keep every source session that had not expired this long before that source's newest event, the same rule and window as session cleanup (docs/adr/0015-prune-unused-sessions.md), so a session whose first change is in a part merged later is not lost. 0 takes retention.session_grace from the config file (default 24h)")
+			fs.IntVar(&o.sqliteCacheMB, "sqlite-cache-mb", defaultSQLiteCacheMB, "SQLite page cache for bulk writes, in MiB (SQLite store only); lower it on a small machine")
 			return o
 		},
 		run: runDBMerge,
@@ -77,6 +79,16 @@ func runDBMerge(e *env, raw any) (err error) {
 		grace = cfg.Retention.Grace()
 	}
 	e.mergeTel["grace_seconds"] = uint64(grace.Seconds())
+	if o.sqliteCacheMB < 1 {
+		return usageError{"--sqlite-cache-mb must be at least 1"}
+	}
+	// A merge writes a large, ordered batch just like ingest. Use the same
+	// page cache and WAL checkpoint threshold instead of SQLite's small
+	// defaults, which cause repeated checkpoints during the copy.
+	e.sqliteIngest = &sqliteIngestTuning{
+		CacheKiB:            o.sqliteCacheMB * 1024,
+		AutoCheckpointPages: ingestWALAutoCheckpointPages,
+	}
 	e.sqlTel = &sqlitestore.Telemetry{}
 	opened, err := e.openDB(&o.common, openMerge)
 	if err != nil {

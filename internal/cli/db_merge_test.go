@@ -226,6 +226,7 @@ func TestDBMergeErrors(t *testing.T) {
 			"--from-state", filepath.Join(dir, "a", "s.jsonl"), "--from-state", filepath.Join(dir, "b", "s.jsonl")), 2, "repeat --from-state"},
 		{"batch size", with("--from", "sqlite://"+dest, "--batch-size", "0"), 2, "--batch-size must be positive"},
 		{"session grace", with("--from", "sqlite://"+dest, "--session-grace", "-1s"), 2, "--session-grace must not be negative"},
+		{"sqlite cache size", with("--from", "sqlite://"+dest, "--sqlite-cache-mb", "0"), 2, "--sqlite-cache-mb must be at least 1"},
 		{"jsonl destination", []string{"db", "merge", "--db", "jsonl", "--from", "sqlite://" + dest, "--telemetry", "off"}, 2, "destination must be a SQLite database"},
 		{"postgres destination", []string{"db", "merge", "--db", "postgres://u:p@h/d", "--from", "sqlite://" + dest, "--telemetry", "off"}, 2, "destination must be SQLite"},
 		{"bad source url", with("--from", "postgres://u:p@h/d"), 2, "each --from must be a SQLite URL"},

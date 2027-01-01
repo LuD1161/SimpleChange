@@ -1,0 +1,53 @@
+SQLite merge benchmark record
+============================
+
+Command (run in both trees):
+  go test ./internal/sqlitestore -run '^$' -bench '^BenchmarkMergeFrom18k$' -benchtime=1x -count=3
+
+Input:
+  BenchmarkMergeFrom18k creates an empty destination and a deterministic
+  source with 18,461 synthetic timeline rows (event IDs and resource names
+  generated from the row number). The fixture has no raw records or sessions.
+  Database setup is outside the timer. No random seed is used.
+
+Environment:
+  go version go1.27.4 linux/amd64
+  goos linux, goarch amd64
+  AMD Ryzen 7 8845HS w/ Radeon 780M Graphics
+
+Trees compared:
+  Before: 1078ff47af21b2655137531149cd5decdb4d5b32
+  After: the 2.2 bulk-merge follow-up tree based on the same 1078ff4 parent
+         (the code represented by this record is committed alongside it).
+
+Raw output, before:
+  goos: linux
+  goarch: amd64
+  pkg: github.com/LuD1161/SimpleChange/internal/sqlitestore
+  cpu: AMD Ryzen 7 8845HS w/ Radeon 780M Graphics
+  BenchmarkMergeFrom18k/sqlite-defaults-16          1 1023109840 ns/op 6709248 db-growth-B/op 4548512 wal-B/op 374166856 write-B/op
+  BenchmarkMergeFrom18k/sqlite-defaults-16          1  905052981 ns/op 6709248 db-growth-B/op 4548512 wal-B/op 374166880 write-B/op
+  BenchmarkMergeFrom18k/sqlite-defaults-16          1  912727618 ns/op 6709248 db-growth-B/op 4548512 wal-B/op 374166872 write-B/op
+  BenchmarkMergeFrom18k/ingest-cache-16             1  991631202 ns/op 6709248 db-growth-B/op 8627312 wal-B/op 374052152 write-B/op
+  BenchmarkMergeFrom18k/ingest-cache-16             1 1012616012 ns/op 6709248 db-growth-B/op 8627312 wal-B/op 374052128 write-B/op
+  BenchmarkMergeFrom18k/ingest-cache-16             1 1156826876 ns/op 6709248 db-growth-B/op 8627312 wal-B/op 374052144 write-B/op
+  PASS
+  ok github.com/LuD1161/SimpleChange/internal/sqlitestore 10.350s
+
+Raw output, after:
+  goos: linux
+  goarch: amd64
+  pkg: github.com/LuD1161/SimpleChange/internal/sqlitestore
+  cpu: AMD Ryzen 7 8845HS w/ Radeon 780M Graphics
+  BenchmarkMergeFrom18k/sqlite-defaults-16          1  200656470 ns/op 6680576 db-growth-B/op 6765072 wal-B/op 16586376 write-B/op
+  BenchmarkMergeFrom18k/sqlite-defaults-16          1  254087027 ns/op 6680576 db-growth-B/op 6765072 wal-B/op 16586368 write-B/op
+  BenchmarkMergeFrom18k/sqlite-defaults-16          1  173794758 ns/op 6680576 db-growth-B/op 6765072 wal-B/op 16586384 write-B/op
+  BenchmarkMergeFrom18k/ingest-cache-16             1  188178800 ns/op 6680576 db-growth-B/op 6765072 wal-B/op 16566752 write-B/op
+  BenchmarkMergeFrom18k/ingest-cache-16             1  170451570 ns/op 6680576 db-growth-B/op 6765072 wal-B/op 16566752 write-B/op
+  BenchmarkMergeFrom18k/ingest-cache-16             1  218530617 ns/op 6680576 db-growth-B/op 6765072 wal-B/op 16566744 write-B/op
+  PASS
+  ok github.com/LuD1161/SimpleChange/internal/sqlitestore 5.889s
+
+Median ns/op:
+  sqlite-defaults:  before 912727618, after 200656470
+  ingest-cache:    before 1012616012, after 188178800

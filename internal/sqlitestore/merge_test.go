@@ -121,6 +121,28 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMergeFromBulkRowsBumpsGeneration(t *testing.T) {
+	dst, src := migrated(t, nil), migrated(t, nil)
+	row := storetest.Row("o", "bulk-generation", "resource", 0)
+	if _, err := src.ReplaceEvents(ctx, []store.EventBatch{{Key: row.EventKey(), Version: row.NormalizerVersion, Rows: []timeline.Row{row}}}); err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := dst.db.QueryRowContext(ctx, `SELECT coalesce(sum(generation), 0) FROM sc_org_generation`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	var after int64
+	if err := dst.db.QueryRowContext(ctx, `SELECT coalesce(sum(generation), 0) FROM sc_org_generation`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after <= before {
+		t.Fatalf("merge did not advance total org generation: before %d, after %d", before, after)
+	}
+}
+
 func TestMergeFromRefusesDifferentSchema(t *testing.T) {
 	dst, src := migrated(t, nil), migrated(t, nil)
 	if _, err := src.db.ExecContext(ctx, `DELETE FROM schema_migrations`); err != nil {
@@ -128,6 +150,34 @@ func TestMergeFromRefusesDifferentSchema(t *testing.T) {
 	}
 	if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil {
 		t.Fatal("merge accepted a different schema version")
+	}
+}
+
+func TestMergeFromUsesReplacementPathForExistingEvent(t *testing.T) {
+	ctx := context.Background()
+	dst, src := migrated(t, nil), migrated(t, nil)
+	old := storetest.Row("o", "merge-existing-event", "resource", 0)
+	old.Action = "created"
+	newer := old
+	newer.Action = "updated"
+	oldRaw := store.RawRecord{Key: old.EventKey(), OccurredAt: old.OccurredAt, Record: []byte(`{"eventID":"merge-existing-event","version":"old"}`), Bytes: 55}
+	newRaw := store.RawRecord{Key: newer.EventKey(), OccurredAt: newer.OccurredAt, Record: []byte(`{"eventID":"merge-existing-event","version":"new"}`), Bytes: 55}
+	if _, err := dst.ReplaceEvents(ctx, []store.EventBatch{{Key: old.EventKey(), Version: old.NormalizerVersion, Rows: []timeline.Row{old}, Raw: &oldRaw}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.ReplaceEvents(ctx, []store.EventBatch{{Key: newer.EventKey(), Version: newer.NormalizerVersion, Rows: []timeline.Row{newer}, Raw: &newRaw}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	gotRows, err := dst.EventRowsOf(ctx, newer.EventKey())
+	if err != nil || len(gotRows) != 1 || gotRows[0].Action != "updated" {
+		t.Fatalf("merged existing row = %+v, err %v", gotRows, err)
+	}
+	gotRaw, err := dst.RawRecords(ctx, "o", newer.SourceEventID)
+	if err != nil || len(gotRaw) != 1 || string(gotRaw[0].Record) != string(newRaw.Record) {
+		t.Fatalf("merged existing raw record = %+v, err %v", gotRaw, err)
 	}
 }
 

@@ -68,7 +68,7 @@ simple-events generate --out - | simple-change timeline ingest --in -
   -skip-damaged
     	skip an input that cannot be read to its end because the file itself is damaged (will not open, will not decode, or its CloudTrail stream is truncated or corrupt) and go on to the next, instead of stopping the run; a malformed record is skipped per-record with a warning either way. Each skipped file is listed on stderr and no coverage is claimed for it, and the run exits non-zero so a caller notices that not every input was read
   -sqlite-cache-mb int
-    	SQLite page cache for ingest, in MiB (SQLite store only); lower it on a small machine (default 256)
+    	SQLite page cache for bulk writes, in MiB (SQLite store only); lower it on a small machine (default 256)
   -sqlite-session-batch int
     	STS sessions staged between merges (SQLite store only): sessions are appended to a staging table and moved into the session indexes in one transaction every this many, and before the run ends, which writes far fewer index pages on a large database; 0 writes them with their events (default 250000)
   -state string
@@ -403,6 +403,8 @@ simple-change db merge --db sqlite:///data/final.db --from sqlite:///data/part-1
     	org id the rows belong to (default "local")
   -session-grace duration
     	also keep every source session that had not expired this long before that source's newest event, the same rule and window as session cleanup (docs/adr/0015-prune-unused-sessions.md), so a session whose first change is in a part merged later is not lost. 0 takes retention.session_grace from the config file (default 24h)
+  -sqlite-cache-mb int
+    	SQLite page cache for bulk writes, in MiB (SQLite store only); lower it on a small machine (default 256)
   -state string
     	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string

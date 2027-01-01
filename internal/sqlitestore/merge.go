@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/store"
@@ -130,55 +131,36 @@ func (d *DB) copyMergeSource(ctx context.Context, src *DB, batchSize int, result
 	_ = rows.Close()
 	for _, org := range names {
 		orgs[org] = true
-		var batch []store.EventBatch
-		flush := func() error {
-			if len(batch) == 0 {
-				return nil
+		collisions, counts, err := d.bulkMergeRows(ctx, src, org)
+		if err != nil {
+			return fmt.Errorf("sqlitestore: merge rows for org %q: %w", org, err)
+		}
+		result.Events += counts.events
+		result.Rows += counts.rows
+		result.Raw += counts.raw
+		for _, key := range collisions {
+			rows, err := src.EventRowsOf(ctx, key)
+			if err != nil {
+				return fmt.Errorf("sqlitestore: merge existing event %q: %w", key.EventID, err)
 			}
-			if _, err := d.ReplaceEvents(ctx, batch); err != nil {
+			if len(rows) == 0 {
+				continue
+			}
+			batch := store.EventBatch{Key: key, Version: rows[0].NormalizerVersion, Rows: rows}
+			raws, err := src.RawRecords(ctx, org, key.EventID)
+			if err != nil {
 				return err
 			}
-			batch = nil
-			return nil
-		}
-		if err := src.EventRows(ctx, org, func(page []timeline.Row) error {
-			for i := 0; i < len(page); {
-				k := page[i].EventKey()
-				j := i + 1
-				for j < len(page) && page[j].EventKey() == k {
-					j++
+			for _, raw := range raws {
+				if raw.Key == key {
+					x := raw
+					batch.Raw = &x
+					break
 				}
-				b := store.EventBatch{Key: k, Version: page[i].NormalizerVersion, Rows: append([]timeline.Row(nil), page[i:j]...)}
-				raws, err := pageRawRecords(ctx, src, org, page[i:j])
-				if err != nil {
-					return err
-				}
-				for _, raw := range raws {
-					if raw.Key == k {
-						x := raw
-						b.Raw = &x
-						break
-					}
-				}
-				batch = append(batch, b)
-				result.Events++
-				result.Rows += int64(j - i)
-				if b.Raw != nil {
-					result.Raw++
-				}
-				if len(batch) >= batchSize {
-					if err := flush(); err != nil {
-						return err
-					}
-				}
-				i = j
 			}
-			return nil
-		}); err != nil {
-			return fmt.Errorf("sqlitestore: merge rows for org %q: %w", org, err)
-		}
-		if err := flush(); err != nil {
-			return fmt.Errorf("sqlitestore: merge rows for org %q: %w", org, err)
+			if _, err := d.ReplaceEvents(ctx, []store.EventBatch{batch}); err != nil {
+				return fmt.Errorf("sqlitestore: merge existing event %q: %w", key.EventID, err)
+			}
 		}
 
 		if err := src.walkDropped(ctx, org, batchSize, func(ds []store.DroppedRecord) error {
@@ -208,6 +190,137 @@ func (d *DB) copyMergeSource(ctx context.Context, src *DB, batchSize int, result
 		}
 	}
 	return nil
+}
+
+type mergeCounts struct{ events, rows, raw int64 }
+
+// bulkMergeRows copies rows and their raw records inside SQLite. Event keys
+// already present in the destination use ReplaceEvents below, which preserves
+// replacement and raw-record conflict semantics.
+func (d *DB) bulkMergeRows(ctx context.Context, src *DB, org string) ([]timeline.EventKey, mergeCounts, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	for attempt := 0; ; attempt++ {
+		collisions, counts, err := d.bulkMergeRowsOnce(ctx, src, org)
+		if err == nil {
+			if d.tel != nil {
+				d.tel.WriteTxs.Add(1)
+			}
+			return collisions, counts, nil
+		}
+		if attempt < maxBusyRetries && busy(err) && ctx.Err() == nil {
+			if d.tel != nil {
+				d.tel.BusyRetries.Add(1)
+			}
+			time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+			continue
+		}
+		return nil, mergeCounts{}, err
+	}
+}
+
+func (d *DB) bulkMergeRowsOnce(ctx context.Context, src *DB, org string) ([]timeline.EventKey, mergeCounts, error) {
+	var counts mergeCounts
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return nil, counts, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS merge_src`, src.path); err != nil {
+		return nil, counts, err
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), `DETACH DATABASE merge_src`) }()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, counts, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	keyRows, err := tx.QueryContext(ctx, `SELECT DISTINCT s.source, s.source_tenant, s.source_event_id
+FROM merge_src.sc_timeline_rows s
+WHERE s.org_id = ? AND (
+  EXISTS (SELECT 1 FROM main.sc_timeline_rows d WHERE d.org_id = s.org_id AND d.source = s.source AND d.source_tenant = s.source_tenant AND d.source_event_id = s.source_event_id)
+  OR EXISTS (SELECT 1 FROM main.sc_dropped_writes d WHERE d.org_id = s.org_id AND d.source = s.source AND d.source_tenant = s.source_tenant AND d.source_event_id = s.source_event_id)
+  OR EXISTS (SELECT 1 FROM main.sc_raw_records d WHERE d.org_id = s.org_id AND d.source = s.source AND d.source_tenant = s.source_tenant AND d.source_event_id = s.source_event_id)
+)
+ORDER BY s.source, s.source_tenant, s.source_event_id`, org)
+	if err != nil {
+		return nil, counts, err
+	}
+	var collisions []timeline.EventKey
+	for keyRows.Next() {
+		var key timeline.EventKey
+		key.Org = org
+		if err := keyRows.Scan(&key.Source, &key.Tenant, &key.EventID); err != nil {
+			_ = keyRows.Close()
+			return nil, counts, err
+		}
+		collisions = append(collisions, key)
+	}
+	if err := keyRows.Err(); err != nil {
+		_ = keyRows.Close()
+		return nil, counts, err
+	}
+	_ = keyRows.Close()
+
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM (SELECT source, source_tenant, source_event_id
+  FROM merge_src.sc_timeline_rows WHERE org_id = ? GROUP BY source, source_tenant, source_event_id)), count(*)
+FROM merge_src.sc_timeline_rows WHERE org_id = ?`, org, org).Scan(&counts.events, &counts.rows); err != nil {
+		return nil, counts, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM merge_src.sc_raw_records r WHERE r.org_id = ?
+AND EXISTS (SELECT 1 FROM merge_src.sc_timeline_rows s WHERE s.org_id = r.org_id AND s.source = r.source AND s.source_tenant = r.source_tenant AND s.source_event_id = r.source_event_id)`, org).Scan(&counts.raw); err != nil {
+		return nil, counts, err
+	}
+
+	var top int64
+	if err := tx.QueryRowContext(ctx, `SELECT top + 1 FROM sc_ingest_seq WHERE id = 1`).Scan(&top); err != nil {
+		return nil, counts, err
+	}
+	cols := "s." + strings.ReplaceAll(rowColumns, ", ", ", s.")
+	q := `INSERT INTO main.sc_timeline_rows (` + rowColumns + `, facts_hash, ingest_seq)
+SELECT ` + cols + `, s.facts_hash, ? FROM merge_src.sc_timeline_rows s
+WHERE s.org_id = ?
+  AND NOT EXISTS (SELECT 1 FROM main.sc_timeline_rows d WHERE d.org_id = s.org_id AND d.source = s.source AND d.source_tenant = s.source_tenant AND d.source_event_id = s.source_event_id)
+  AND NOT EXISTS (SELECT 1 FROM main.sc_dropped_writes d WHERE d.org_id = s.org_id AND d.source = s.source AND d.source_tenant = s.source_tenant AND d.source_event_id = s.source_event_id)
+  AND NOT EXISTS (SELECT 1 FROM main.sc_raw_records d WHERE d.org_id = s.org_id AND d.source = s.source AND d.source_tenant = s.source_tenant AND d.source_event_id = s.source_event_id)
+ORDER BY s.source, s.source_tenant, s.source_event_id, s.subject, s.occurred_at
+ON CONFLICT (org_id, source, source_tenant, source_event_id, subject, occurred_at) DO NOTHING`
+	inserted, err := tx.ExecContext(ctx, q, top, org)
+	if err != nil {
+		return nil, counts, err
+	}
+	n, err := inserted.RowsAffected()
+	if err != nil {
+		return nil, counts, err
+	}
+	if n > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE sc_ingest_seq SET top = ? WHERE id = 1`, top); err != nil {
+			return nil, counts, err
+		}
+		stm := newStmts(ctx, tx)
+		if _, err := d.bumpTx(stm, org); err != nil {
+			stm.close()
+			return nil, counts, err
+		}
+		stm.close()
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO main.sc_raw_records (org_id, source, source_tenant, source_event_id, occurred_at, raw_ref, record, bytes, truncated, record_z, summary, unredacted)
+SELECT r.org_id, r.source, r.source_tenant, r.source_event_id, r.occurred_at, r.raw_ref, r.record, r.bytes, r.truncated, r.record_z, r.summary, r.unredacted
+FROM merge_src.sc_raw_records r
+WHERE r.org_id = ?
+  AND EXISTS (SELECT 1 FROM merge_src.sc_timeline_rows s WHERE s.org_id = r.org_id AND s.source = r.source AND s.source_tenant = r.source_tenant AND s.source_event_id = r.source_event_id)
+  AND NOT EXISTS (SELECT 1 FROM main.sc_dropped_writes d WHERE d.org_id = r.org_id AND d.source = r.source AND d.source_tenant = r.source_tenant AND d.source_event_id = r.source_event_id)
+  AND NOT EXISTS (SELECT 1 FROM main.sc_raw_records d WHERE d.org_id = r.org_id AND d.source = r.source AND d.source_tenant = r.source_tenant AND d.source_event_id = r.source_event_id)
+ORDER BY r.source, r.source_tenant, r.source_event_id
+ON CONFLICT (org_id, source_event_id, source, source_tenant) DO NOTHING`, org)
+	if err != nil {
+		return nil, counts, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, counts, err
+	}
+	return collisions, counts, nil
 }
 
 type mergeSessionKey struct {
@@ -360,8 +473,21 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 		}
 	}
 	for _, src := range sources {
+		pending := make([]timeline.Session, 0, batchSize)
+		flush := func() error {
+			if len(pending) == 0 {
+				return nil
+			}
+			first := pending[0]
+			key := timeline.EventKey{Org: org, Source: timeline.SourceCloudTrail, Tenant: first.Tenant, EventID: first.EventID}
+			if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: key, SessionsOnly: true, Sessions: pending}}); err != nil {
+				return err
+			}
+			result.Sessions += int64(len(pending))
+			pending = make([]timeline.Session, 0, batchSize)
+			return nil
+		}
 		if err := src.WalkSessions(ctx, org, batchSize, func(ss []timeline.Session) error {
-			selected := make([]timeline.Session, 0, len(ss))
 			for _, s := range ss {
 				if !keep[sessionKey(org, s)] {
 					continue
@@ -373,22 +499,21 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 				if ok && sameMergedSession(old, s) {
 					continue
 				}
-				selected = append(selected, s)
+				pending = append(pending, s)
 				if recent[sessionKey(org, s)] {
 					result.RecentSessions++
 				}
+				if len(pending) >= batchSize {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
 			}
-			if len(selected) == 0 {
-				return nil
-			}
-			first := selected[0]
-			key := timeline.EventKey{Org: org, Source: timeline.SourceCloudTrail, Tenant: first.Tenant, EventID: first.EventID}
-			if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: key, SessionsOnly: true, Sessions: selected}}); err != nil {
-				return err
-			}
-			result.Sessions += int64(len(selected))
 			return nil
 		}); err != nil {
+			return err
+		}
+		if err := flush(); err != nil {
 			return err
 		}
 	}
@@ -399,31 +524,6 @@ func sameMergedSession(a, b timeline.Session) bool {
 	return a.Kind == b.Kind && a.AccessKeyID == b.AccessKeyID && a.Expires.Equal(b.Expires) &&
 		a.RoleARN == b.RoleARN && a.SessionName == b.SessionName && a.SessionARN == b.SessionARN &&
 		reflect.DeepEqual(a.Caller, b.Caller) && a.Provider == b.Provider && a.Subject == b.Subject
-}
-
-func pageRawRecords(ctx context.Context, src *DB, org string, rows []timeline.Row) ([]store.RawRecord, error) {
-	// A page is bounded by EventRows. Each event is queried at most once;
-	// repeated rows for that event share the same raw record.
-	seen := map[string]bool{}
-	var out []store.RawRecord
-	for _, row := range rows {
-		k := row.EventKey()
-		id := k.Source + "\x00" + k.Tenant + "\x00" + k.EventID
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		raw, err := src.RawRecords(ctx, org, k.EventID)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range raw {
-			if r.Key == k {
-				out = append(out, r)
-			}
-		}
-	}
-	return out, nil
 }
 
 func (d *DB) walkDropped(ctx context.Context, org string, size int, fn func([]store.DroppedRecord) error) error {
