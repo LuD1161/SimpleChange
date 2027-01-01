@@ -1,0 +1,18 @@
+name = "simple-change-update-check"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "updates.simplifiedsecurity.dev/simple-change/*", zone_name = "simplifiedsecurity.dev" }]
+
+[vars]
+LATEST = "0.4.0"
+MIN_SUPPORTED = "0.0.0"
+RELEASE_URL = "https://github.com/LuD1161/SimpleChange/releases/latest"
+
+[[kv_namespaces]]
+binding = "SALTS"
+id = "a701b1f13870403b84d46808c59ba1cd"
+
+[[analytics_engine_datasets]]
+binding = "USAGE"
+dataset = "simple_change_usage"

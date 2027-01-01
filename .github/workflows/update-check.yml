@@ -1,0 +1,45 @@
+name: update-check
+# Put the tag of a published release on the update-check Worker (updates.simplifiedsecurity.dev/simple-change/v1/latest).
+# The release workflow creates a draft release; this job runs when that release is published, so clients never see a
+# version before its release is public. Workflow dispatch lets an operator re-run it for the latest release, or for the
+# tag given in the input, without cutting a new release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish to the endpoint (default: the latest published release)"
+        required: false
+permissions:
+  contents: read
+jobs:
+  endpoint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${RELEASE_TAG:-$INPUT_TAG}"
+          if [ -z "$tag" ]; then tag=$(gh release view --json tagName -q .tagName); fi
+          version="${tag#v}"
+          if [ -z "$version" ]; then echo "no release tag found" >&2; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "endpoint version: $version"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Deploy the update-check Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          sed -i -E "s/^LATEST = \".*\"/LATEST = \"${VERSION}\"/" deploy/update-check/wrangler.toml
+          cd deploy/update-check
+          npx --yes wrangler@4.176.0 deploy
