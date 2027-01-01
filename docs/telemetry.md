@@ -137,6 +137,9 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.merge.dropped_writes` | Dropped writes visited in the sources. |
 | `store.merge.raw_records` | Raw records visited in the sources. |
 | `store.merge.coverage_intervals` | Coverage intervals visited in the sources. |
+| `store.merge.row_copy_us` | Part of duration_us: copying timeline rows, raw records, dropped writes and coverage from every source. |
+| `store.merge.session_select_us` | Part of duration_us: choosing the sessions to keep (reference graph, web-identity fallback, recent rule) across the destination and every source. |
+| `store.merge.session_copy_us` | Part of duration_us: writing the chosen sessions into the destination. |
 | `store.merge.duration_us` | Total command duration in microseconds. |
 | `prune.applied` | 1 when the run dropped (`--yes`), 0 for a dry run, which only counts. |
 | `prune.retention_months` | The retention window in months (`retention.months` or `--months`); 0 means retention is off and nothing was read. |

@@ -133,6 +133,9 @@ func runDBMerge(e *env, raw any) (err error) {
 	e.mergeTel["dropped_writes"] = result.Dropped
 	e.mergeTel["raw_records"] = result.Raw
 	e.mergeTel["coverage_intervals"] = result.Coverage
+	e.mergeTel["row_copy_us"] = result.RowCopy.Microseconds()
+	e.mergeTel["session_select_us"] = result.SessionSelect.Microseconds()
+	e.mergeTel["session_copy_us"] = result.SessionCopy.Microseconds()
 	_, err = fmt.Fprintf(e.stdout, "merged %d SQLite part stores: %d events, %d rows, %d sessions (%d still recent), %d dropped writes, %d raw records, %d coverage intervals\n",
 		len(sources), result.Events, result.Rows, result.Sessions, result.RecentSessions, result.Dropped, result.Raw, result.Coverage)
 	return err

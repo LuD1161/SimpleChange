@@ -158,6 +158,9 @@ func StoreFields() [][2]string {
 		{"store.merge.dropped_writes", "Dropped writes visited in the sources."},
 		{"store.merge.raw_records", "Raw records visited in the sources."},
 		{"store.merge.coverage_intervals", "Coverage intervals visited in the sources."},
+		{"store.merge.row_copy_us", "Part of duration_us: copying timeline rows, raw records, dropped writes and coverage from every source."},
+		{"store.merge.session_select_us", "Part of duration_us: choosing the sessions to keep (reference graph, web-identity fallback, recent rule) across the destination and every source."},
+		{"store.merge.session_copy_us", "Part of duration_us: writing the chosen sessions into the destination."},
 		{"store.merge.duration_us", "Total command duration in microseconds."},
 	}
 }

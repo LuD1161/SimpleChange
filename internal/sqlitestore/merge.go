@@ -18,8 +18,12 @@ import (
 // source rows visited, so a repeated merge can report work even when every
 // destination write is unchanged. RecentSessions is the part of Sessions
 // that the recent rule selected (it may also be referenced by a change).
+// The durations split the merge into its phases: copying timeline rows,
+// raw records, dropped writes and coverage (RowCopy), choosing the sessions
+// to keep (SessionSelect), and writing them (SessionCopy).
 type MergeResult struct {
 	Events, Rows, Sessions, RecentSessions, Dropped, Raw, Coverage int64
+	RowCopy, SessionSelect, SessionCopy                            time.Duration
 }
 
 // MergeFrom copies SQLite stores into d in bounded batches. It uses the
@@ -92,11 +96,14 @@ func (d *DB) MergeFrom(ctx context.Context, sources []*DB, batchSize int, grace 
 	// Validate every source before the first destination write. Schema or
 	// staging failures therefore leave the destination untouched.
 	orgs := map[string]bool{}
+	phase := time.Now()
 	for _, src := range sources {
 		if err := d.copyMergeSource(ctx, src, batchSize, &result, orgs); err != nil {
 			return result, err
 		}
 	}
+	result.RowCopy = time.Since(phase)
+	phase = time.Now()
 	ordered := make([]string, 0, len(orgs))
 	for org := range orgs {
 		ordered = append(ordered, org)
@@ -107,6 +114,7 @@ func (d *DB) MergeFrom(ctx context.Context, sources []*DB, batchSize int, grace 
 			return result, fmt.Errorf("sqlitestore: merge sessions for org %q: %w", org, err)
 		}
 	}
+	result.SessionSelect = time.Since(phase) - result.SessionCopy
 	return result, nil
 }
 
@@ -472,6 +480,14 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 			}
 		}
 	}
+	return d.copyKeptSessions(ctx, org, sources, batchSize, keep, recent, result)
+}
+
+// copyKeptSessions writes every source session in keep into d, source by
+// source. recent marks the keys the recent rule selected, for the count.
+func (d *DB) copyKeptSessions(ctx context.Context, org string, sources []*DB, batchSize int, keep, recent map[mergeSessionKey]bool, result *MergeResult) error {
+	started := time.Now()
+	defer func() { result.SessionCopy += time.Since(started) }()
 	for _, src := range sources {
 		pending := make([]timeline.Session, 0, batchSize)
 		flush := func() error {
