@@ -385,6 +385,19 @@ simple-change actor list [--all] | simple-change actor revoke --by admin@example
   The fill records the top sequence number at its start as the mark;
   everything ingested during the fill is above it and is handled by the next
   run, through section 1.
+- **A large catch-up refills.** When a `timeline attribute` run finds at
+  least 100,000 answers to work out (new changes and reopened answers) and
+  they are two fifths or more of the store's answers after the run (a
+  `db merge` of a second part, or a long ingest between runs), it rebuilds
+  every answer with this fill instead of replacing them one by one (mode
+  `refill`, SQLite only: the store must count its answers). The one-by-one
+  path looks each event up by key and keeps the random-keyed event index up
+  to date per answer; the fill streams events in order and builds that
+  index once. Both store the same answers. Ingest never refills.
+  On a synthetic store (`TestAttrScale`, 500,000 filled changes and
+  500,000 more, UUID event ids) the update took 41 s instead of 55 s; with
+  a third or a quarter of the store pending the one-by-one path was still
+  quicker on that store, which is why the threshold sits at two fifths.
 - **Until the fill completes**, reads run today's full engine and say so.
 - **Older binaries.** The tables are new and additive. An older binary ignores
   them and runs its full pass; that is safe because session cleanup is

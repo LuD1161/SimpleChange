@@ -1481,6 +1481,9 @@ func (e *env) updateStoredAnswers(db dbStore, st store.Store, org string) {
 // and for an incremental run how many were new changes and how many were
 // stored answers reopened by a link, by trigger.
 func storedAnswersSummary(res attrib.UpdateResult) string {
+	if res.Mode == attrib.ModeRefill {
+		return fmt.Sprintf("%d written, %d removed (%d answers to work out of %d stored: rebuilt every answer)", res.Attributed, res.Deleted, res.Pending, res.Stored)
+	}
 	if res.Mode != attrib.ModeIncremental {
 		return fmt.Sprintf("%d written, %d removed", res.Attributed, res.Deleted)
 	}

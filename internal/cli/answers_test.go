@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 )
 
 // corpusChunks splits the benchmark corpus into n files of interleaved
@@ -132,4 +134,13 @@ func lastLine(s, has string) string {
 		}
 	}
 	return out
+}
+
+// A refill's summary says why every answer was written.
+func TestStoredAnswersSummaryRefill(t *testing.T) {
+	got := storedAnswersSummary(attrib.UpdateResult{Mode: attrib.ModeRefill, Attributed: 1000, Pending: 500, Stored: 500})
+	want := "1000 written, 0 removed (500 answers to work out of 500 stored: rebuilt every answer)"
+	if got != want {
+		t.Errorf("summary %q, want %q", got, want)
+	}
 }

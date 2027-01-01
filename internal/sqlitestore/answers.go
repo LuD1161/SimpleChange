@@ -16,6 +16,18 @@ var _ store.Answers = (*DB)(nil)
 
 var errAnswerOrg = errors.New("store: an answer of another org")
 
+var _ store.AnswerCounter = (*DB)(nil)
+
+// AnswerCount implements store.AnswerCounter: one walk of the org's range
+// of an answers index, no row read.
+func (d *DB) AnswerCount(ctx context.Context, org string) (int64, error) {
+	var n int64
+	if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM sc_attr_answers WHERE org_id = ?`, org).Scan(&n); err != nil {
+		return 0, d.wrap("answer count", err)
+	}
+	return n, nil
+}
+
 // TopSeq implements store.Answers. SQLite has one writer, and every write
 // transaction moves sc_ingest_seq's top before it commits, so a read of top
 // has seen every row numbered at or below it.
@@ -240,6 +252,15 @@ func (d *DB) PutAnswers(ctx context.Context, org string, w store.AnswerWrite) er
 		}
 		st := newStmts(ctx, tx)
 		defer st.close()
+		if !w.Fill {
+			// A fill, or the reset before one, drops the event index and
+			// the fill's last write rebuilds it. If that fill never
+			// finished, rebuild it here, before a write that deletes by
+			// event key relies on it. A no-op when it exists.
+			if _, err := tx.ExecContext(ctx, answersEventIndex); err != nil {
+				return err
+			}
+		}
 		if w.Fill {
 			// A full rebuild (fill) writes events that have no stored answer
 			// yet, so the per-answer deleteAnswer below is pure waste, and
@@ -315,7 +336,7 @@ VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
 		if w.FillEnd {
 			// The fill is done: rebuild the event index dropped for the bulk
 			// inserts, in one sorted pass. The DDL matches the migration's.
-			if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS sc_attr_answers_event ON sc_attr_answers (org_id, source_event_id, source_tenant, source)`); err != nil {
+			if _, err := tx.ExecContext(ctx, answersEventIndex); err != nil {
 				return err
 			}
 		}
@@ -374,9 +395,20 @@ func deleteAnswer(st *stmts, k timeline.EventKey) error {
 	return nil
 }
 
-// ResetAnswers implements store.Answers.
+// answersEventIndex is the answers' event index as the migration creates
+// it; fills drop it and build it again with this.
+const answersEventIndex = `CREATE INDEX IF NOT EXISTS sc_attr_answers_event ON sc_attr_answers (org_id, source_event_id, source_tenant, source)`
+
+// ResetAnswers implements store.Answers. A reset comes before a fill,
+// which drops the random-keyed event index anyway, so it is dropped
+// first: deleting every answer then does not update it row by row. The
+// fill's last write builds it again (or, if the fill never finishes, the
+// next write that is not part of a fill).
 func (d *DB) ResetAnswers(ctx context.Context, org string) error {
 	return d.write(ctx, "reset answers", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS sc_attr_answers_event`); err != nil {
+			return err
+		}
 		for _, q := range []string{
 			`DELETE FROM sc_attr_links WHERE org_id = ?`,
 			`DELETE FROM sc_attr_answers WHERE org_id = ?`,

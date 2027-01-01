@@ -115,6 +115,9 @@ type UpdateOptions struct {
 	Tel         *IncrTelemetry // nil switches telemetry off
 	// SessionTel counts the session lookups the run makes.
 	SessionTel *Telemetry
+	// noRefill keeps the incremental run that follows a fill from
+	// refilling again.
+	noRefill bool
 }
 
 // Update mode names, in UpdateResult.Mode and telemetry.
@@ -124,6 +127,35 @@ const (
 	ModeFill        = "fill"        // first fill (or a resumed one)
 	ModeRebuild     = "rebuild"     // engine version or configuration changed
 	ModeSkipped     = "skipped"     // NoFill and nothing to update
+	// ModeRefill: so many answers were pending that every answer was
+	// worked out again with the fill's bulk writes (refillShare).
+	ModeRefill = "refill"
+)
+
+// When an incremental run finds at least refillMin answers to work out
+// (new changes and reopened answers) and they are at least refillShare of
+// the store's answers after the run, it rebuilds every answer with the
+// fill instead (ModeRefill), on a store that can count its answers
+// (store.AnswerCounter). The incremental path looks each event up by key
+// and replaces its answer in place, keeping the random-keyed event index
+// up to date per answer; the fill streams the events in order and, on
+// SQLite, builds that index once at the end. So a refill of T answers
+// beats an incremental run of P answers when P/T is above the fill's
+// cost per answer divided by the incremental path's. On synthetic SQLite
+// stores with UUID event ids (TestAttrScale: 500,000 filled changes, then
+// a second part of 500,000, 250,000 or 170,000) the incremental path cost
+// 2.5 times the fill's per answer: a refill took 41 s against 55 s with
+// half of the store pending, but 32 s against 26 s with a third, and
+// 29 s against 17 s with a quarter. Two fifths is just above that
+// break-even; where the event index is further beyond the page cache the
+// incremental path costs more per answer and the refill wins by more.
+// Below refillMin the incremental path takes seconds whatever the share.
+// Both paths store the same answers (TestRefillMatchesIncremental).
+// Ingest (NoFill) never refills: it leaves whole rebuilds to `timeline
+// attribute`. Tests lower them.
+var (
+	refillShare = 0.4
+	refillMin   = 100_000
 )
 
 // UpdateResult says what one Update did.
@@ -147,6 +179,10 @@ type UpdateResult struct {
 	// ConfigChanged is set when the configuration changed and the answers
 	// it can change were reopened through the link index (trigger 10).
 	ConfigChanged bool
+	// Pending and Stored, set by a refill, are the answers the incremental
+	// run found to work out and the answers stored before it.
+	Pending int
+	Stored  int64
 }
 
 // Ready reports whether the stored answers of org can be read as they are
@@ -569,6 +605,7 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 	}
 	res.Mark = cur.Mark
 	// Catch up with what was ingested during the fill.
+	o.noRefill = true
 	more, err := incremental(ctx, st, ans, org, cur, s, cfg, nil, o)
 	res.Attributed += more.Attributed
 	res.Deleted += more.Deleted
@@ -700,6 +737,18 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		}
 	}
 	res.ReopenedExisting = len(todo) - len(newKeys)
+	if refill, stored, err := wantRefill(ctx, ans, org, len(todo), res.New, o); err != nil {
+		return res, err
+	} else if refill {
+		rr, err := fill(ctx, st, ans, org, cfg, nil, ModeRefill, o)
+		rr.New, rr.ReopenedExisting, rr.Pending, rr.Stored = res.New, res.ReopenedExisting, len(todo), stored
+		rr.Lookups += res.Lookups
+		for k, v := range res.Reopened {
+			rr.Reopened[k] += v
+		}
+		rr.ConfigChanged = cfgChanged
+		return rr, err
+	}
 	keys := make([]timeline.EventKey, 0, len(todo))
 	for k := range todo {
 		keys = append(keys, k)
@@ -751,6 +800,26 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 	res.Deleted += len(w.Delete)
 	res.Mark = top
 	return res, nil
+}
+
+// wantRefill reports whether an incremental run with pending answers to
+// work out, newCount of them new changes, should rebuild every answer
+// instead (refillShare), and how many answers are stored.
+func wantRefill(ctx context.Context, ans store.Answers, org string, pending, newCount int, o UpdateOptions) (bool, int64, error) {
+	if o.NoFill || o.noRefill || pending < refillMin {
+		return false, 0, nil
+	}
+	c, ok := ans.(store.AnswerCounter)
+	if !ok {
+		return false, 0, nil
+	}
+	stored, err := c.AnswerCount(ctx, org)
+	if err != nil {
+		return false, 0, err
+	}
+	// New changes have no stored answer yet (a replaced one may, which
+	// only makes the share look smaller).
+	return float64(pending) >= refillShare*float64(stored+int64(newCount)), stored, nil
 }
 
 // ownerRowsChanged reports whether any of an event's rows on an IAM user

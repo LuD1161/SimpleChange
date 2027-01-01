@@ -65,6 +65,15 @@ type Answers interface {
 	ResetAnswers(ctx context.Context, org string) error
 }
 
+// AnswerCounter is kept by a store that can count an org's stored
+// answers cheaply. attrib uses it to choose between updating answers one
+// by one and rebuilding them all (a large share of the store pending);
+// a store without it is always updated one by one.
+type AnswerCounter interface {
+	// AnswerCount returns how many answers org has stored.
+	AnswerCount(ctx context.Context, org string) (int64, error)
+}
+
 // ErrAnswersMoved means another run advanced or reset the org's stored
 // answers after this run read them: start over.
 var ErrAnswersMoved = errors.New("store: the stored attribution answers changed under this run")

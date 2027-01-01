@@ -106,7 +106,7 @@ func (t *IncrTelemetry) Snapshot() map[string]any {
 func IncrTelemetryFields() [][2]string {
 	return [][2]string{
 		{"stored_answers.engine_version", "The attribution engine version stored answers are worked out under (ADR-0022). Set on `timeline attribute`, `show`, `export`, `serve` and `timeline ingest` with a database store."},
-		{"stored_answers.runs.<mode>", "Stored-answer updates by mode: `current` (nothing new), `incremental` (changes since the last run), `fill` (first fill, or one resumed), `rebuild` (engine version changed), `skipped` (ingest on a store not filled yet), `error`."},
+		{"stored_answers.runs.<mode>", "Stored-answer updates by mode: `current` (nothing new), `incremental` (changes since the last run), `fill` (first fill, or one resumed), `rebuild` (engine version changed), `refill` (an incremental run found at least 100,000 answers to work out, two fifths or more of the store, and rebuilt every answer with the fill's bulk writes instead), `skipped` (ingest on a store not filled yet), `error`."},
 		{"stored_answers.run_ns.<mode>", "Wall time of those updates, in nanoseconds."},
 		{"stored_answers.reopened.<trigger>", "Answers worked out again, by what brought them back: `row` (the change itself was stored or replaced), `K` (a session for an access key or sign-in key they read), `A` (a session ARN), `R` (a web identity role joined or left the role set), `U` (an IAM user's rows), `reopen` (deletion records of session cleanup and retention), `config` (an --owners or --platform-role change). An answer reached by two triggers counts under both."},
 		{"stored_answers.answers_written", "Answers written."},
