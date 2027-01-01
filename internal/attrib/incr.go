@@ -743,6 +743,7 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		rr, err := fill(ctx, st, ans, org, cfg, nil, ModeRefill, o)
 		rr.New, rr.ReopenedExisting, rr.Pending, rr.Stored = res.New, res.ReopenedExisting, len(todo), stored
 		rr.Lookups += res.Lookups
+		rr.Deleted += res.Deleted
 		for k, v := range res.Reopened {
 			rr.Reopened[k] += v
 		}

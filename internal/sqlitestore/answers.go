@@ -265,8 +265,9 @@ func (d *DB) PutAnswers(ctx context.Context, org string, w store.AnswerWrite) er
 			// A full rebuild (fill) writes events that have no stored answer
 			// yet, so the per-answer deleteAnswer below is pure waste, and
 			// maintaining the random-keyed event index on every insert
-			// scatters each write to its own B-tree page (the write
-			// amplification of feedback 1.2). Drop it for the bulk inserts and
+			// scatters each write to its own B-tree page, so a large fill
+			// writes many times the database's growth once that index
+			// outgrows the page cache. Drop it for the bulk inserts and
 			// rebuild it once, after the fill, in one sorted pass. DROP IF
 			// EXISTS is idempotent: only the fill's first batch does work, and
 			// a resumed fill whose earlier run already dropped it is a no-op.
