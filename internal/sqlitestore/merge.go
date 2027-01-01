@@ -225,7 +225,7 @@ func (d *DB) bulkMergeRowsOnce(ctx context.Context, src *DB, org string) ([]time
 	if err != nil {
 		return nil, counts, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `ATTACH DATABASE ? AS merge_src`, src.path); err != nil {
 		return nil, counts, err
 	}
