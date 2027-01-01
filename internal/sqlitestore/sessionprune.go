@@ -126,6 +126,22 @@ func (d *DB) PruneSessions(ctx context.Context, org string, o store.SessionPrune
 	return st, nil
 }
 
+// newestEvent is the newest session issue time or change time the store
+// holds for org, the time the session grace is counted back from (zero
+// when the org has neither). db merge uses the same time per source part.
+func (d *DB) newestEvent(ctx context.Context, org string) (time.Time, error) {
+	var newest sql.NullInt64
+	if err := d.db.QueryRowContext(ctx, `SELECT max(
+  coalesce((SELECT max(issued_at) FROM sc_sessions WHERE org = (SELECT id FROM sc_session_strings WHERE value = ?1)), -9223372036854775808),
+  coalesce((SELECT max(occurred_at) FROM sc_timeline_rows WHERE org_id = ?1), -9223372036854775808))`, org).Scan(&newest); err != nil {
+		return time.Time{}, err
+	}
+	if !newest.Valid {
+		return time.Time{}, nil
+	}
+	return fromTS(newest.Int64), nil
+}
+
 func (d *DB) pruneSessions(ctx context.Context, org string, o store.SessionPruneOptions, staged int64) (store.SessionPruneStats, error) {
 	var st store.SessionPruneStats
 	var orgID int64
@@ -141,16 +157,14 @@ func (d *DB) pruneSessions(ctx context.Context, org string, o store.SessionPrune
 	if err != nil {
 		return st, err
 	}
-	var newest sql.NullInt64
-	if err := d.db.QueryRowContext(ctx, `SELECT max(
-  coalesce((SELECT max(issued_at) FROM sc_sessions WHERE org = ?), -9223372036854775808),
-  coalesce((SELECT max(occurred_at) FROM sc_timeline_rows WHERE org_id = ?), -9223372036854775808))`, orgID, org).Scan(&newest); err != nil {
+	newest, err := d.newestEvent(ctx, org)
+	if err != nil {
 		return st, d.wrap("session prune: newest event", err)
 	}
-	if !newest.Valid || fromTS(newest.Int64).IsZero() {
+	if newest.IsZero() {
 		return st, nil
 	}
-	st.Newest = fromTS(newest.Int64)
+	st.Newest = newest
 	cutoff := bound(st.Newest.Add(-o.Grace))
 	old := strings.ReplaceAll(oldSession, "?cutoff", strconv.FormatInt(cutoff, 10))
 	oldNoIndex := noTimeIndex(old)
@@ -271,11 +285,11 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 		return st, nil
 	}
 	deleteStart := time.Now()
-	pruned, batches, err := d.deleteOld(ctx, org, orgID, old, oldNoIndex, kept, gen, staged, st.Before, newest.Int64)
+	pruned, batches, err := d.deleteOld(ctx, org, orgID, old, oldNoIndex, kept, gen, staged, st.Before, newest.UnixNano())
 	st.Timing.Delete, st.Timing.Batches = time.Since(deleteStart), batches
 	if errors.Is(err, errPruneInterrupted) {
 		st.Pruned, st.Interrupted = pruned, true
-		n, err := d.countInterrupted(ctx, org, newest.Int64)
+		n, err := d.countInterrupted(ctx, org, newest.UnixNano())
 		st.ConsecutiveInterrupted = n
 		return st, err
 	}

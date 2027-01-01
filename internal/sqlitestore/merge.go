@@ -15,9 +15,10 @@ import (
 
 // MergeResult counts the contents copied by DB.MergeFrom. Counts are the
 // source rows visited, so a repeated merge can report work even when every
-// destination write is unchanged.
+// destination write is unchanged. RecentSessions is the part of Sessions
+// that the recent rule selected (it may also be referenced by a change).
 type MergeResult struct {
-	Events, Rows, Sessions, Dropped, Raw, Coverage int64
+	Events, Rows, Sessions, RecentSessions, Dropped, Raw, Coverage int64
 }
 
 // MergeFrom copies SQLite stores into d in bounded batches. It uses the
@@ -25,14 +26,21 @@ type MergeResult struct {
 // fresh ingest sequence numbers. Stored attribution answers are deliberately
 // not copied: new or changed inputs are picked up by the next attribute run.
 // Session selection runs after the rows from every input are present, so a
-// session in one part can be retained for a change in another part.
-func (d *DB) MergeFrom(ctx context.Context, sources []*DB, batchSize int) (MergeResult, error) {
+// session in one part can be retained for a change in another part. A
+// source session that had not expired grace before that source's newest
+// event is kept too, the recent rule of session cleanup
+// (store.SessionRecent): its first change can be in a part merged by a
+// later call. grace <= 0 means store.DefaultSessionGrace.
+func (d *DB) MergeFrom(ctx context.Context, sources []*DB, batchSize int, grace time.Duration) (MergeResult, error) {
 	var result MergeResult
 	if batchSize < 1 {
 		return result, errors.New("sqlitestore: merge batch size must be positive")
 	}
 	if len(sources) == 0 {
 		return result, errors.New("sqlitestore: merge needs at least one source database")
+	}
+	if grace <= 0 {
+		grace = store.DefaultSessionGrace
 	}
 	version, err := d.CheckSchema(ctx)
 	if err != nil {
@@ -94,7 +102,7 @@ func (d *DB) MergeFrom(ctx context.Context, sources []*DB, batchSize int) (Merge
 	}
 	sort.Strings(ordered)
 	for _, org := range ordered {
-		if err := d.copyReachableSessions(ctx, org, sources, batchSize, &result); err != nil {
+		if err := d.copyReachableSessions(ctx, org, sources, batchSize, grace, &result); err != nil {
 			return result, fmt.Errorf("sqlitestore: merge sessions for org %q: %w", org, err)
 		}
 	}
@@ -214,8 +222,10 @@ func sessionKey(org string, s timeline.Session) mergeSessionKey {
 // copyReachableSessions follows the same access-key and session-ARN links as
 // attribution, across the destination and every source. It also keeps the
 // newest web-identity session for each role/provider pair, the fallback used
-// by attribution when a change has no matching session key.
-func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*DB, batchSize int, result *MergeResult) error {
+// by attribution when a change has no matching session key, and every
+// source session still recent at that source's newest event (with the
+// callers up its chain), which a change in a later part may use.
+func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*DB, batchSize int, grace time.Duration, result *MergeResult) error {
 	search := append([]*DB{d}, sources...)
 	refs := store.NewSessionRefs()
 	if err := d.EventRows(ctx, org, func(rows []timeline.Row) error {
@@ -226,7 +236,7 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 	}); err != nil {
 		return err
 	}
-	keep := map[mergeSessionKey]bool{}
+	keep, recent := map[mergeSessionKey]bool{}, map[mergeSessionKey]bool{}
 	frontier := refs
 	doneKeys, doneARNs := map[string]bool{}, map[string]bool{}
 	addCaller := func(s timeline.Session) {
@@ -273,11 +283,24 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 		}
 	}
 	// Hold one deterministic (newest, then greatest event id/tenant) web
-	// identity session per role/provider across all parts.
+	// identity session per role/provider across all parts. In the same
+	// walk, keep each source's recent sessions: the destination's are
+	// already stored.
 	roles := map[[3]string]timeline.Session{}
-	for _, db := range search {
+	for i, db := range search {
+		var newest time.Time
+		if i > 0 {
+			var err error
+			if newest, err = db.newestEvent(ctx, org); err != nil {
+				return err
+			}
+		}
 		if err := db.WalkSessions(ctx, org, batchSize, func(ss []timeline.Session) error {
 			for _, s := range ss {
+				if !newest.IsZero() && store.SessionRecent(&s, newest, grace) {
+					recent[sessionKey(org, s)] = true
+					addCaller(s)
+				}
 				if s.Kind != timeline.SessionWebIdentity || s.RoleARN == "" {
 					continue
 				}
@@ -295,8 +318,8 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 	for _, s := range roles {
 		addCaller(s)
 	}
-	// Web-identity callers can themselves be chained, so finish the same
-	// closure for any refs those retained sessions introduced.
+	// Web-identity and recent sessions' callers can themselves be chained,
+	// so finish the same closure for any refs they introduced.
 	for {
 		var keys, arns []string
 		for k := range frontier.Keys {
@@ -351,6 +374,9 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 					continue
 				}
 				selected = append(selected, s)
+				if recent[sessionKey(org, s)] {
+					result.RecentSessions++
+				}
 			}
 			if len(selected) == 0 {
 				return nil

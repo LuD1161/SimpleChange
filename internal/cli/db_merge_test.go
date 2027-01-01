@@ -2,11 +2,15 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/LuD1161/SimpleChange/internal/attrib"
 	"github.com/LuD1161/SimpleChange/internal/pgstore"
 	"github.com/LuD1161/SimpleChange/internal/secret"
 	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
@@ -161,7 +165,8 @@ func TestDBMergeSQLite(t *testing.T) {
 	}
 	if mergeTel["sources"] != float64(2) || mergeTel["batch_size"] != float64(7) ||
 		mergeTel["events"] != float64(len(destRows)) || mergeTel["rows"] != float64(len(destRows)) ||
-		mergeTel["sessions"] == nil || mergeTel["duration_us"] == nil {
+		mergeTel["sessions"] == nil || mergeTel["sessions_recent"] == nil || mergeTel["grace_seconds"] != float64(86400) ||
+		mergeTel["duration_us"] == nil {
 		t.Errorf("merge telemetry %v", mergeTel)
 	}
 	if s.Error != "" {
@@ -220,6 +225,7 @@ func TestDBMergeErrors(t *testing.T) {
 		{"from-state count", with("--state", filepath.Join(destKeyDir, "s.jsonl"), "--from", "sqlite://"+dest,
 			"--from-state", filepath.Join(dir, "a", "s.jsonl"), "--from-state", filepath.Join(dir, "b", "s.jsonl")), 2, "repeat --from-state"},
 		{"batch size", with("--from", "sqlite://"+dest, "--batch-size", "0"), 2, "--batch-size must be positive"},
+		{"session grace", with("--from", "sqlite://"+dest, "--session-grace", "-1s"), 2, "--session-grace must not be negative"},
 		{"jsonl destination", []string{"db", "merge", "--db", "jsonl", "--from", "sqlite://" + dest, "--telemetry", "off"}, 2, "destination must be a SQLite database"},
 		{"postgres destination", []string{"db", "merge", "--db", "postgres://u:p@h/d", "--from", "sqlite://" + dest, "--telemetry", "off"}, 2, "destination must be SQLite"},
 		{"bad source url", with("--from", "postgres://u:p@h/d"), 2, "each --from must be a SQLite URL"},
@@ -242,5 +248,117 @@ func TestDBMergeErrors(t *testing.T) {
 				t.Errorf("code %d, stderr %q; want code %d and %q", r.code, r.stderr, tc.code, tc.want)
 			}
 		})
+	}
+}
+
+// mergeAttributions runs timeline attribute on one SQLite store and returns
+// each event's attribution as JSON, keyed by event id, plus how many changes
+// have no session behind their access key (no AssumeRole record for it was
+// found).
+func mergeAttributions(t *testing.T, path, state string) (map[string]string, int) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "attr.jsonl")
+	if r := sc(t, "timeline", "attribute", "--db", "sqlite://"+path, "--state", state, "--telemetry", "off", "--out", out); r.code != 0 {
+		t.Fatalf("attribute %s: %s%s", path, r.stdout, r.stderr)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, noSession := map[string]string{}, 0
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var ev attrib.Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		a, err := json.Marshal(ev.Attribution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[ev.SourceEventID] = string(a)
+		if ev.Attribution.Unattributed == attrib.ReasonSelfAssertedSession {
+			noSession++
+		}
+	}
+	return got, noSession
+}
+
+// One synthetic day split at 12:00 into part A and part B. Some sessions
+// start late in A and make their first change early in B. Merging A into
+// a destination, then B in a second db merge, must give the same
+// attributions as ingesting the whole day into one store, and as merging
+// A and B in one call: the late sessions are kept with A because they had
+// not expired a session grace before A's newest event.
+func TestDBMergeSessionStartsInOnePartUsedInTheNext(t *testing.T) {
+	t.Setenv(pgstore.URLEnv, "")
+	t.Setenv(secret.EnvKey, "merge-test-fingerprint-key-0001")
+	dir := t.TempDir()
+	day := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	var partA, partB []string
+	// Sessions started and used within A, and within B.
+	for i := range 4 {
+		key, sess := fmt.Sprintf("ASIAEXAMPLEEARLY%04d", i), fmt.Sprintf("early-%d", i)
+		partA = append(partA, assumeRoleRec("sess-"+sess, day.Add(9*time.Hour+time.Duration(i)*time.Minute), key, sess),
+			tagBucketRec("chg-"+sess, day.Add(9*time.Hour+30*time.Minute+time.Duration(i)*time.Minute), key, sess))
+		key, sess = fmt.Sprintf("ASIAEXAMPLELATER%04d", i), fmt.Sprintf("later-%d", i)
+		partB = append(partB, assumeRoleRec("sess-"+sess, day.Add(15*time.Hour+time.Duration(i)*time.Minute), key, sess),
+			tagBucketRec("chg-"+sess, day.Add(15*time.Hour+30*time.Minute+time.Duration(i)*time.Minute), key, sess))
+	}
+	// Sessions started in A whose first change is in B.
+	for i := range 8 {
+		key, sess := fmt.Sprintf("ASIAEXAMPLESPLIT%04d", i), fmt.Sprintf("split-%d", i)
+		partA = append(partA, assumeRoleRec("sess-"+sess, day.Add(11*time.Hour+30*time.Minute+time.Duration(3*i)*time.Minute), key, sess))
+		partB = append(partB, tagBucketRec("chg-"+sess, day.Add(12*time.Hour+5*time.Minute+time.Duration(3*i)*time.Minute), key, sess))
+	}
+	// Changes whose key no record issued: no session in every layout.
+	for i := range 2 {
+		partB = append(partB, tagBucketRec(fmt.Sprintf("chg-unknown-%d", i), day.Add(18*time.Hour+time.Duration(i)*time.Minute),
+			fmt.Sprintf("ASIAEXAMPLENONE%05d", i), fmt.Sprintf("unknown-%d", i)))
+	}
+	fileA := writeRecs(t, dir, "a.jsonl", partA...)
+	fileB := writeRecs(t, dir, "b.jsonl", partB...)
+	db := func(name string) string {
+		p := filepath.Join(dir, name+".db")
+		migrateForMerge(t, p)
+		return p
+	}
+	state := func(name string) string { return filepath.Join(dir, name, "s.jsonl") }
+	merge := func(dest string, from ...string) {
+		t.Helper()
+		args := []string{"db", "merge", "--state", state("dest"), "--db", "sqlite://" + dest, "--telemetry", "off"}
+		for _, f := range from {
+			args = append(args, "--from", "sqlite://"+f)
+		}
+		if r := sc(t, args...); r.code != 0 {
+			t.Fatalf("merge: %s%s", r.stdout, r.stderr)
+		}
+	}
+
+	whole, a, b := db("whole"), db("a"), db("b")
+	ingestForMerge(t, whole, state("whole"), []string{"--in", fileA, "--in", fileB})
+	ingestForMerge(t, a, state("a"), []string{"--in", fileA})
+	ingestForMerge(t, b, state("b"), []string{"--in", fileB})
+	together, apart := db("together"), db("apart")
+	merge(together, a, b)
+	merge(apart, a)
+	merge(apart, b)
+
+	want, wantNone := mergeAttributions(t, whole, state("whole"))
+	if len(want) != 18 || wantNone != 2 {
+		t.Fatalf("one store: %d events, %d with no session; want 18 and 2", len(want), wantNone)
+	}
+	for name, path := range map[string]string{"A+B in one merge": together, "A then B": apart} {
+		got, none := mergeAttributions(t, path, state(name))
+		if none != wantNone {
+			t.Errorf("%s: %d changes with no session, one store %d", name, none, wantNone)
+		}
+		for id, w := range want {
+			if got[id] != w {
+				t.Errorf("%s: event %s attribution\n got %s\nwant %s", name, id, got[id], w)
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s: %d events, one store %d", name, len(got), len(want))
+		}
 	}
 }

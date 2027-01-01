@@ -31,7 +31,17 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	webNew := storetest.Session("web-new", "ASIAEXAMPLEWEBNEW", 0)
 	webNew.Kind, webNew.RoleARN, webNew.Provider, webNew.IssuedAt = timeline.SessionWebIdentity,
 		webOld.RoleARN, webOld.Provider, old.Add(time.Hour)
+	webOld.Expires, webNew.Expires = old.Add(time.Hour), old.Add(2*time.Hour)
 	if err := left.PutSession(ctx, "o", webOld); err != nil {
+		t.Fatal(err)
+	}
+	// A later change in the left part that names no session, so the left
+	// part's sessions are older than its newest event minus the grace, and
+	// only the reference and fallback rules can keep them.
+	leftRow := storetest.Row("o", "change-left-part", "resource", 0)
+	leftRow.OccurredAt = old.Add(48 * time.Hour)
+	if _, err := left.ReplaceEvents(ctx, []store.EventBatch{{Key: leftRow.EventKey(), Version: leftRow.NormalizerVersion,
+		Rows: []timeline.Row{leftRow}}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -54,11 +64,11 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := dst.MergeFrom(ctx, []*DB{left, right}, 32)
+	res, err := dst.MergeFrom(ctx, []*DB{left, right}, 32, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Rows != 1 || res.Sessions != 2 || res.Raw != 1 || res.Coverage != 1 {
+	if res.Rows != 2 || res.Sessions != 2 || res.RecentSessions != 0 || res.Raw != 1 || res.Coverage != 1 {
 		t.Fatalf("merge result = %+v", res)
 	}
 	got, err := dst.SessionsByKey(ctx, "o", used.AccessKeyID, time.Time{}, time.Now().Add(time.Hour))
@@ -80,6 +90,9 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	if rows, err := dst.EventRowsOf(ctx, row.EventKey()); err != nil || len(rows) != 1 {
 		t.Fatalf("merged rows = %d, err %v", len(rows), err)
 	}
+	if rows, err := dst.EventRowsOf(ctx, leftRow.EventKey()); err != nil || len(rows) != 1 {
+		t.Fatalf("merged left rows = %d, err %v", len(rows), err)
+	}
 	if raw, err := dst.RawRecords(ctx, "o", row.SourceEventID); err != nil || len(raw) != 1 {
 		t.Fatalf("merged raw records = %d, err %v", len(raw), err)
 	}
@@ -93,7 +106,7 @@ func TestMergeFromFindsCrossPartSessionAndIsIdempotent(t *testing.T) {
 	var firstRows, firstSessions int64
 	_ = dst.db.QueryRowContext(ctx, `SELECT coalesce(max(ingest_seq),0) FROM sc_timeline_rows`).Scan(&firstRows)
 	_ = dst.db.QueryRowContext(ctx, `SELECT coalesce(max(ingest_seq),0) FROM sc_sessions`).Scan(&firstSessions)
-	if _, err := dst.MergeFrom(ctx, []*DB{left, right}, 32); err != nil {
+	if _, err := dst.MergeFrom(ctx, []*DB{left, right}, 32, 0); err != nil {
 		t.Fatal(err)
 	}
 	var secondTop int64
@@ -113,7 +126,7 @@ func TestMergeFromRefusesDifferentSchema(t *testing.T) {
 	if _, err := src.db.ExecContext(ctx, `DELETE FROM schema_migrations`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil {
+	if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil {
 		t.Fatal("merge accepted a different schema version")
 	}
 }
@@ -133,7 +146,7 @@ func TestMergeFromRejectsInvalidInputs(t *testing.T) {
 		{"duplicate source", []*DB{src, src}, 10, "duplicate merge source"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := dst.MergeFrom(ctx, tc.sources, tc.batch); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := dst.MergeFrom(ctx, tc.sources, tc.batch, 0); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("merge: %v, want %q", err, tc.want)
 			}
 		})
@@ -143,7 +156,7 @@ func TestMergeFromRejectsInvalidInputs(t *testing.T) {
 	if _, err := broken.db.ExecContext(ctx, `DELETE FROM schema_migrations`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broken.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "destination schema") {
+	if _, err := broken.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "destination schema") {
 		t.Errorf("destination schema: %v", err)
 	}
 }
@@ -169,7 +182,7 @@ func TestMergeFromCopiesDroppedWrites(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := dst.MergeFrom(ctx, []*DB{src}, 1)
+	res, err := dst.MergeFrom(ctx, []*DB{src}, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +199,7 @@ func TestMergeFromCopiesDroppedWrites(t *testing.T) {
 	if rows, err := dst.EventRowsOf(ctx, r2.EventKey()); err != nil || len(rows) != 1 {
 		t.Fatalf("second row = %d, err %v", len(rows), err)
 	}
-	if _, err := dst.MergeFrom(ctx, []*DB{src}, 1); err != nil {
+	if _, err := dst.MergeFrom(ctx, []*DB{src}, 1, 0); err != nil {
 		t.Fatalf("second merge: %v", err)
 	}
 	if summary, err := dst.DroppedWrites(ctx, "o", -1); err != nil || summary.Total != 2 {
@@ -217,7 +230,7 @@ func TestMergeFromFollowsSessionCallerChain(t *testing.T) {
 		Rows: []timeline.Row{row}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dst.MergeFrom(ctx, []*DB{src}, 1); err != nil {
+	if _, err := dst.MergeFrom(ctx, []*DB{src}, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	from, to := base.Add(-time.Hour), base.Add(24*time.Hour)
@@ -248,14 +261,15 @@ func TestMergeFromFollowsWebIdentityCallerChain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A row makes the org visible to the merge; it names no session.
+	// A row makes the org visible to the merge; it names no session. It is
+	// two days later, so no session is recent.
 	row := storetest.Row("111111111111", "web-change", "resource", 0)
-	row.OccurredAt = base.Add(2 * time.Hour)
+	row.OccurredAt = base.Add(48 * time.Hour)
 	if _, err := src.ReplaceEvents(ctx, []store.EventBatch{{Key: row.EventKey(), Version: row.NormalizerVersion,
 		Rows: []timeline.Row{row}}}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := dst.MergeFrom(ctx, []*DB{src}, 1)
+	res, err := dst.MergeFrom(ctx, []*DB{src}, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +287,55 @@ func TestMergeFromFollowsWebIdentityCallerChain(t *testing.T) {
 	}
 }
 
+// A source session that had not expired a grace before the source's newest
+// event is kept with its caller, though no change uses it yet: a change in
+// a part merged by a later call may. An older unused session is not.
+func TestMergeFromKeepsRecentSessions(t *testing.T) {
+	dst, src := migrated(t, nil), migrated(t, nil)
+	base := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	caller := storetest.Session("recent-caller", "ASIAEXAMPLERECENTC", 0)
+	caller.IssuedAt, caller.Expires = base.Add(-3*24*time.Hour), base.Add(-3*24*time.Hour+time.Hour)
+	recent := storetest.Session("recent", "ASIAEXAMPLERECENT", 0)
+	recent.IssuedAt, recent.Expires = base.Add(-10*time.Minute), base.Add(50*time.Minute)
+	recent.Caller.AccessKeyID = caller.AccessKeyID
+	expired := storetest.Session("expired-recently", "ASIAEXAMPLEEXPIRED", 0)
+	expired.IssuedAt, expired.Expires = base.Add(-90*time.Minute), base.Add(-30*time.Minute)
+	old := storetest.Session("old-unused", "ASIAEXAMPLEOLDUNUSED", 0)
+	old.IssuedAt, old.Expires = base.Add(-3*24*time.Hour), base.Add(-3*24*time.Hour+time.Hour)
+	for _, s := range []timeline.Session{caller, recent, expired, old} {
+		if err := src.PutSession(ctx, "o", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := storetest.Row("111111111111", "recent-change", "resource", 0)
+	row.OccurredAt = base
+	if _, err := src.ReplaceEvents(ctx, []store.EventBatch{{Key: row.EventKey(), Version: row.NormalizerVersion,
+		Rows: []timeline.Row{row}}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := dst.MergeFrom(ctx, []*DB{src}, 10, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sessions != 3 || res.RecentSessions != 2 {
+		t.Errorf("merge result = %+v, want the two recent sessions and a caller", res)
+	}
+	from, to := base.Add(-4*24*time.Hour), base.Add(24*time.Hour)
+	for _, tc := range []struct {
+		s    timeline.Session
+		want int
+	}{{recent, 1}, {caller, 1}, {expired, 1}, {old, 0}} {
+		if got, err := dst.SessionsByKey(ctx, "o", tc.s.AccessKeyID, from, to); err != nil || len(got) != tc.want {
+			t.Errorf("session %s: got %d, want %d, err %v", tc.s.EventID, len(got), tc.want, err)
+		}
+	}
+	// A grace shorter than the time since a session expired drops it.
+	short := migrated(t, nil)
+	if res, err := short.MergeFrom(ctx, []*DB{src}, 10, time.Minute); err != nil || res.Sessions != 2 || res.RecentSessions != 1 {
+		t.Fatalf("one-minute grace: %+v, err %v", res, err)
+	}
+}
+
 // Broken stores are refused or reported instead of writing half a merge.
 func TestMergeFromReportsBrokenStores(t *testing.T) {
 	t.Run("destination staged query", func(t *testing.T) {
@@ -280,7 +343,7 @@ func TestMergeFromReportsBrokenStores(t *testing.T) {
 		if _, err := dst.db.ExecContext(ctx, `ALTER TABLE sc_sessions_staged RENAME TO sc_sessions_staged_x`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "destination staged sessions") {
+		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "destination staged sessions") {
 			t.Errorf("merge: %v", err)
 		}
 	})
@@ -289,7 +352,7 @@ func TestMergeFromReportsBrokenStores(t *testing.T) {
 		if _, err := src.db.ExecContext(ctx, `ALTER TABLE sc_sessions_staged RENAME TO sc_sessions_staged_x`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "source staged sessions") {
+		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "source staged sessions") {
 			t.Errorf("merge: %v", err)
 		}
 	})
@@ -298,7 +361,7 @@ func TestMergeFromReportsBrokenStores(t *testing.T) {
 		if _, err := src.db.ExecContext(ctx, `INSERT INTO schema_migrations (version_id, is_applied) VALUES (29990101000000, true)`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "differs from destination") {
+		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "differs from destination") {
 			t.Errorf("merge: %v", err)
 		}
 	})
@@ -317,7 +380,7 @@ func TestMergeFromReportsBrokenStores(t *testing.T) {
 		if _, err := src.db.ExecContext(ctx, `ALTER TABLE sc_dropped_writes RENAME TO sc_dropped_writes_x`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "list organisations") {
+		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "list organisations") {
 			t.Errorf("merge: %v", err)
 		}
 	})
@@ -326,7 +389,7 @@ func TestMergeFromReportsBrokenStores(t *testing.T) {
 		if _, err := dst.db.ExecContext(ctx, `ALTER TABLE sc_timeline_rows RENAME TO sc_timeline_rows_x`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "merge rows") {
+		if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "merge rows") {
 			t.Errorf("merge: %v", err)
 		}
 	})
@@ -346,7 +409,7 @@ func TestMergeFromRefusesStagedSessions(t *testing.T) {
 			if _, err := staged.ReplaceEvents(ctx, []store.EventBatch{{Key: key, SessionsOnly: true, Sessions: []timeline.Session{s}}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := dst.MergeFrom(ctx, []*DB{src}, 10); err == nil || !strings.Contains(err.Error(), "staged sessions") {
+			if _, err := dst.MergeFrom(ctx, []*DB{src}, 10, 0); err == nil || !strings.Contains(err.Error(), "staged sessions") {
 				t.Fatalf("merge with staged %s sessions: %v", side, err)
 			}
 			if rows, err := dst.EventRowsOf(ctx, key); err != nil || len(rows) != 0 {

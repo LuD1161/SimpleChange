@@ -380,7 +380,7 @@ SIMPLE_CHANGE_DATABASE_URL=postgres://simplechange_migrate@db.example.com/simple
 
 ## simple-change db merge
 
-Merge one or more migrated SQLite part stores into the destination SQLite store. Parts are read in bounded batches; only sessions reachable from stored changes (plus one web-identity session per role/provider) are retained. Sources are not changed. Use the same fingerprint key for every part and destination.
+Merge one or more migrated SQLite part stores into the destination SQLite store. Parts are read in bounded batches; only sessions reachable from stored changes, one web-identity session per role/provider, and sessions still recent at the part's newest event (--session-grace) are retained. Sources are not changed. Use the same fingerprint key for every part and destination.
 
 ```bash
 simple-change db merge --db sqlite:///data/final.db --from sqlite:///data/part-1.db --from sqlite:///data/part-2.db
@@ -401,6 +401,8 @@ simple-change db merge --db sqlite:///data/final.db --from sqlite:///data/part-1
     	state file used by a source part, to locate its fingerprint.key; repeat once per --from, or omit to use --state for all parts
   -org string
     	org id the rows belong to (default "local")
+  -session-grace duration
+    	also keep every source session that had not expired this long before that source's newest event, the same rule and window as session cleanup (docs/adr/0015-prune-unused-sessions.md), so a session whose first change is in a part merged later is not lost. 0 takes retention.session_grace from the config file (default 24h)
   -state string
     	state file: its directory holds the default timeline store (simplechange.db, SQLite), the fingerprint key and the onboarding log. With --db jsonl this file is the timeline itself, a JSONL snapshot (the store of earlier versions); ingest then locks <state>.lock while it rewrites it (default ".simple-change/timeline.jsonl")
   -telemetry string

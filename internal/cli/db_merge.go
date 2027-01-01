@@ -17,12 +17,13 @@ type dbMergeOpts struct {
 	common
 	from, fromState multi
 	batchSize       int
+	sessionGrace    time.Duration
 }
 
 func dbMergeCommand() *Command {
 	return &Command{
 		Name:    "db merge",
-		Summary: "Merge one or more migrated SQLite part stores into the destination SQLite store. Parts are read in bounded batches; only sessions reachable from stored changes (plus one web-identity session per role/provider) are retained. Sources are not changed. Use the same fingerprint key for every part and destination.",
+		Summary: "Merge one or more migrated SQLite part stores into the destination SQLite store. Parts are read in bounded batches; only sessions reachable from stored changes, one web-identity session per role/provider, and sessions still recent at the part's newest event (--session-grace) are retained. Sources are not changed. Use the same fingerprint key for every part and destination.",
 		Example: "simple-change db merge --db sqlite:///data/final.db --from sqlite:///data/part-1.db --from sqlite:///data/part-2.db",
 		flags: func(fs *flag.FlagSet) any {
 			o := &dbMergeOpts{}
@@ -30,6 +31,7 @@ func dbMergeCommand() *Command {
 			fs.Var(&o.from, "from", "source SQLite database URL; repeat for each part (sqlite:///path.db)")
 			fs.Var(&o.fromState, "from-state", "state file used by a source part, to locate its fingerprint.key; repeat once per --from, or omit to use --state for all parts")
 			fs.IntVar(&o.batchSize, "batch-size", 1000, "events and sessions copied per write transaction")
+			fs.DurationVar(&o.sessionGrace, "session-grace", 0, "also keep every source session that had not expired this long before that source's newest event, the same rule and window as session cleanup (docs/adr/0015-prune-unused-sessions.md), so a session whose first change is in a part merged later is not lost. 0 takes retention.session_grace from the config file (default 24h)")
 			return o
 		},
 		run: runDBMerge,
@@ -51,6 +53,9 @@ func runDBMerge(e *env, raw any) (err error) {
 	if o.batchSize < 1 {
 		return usageError{"db merge: --batch-size must be positive"}
 	}
+	if o.sessionGrace < 0 {
+		return usageError{"db merge: --session-grace must not be negative"}
+	}
 	target := resolveStore(&o.common, getenv)
 	if target.jsonl {
 		return usageError{"db merge: destination must be a SQLite database"}
@@ -63,6 +68,15 @@ func runDBMerge(e *env, raw any) (err error) {
 	if err := checkMergeKeys(o); err != nil {
 		return err
 	}
+	grace := o.sessionGrace
+	if grace == 0 {
+		cfg, err := loadConfig(o.config)
+		if err != nil {
+			return err
+		}
+		grace = cfg.Retention.Grace()
+	}
+	e.mergeTel["grace_seconds"] = uint64(grace.Seconds())
 	e.sqlTel = &sqlitestore.Telemetry{}
 	opened, err := e.openDB(&o.common, openMerge)
 	if err != nil {
@@ -96,18 +110,19 @@ func runDBMerge(e *env, raw any) (err error) {
 		}
 		sources = append(sources, src)
 	}
-	result, err := dst.MergeFrom(e.ctx, sources, o.batchSize)
+	result, err := dst.MergeFrom(e.ctx, sources, o.batchSize, grace)
 	if err != nil {
 		return err
 	}
 	e.mergeTel["events"] = result.Events
 	e.mergeTel["rows"] = result.Rows
 	e.mergeTel["sessions"] = result.Sessions
+	e.mergeTel["sessions_recent"] = result.RecentSessions
 	e.mergeTel["dropped_writes"] = result.Dropped
 	e.mergeTel["raw_records"] = result.Raw
 	e.mergeTel["coverage_intervals"] = result.Coverage
-	_, err = fmt.Fprintf(e.stdout, "merged %d SQLite part stores: %d events, %d rows, %d reachable sessions, %d dropped writes, %d raw records, %d coverage intervals\n",
-		len(sources), result.Events, result.Rows, result.Sessions, result.Dropped, result.Raw, result.Coverage)
+	_, err = fmt.Fprintf(e.stdout, "merged %d SQLite part stores: %d events, %d rows, %d sessions (%d still recent), %d dropped writes, %d raw records, %d coverage intervals\n",
+		len(sources), result.Events, result.Rows, result.Sessions, result.RecentSessions, result.Dropped, result.Raw, result.Coverage)
 	return err
 }
 

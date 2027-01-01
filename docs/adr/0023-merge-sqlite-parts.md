@@ -26,7 +26,15 @@ run calculates the destination's answers.
 After every source's rows are present, follow the stored changes' access-key
 and session-ARN references across all inputs and the destination, including
 caller chains. Keep the newest web-identity session per role/provider as the
-fallback used by attribution. Copy only those selected source sessions. A
+fallback used by attribution. Also keep every source session that had not
+expired, as of that source's newest event (session issue or change time)
+minus the session grace, with the callers up its chain. This is rule 3
+("recent") of session cleanup (ADR-0015, `store.SessionRecent`), with the
+same window: `--session-grace`, else `retention.session_grace`, default
+24h. A session can start near the end of one part and make its first
+change in the next; when the parts are merged by separate `db merge` calls,
+no change in the first call points at it yet, and without this rule it was
+dropped. Copy only those selected source sessions. A
 repeat merge of unchanged parts is a no-op at the store level; a partial
 failure is safe to retry because each batch uses the store's idempotent
 replacement methods.
@@ -55,6 +63,19 @@ not a replacement for the destination's stream state.
   copied stored answers are not trusted across parts.
 - The merge is SQLite-only. Schema and key mismatches are refused before
   copying begins.
+- A merged store holds the sources' recent sessions even when no change
+  uses them yet, as an ingested store does. The next ingest's session
+  cleanup removes the ones still unused once they age past the grace.
+- Parts merged in separate calls give the same attributions as one call,
+  as long as a session's first change comes less than the grace after the
+  newest event of the part that holds the session. This is the same limit
+  ingest has. On one synthetic day split at 12:00 (eight sessions started
+  in part A and first used in part B,
+  `TestDBMergeSessionStartsInOnePartUsedInTheNext`), the changes with no
+  session behind their key were 2 in one store, 2 after merging A and B
+  in one call, and 10 after merging A then B before this rule; 2 in all
+  three layouts after it. Merge telemetry `sessions_recent` counts the
+  sessions this rule selected, and `grace_seconds` records the window.
 - Synthetic tests establish correctness for cross-part session references,
   idempotent reruns, and refusal cases. Large real-account performance has
   not been measured; no speed claim is made.

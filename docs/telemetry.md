@@ -130,7 +130,9 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.merge.batch_size` | Maximum events or sessions copied per write transaction. |
 | `store.merge.events` | Events visited in the sources. |
 | `store.merge.rows` | Timeline rows visited in the sources. |
-| `store.merge.sessions` | Source sessions selected by the combined stored-change reference graph and web-identity role/provider fallback. |
+| `store.merge.sessions` | Source sessions written: those selected by the combined stored-change reference graph, the web-identity role/provider fallback, and the recent rule. |
+| `store.merge.sessions_recent` | Of `sessions`, those the recent rule selected: they had not expired `grace_seconds` before their part's newest event, so a change in a part merged later can still use them (ADR-0023). Some are also referenced by a stored change. |
+| `store.merge.grace_seconds` | Session grace the recent rule used: `--session-grace`, else `retention.session_grace` (default 24h). |
 | `store.merge.dropped_writes` | Dropped writes visited in the sources. |
 | `store.merge.raw_records` | Raw records visited in the sources. |
 | `store.merge.coverage_intervals` | Coverage intervals visited in the sources. |
