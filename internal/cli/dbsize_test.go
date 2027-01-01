@@ -17,7 +17,16 @@ import (
 // and one more STS session may cost. A change that needs more raises the
 // number here, in the open, with the reason in its commit.
 const (
-	changeBudget  = 2010 // 2000 before the timeline event-order index (2026-12-31); the wider index adds ~1 B per change
+	// changeBudget was 2000 before the timeline event-order index
+	// (2026-12-31), which adds about 1 B per change. The same tree measures
+	// differently on different hosts: 2001 where the index commit was
+	// measured (CI's Linux runner passes under 2010), 2032 to 2034 on
+	// another Linux host (GOMAXPROCS 1 to 16, the same at the index commit
+	// and now), and 2051 on macOS. The spread is between hosts, not a
+	// change in what is stored, so the budget is the highest seen plus a
+	// margin of about 2.4%, one number for every OS. A change that pushes
+	// any host past it still fails here.
+	changeBudget  = 2100
 	copyBudget    = 2500 // with --raw copy
 	sessionBudget = 250  // 283 before the session indexes were keyed on suffixes (ADR-0021), 235 after
 )
