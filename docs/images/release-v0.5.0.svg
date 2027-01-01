@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="730" viewBox="0 0 1600 730" font-family="'Liberation Sans', 'DejaVu Sans', Arial, sans-serif" role="img" aria-label="SimpleChange v0.5.0: build one store from daily parts. Four before and after results on synthetic data.">
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect width="1600" height="730" fill="#f4f6fb"/>
+  <rect x="0" y="0" width="1600" height="6" fill="#4f46e5"/>
+
+  <rect x="70" y="42" width="238" height="30" rx="15" fill="#e0e7ff"/>
+  <text x="189" y="62" text-anchor="middle" font-size="13" font-weight="700" letter-spacing="1.6" fill="#4338ca">SIMPLECHANGE · v0.5.0</text>
+  <text x="70" y="132" font-size="48" font-weight="800" fill="#0f172a">SimpleChange v0.5.0: build one store from daily parts</text>
+  <text x="70" y="174" font-size="22" fill="#475569">Merging day after day keeps the sessions a later change needs.</text>
+
+  <g filter="url(#shadow)">
+    <rect x="70" y="214" width="720" height="196" rx="18" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="70" y="214" width="8" height="196" rx="4" fill="#4f46e5"/>
+  </g>
+  <text x="106" y="258" font-size="16" font-weight="700" letter-spacing="0.8" fill="#64748b">DB MERGE TIME · 18,461 ROWS</text>
+  <text x="106" y="324" font-size="52" font-weight="800" fill="#4338ca">4.5x faster</text>
+  <text x="106" y="370" font-size="24" fill="#475569">913 ms → <tspan font-weight="700" fill="#0f172a">201 ms</tspan></text>
+  <g filter="url(#shadow)">
+    <rect x="810" y="214" width="720" height="196" rx="18" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="810" y="214" width="8" height="196" rx="4" fill="#059669"/>
+  </g>
+  <text x="846" y="258" font-size="16" font-weight="700" letter-spacing="0.8" fill="#64748b">DB MERGE BYTES WRITTEN</text>
+  <text x="846" y="324" font-size="52" font-weight="800" fill="#047857">22x less</text>
+  <text x="846" y="370" font-size="24" fill="#475569">374.2 MB → <tspan font-weight="700" fill="#0f172a">16.6 MB</tspan></text>
+  <g filter="url(#shadow)">
+    <rect x="70" y="434" width="720" height="196" rx="18" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="70" y="434" width="8" height="196" rx="4" fill="#f59e0b"/>
+  </g>
+  <text x="106" y="478" font-size="16" font-weight="700" letter-spacing="0.8" fill="#64748b">SESSION CLEANUP · 150,001 SESSIONS</text>
+  <text x="106" y="544" font-size="52" font-weight="800" fill="#b45309">2.4x faster</text>
+  <text x="106" y="590" font-size="24" fill="#475569">1,546 ms → <tspan font-weight="700" fill="#0f172a">640 ms</tspan></text>
+  <g filter="url(#shadow)">
+    <rect x="810" y="434" width="720" height="196" rx="18" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="810" y="434" width="8" height="196" rx="4" fill="#4f46e5"/>
+  </g>
+  <text x="846" y="478" font-size="16" font-weight="700" letter-spacing="0.8" fill="#64748b">TIMELINE ATTRIBUTE AFTER A MERGE</text>
+  <text x="846" y="544" font-size="52" font-weight="800" fill="#4338ca">25% less time</text>
+  <text x="846" y="590" font-size="24" fill="#475569">54.6 s → <tspan font-weight="700" fill="#0f172a">41.1 s</tspan><tspan font-size="18" fill="#64748b">  · half the store new</tspan></text>
+
+  <text x="70" y="696" font-size="17" fill="#64748b">All figures from synthetic benchmarks.</text>
+</svg>

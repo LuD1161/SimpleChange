@@ -4,7 +4,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates a
 
 ## v0.5.0 - 2027-01-01
 
-**TL;DR:** SQLite stores can now be built from parts with `db merge`, and merging day after day keeps the sessions that a later change needs. A synthetic 18,461-row merge takes **201 ms instead of 913 ms** and writes **16.6 MB instead of 374.2 MB**; session cleanup that removes most sessions swaps tables (**640 ms instead of 1,546 ms** on 150,001 sessions); `timeline attribute` rebuilds all answers in bulk when a large share of the store is new (**41.1 s instead of 54.6 s** with half the store new); ingest is about **10 to 11% faster**; the first `timeline attribute` after upgrading writes **9,077 WAL frames instead of 20,482** at 50,000 rows; and paged timeline reads fell from about **4.28M to 1.88M** SQLite VM steps on 100,000 rows (`db migrate` rebuilds one index). All figures are from synthetic data.
+### TL;DR
+
+- **Build one SQLite store from daily parts with `db merge`.** Merging day after day now keeps the sessions that a later change needs. A synthetic 18,461-row merge takes **201 ms instead of 913 ms** and writes **16.6 MB instead of 374.2 MB**.
+- **Faster session cleanup.** A cleanup that removes most sessions copies the kept ones and swaps tables: **640 ms instead of 1,546 ms** on 150,001 sessions.
+- **Faster `timeline attribute` after a merge.** When a large share of the store is new, it rebuilds all answers in bulk: **41.1 s instead of 54.6 s** with half the store new.
+- **Faster ingest and upgrade.** Ingest is about **10 to 11% faster**. The first `timeline attribute` after upgrading writes **9,077 WAL frames instead of 20,482** at 50,000 rows.
+- **Cheaper paged reads.** Paged timeline reads fell from about **4.28M to 1.88M** SQLite VM steps on 100,000 rows (`db migrate` rebuilds one index).
+
+All figures are from synthetic data.
+
+![SimpleChange v0.5.0: build one store from daily parts](docs/images/release-v0.5.0.svg)
 
 `db merge` has been checked on synthetic data only so far; see [ADR-0023](https://github.com/LuD1161/SimpleChange/blob/v0.5.0/docs/adr/0023-merge-sqlite-parts.md).
 
