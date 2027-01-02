@@ -264,7 +264,7 @@ func (g *scaleGen) add(from, to time.Time, usedOnly bool) {
 p AS (SELECT ? AS first, ? AS t0, ? AS step),
 s AS (SELECT first + i AS j, t0 + i * step AS at FROM n, p ` + usedFilter + `)
 INSERT INTO sc_sessions (org, tenant, event_id, issued_at, kind, access_key_id, expires, role, session_name,
-    arn_prefix, arn_tail, caller, provider, subject)
+    arn_prefix, arn_tail, caller, provider, subject, ingest_seq)
 SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'),
        (SELECT id FROM sc_session_strings WHERE value = '111111111111'),
        randomblob(16), s.at,
@@ -279,7 +279,7 @@ SELECT (SELECT id FROM sc_session_strings WHERE value = 'o'),
               'type', 'AssumedRole')
             ELSE (SELECT id FROM temp.scale_caller WHERE k = s.j % 20) END,
        CASE WHEN s.j % 50 = 7 THEN (SELECT id FROM sc_session_strings WHERE value = 'arn:aws:iam::111111111111:oidc-provider/token.actions.example.com') ELSE 1 END,
-       ''
+       '', (SELECT top + 1 FROM sc_ingest_seq WHERE id = 1)
 FROM s JOIN temp.scale_role r ON r.k = s.j % ` + strconv.Itoa(scaleRoles)
 	if _, err := tx.ExecContext(ctx, q, n, first, from.UnixNano(), step); err != nil {
 		_ = tx.Rollback()
@@ -293,7 +293,7 @@ FROM s JOIN temp.scale_role r ON r.k = s.j % ` + strconv.Itoa(scaleRoles)
 p AS (SELECT ? AS first, ? AS t0, ? AS step, ? AS used, ? AS c0),
 c AS (SELECT c0 + i AS id, ((first + ` + u1 + `) / ` + u + ` + (i % used)) * ` + u + ` AS j FROM n, p)
 INSERT INTO sc_timeline_rows (org_id, source, source_tenant, source_event_id, subject, occurred_at, observed_at,
-    entity_key, entity_type, action, source_action, actor, facts_hash)
+    entity_key, entity_type, action, source_action, actor, facts_hash, ingest_seq)
 SELECT 'o', 'cloudtrail', '111111111111', printf('chg-%012d', c.id),
        printf('arn:aws:s3:::bucket-%d', c.id % 5000),
        p.t0 + (c.j - p.first) * p.step + 300000000000, p.t0,
@@ -303,7 +303,7 @@ SELECT 'o', 'cloudtrail', '111111111111', printf('chg-%012d', c.id),
                    'type', 'AssumedRole', 'access_key_id', printf('ASIA%016d', c.j),
                    'user_name', printf('svc-%03d', c.j % ` + strconv.Itoa(scaleRoles) + `),
                    'evidence', json_array('userIdentity.arn', 'userIdentity.accessKeyId', 'sessionContext.sessionIssuer.arn')),
-       x'00'
+       x'00', (SELECT top + 1 FROM sc_ingest_seq WHERE id = 1)
 FROM c, p`
 	used := (n + int64(g.usedEvery) - 1) / int64(g.usedEvery)
 	if nc > 0 && used > 0 {
@@ -311,6 +311,12 @@ FROM c, p`
 			_ = tx.Rollback()
 			g.t.Fatalf("%v\n%s", err, cq)
 		}
+	}
+	// Each batch takes the next ingest sequence number, as a store write
+	// does (the insert triggers require top + 1).
+	if _, err := tx.ExecContext(ctx, `UPDATE sc_ingest_seq SET top = top + 1 WHERE id = 1`); err != nil {
+		_ = tx.Rollback()
+		g.t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
 		g.t.Fatal(err)

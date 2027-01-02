@@ -1,0 +1,544 @@
+SQLite session prune: batched delete against copy-and-swap, and the path rule
+=============================================================================
+
+What: the two ways a SQLite full session prune removes sessions, timed on the
+same synthetic stores, and the old binary's path rule (swap when more than
+half of the org's sessions go) against the new one (swap when the sessions
+removed are at least half of the rows left in sc_sessions, every org's).
+
+Code: SimpleChange main 0a4dc7c plus the harness changes of this commit
+(TestPrunePathBuild; SIMPLE_CHANGE_PRUNE_SCALE_PATH/_HASH/_LABEL in
+TestPruneScaleFile; a test-only knob that forces the path). The forced-path
+runs use a test binary built from 0a4dc7c's prune code with that knob
+("old"); the before/after runs use it and one built from this commit ("new").
+Machine: AMD Ryzen 7 8845HS, 16 CPUs, 28 GiB RAM, Linux 6.1, Go 1.27.4,
+GOMAXPROCS=16. Database files on NVMe (Crucial P3, ext4), not tmpfs: the
+largest files are about 1.8 GB. The machine is shared: one-minute load 2.0 to
+22 during the runs, median 3.0; the peak was r-57's third run, while a
+build ran at low priority (each run's uptime is in the log below). Store cache 256
+MiB (ingest's default), 4 connections.
+
+Data: synthetic, seeded by construction (no random choices apart from
+randomblob event ids, which no path or hash depends on beyond equality):
+account 111111111111, invented keys and ARNs, 300 roles. Kept sessions are
+issued in the last day before the newest event T, one in 50 used by a stored
+change; removed sessions were issued between T-84h and T-60h and no change
+uses them. The generator chains one session in five to the one before it and
+reuses session names, so about a tenth of the "removed" sessions are kept up
+role chains; the tables give the counts each prune reported.
+
+Reproduce (per case; <kept>,<removed>[,<other org>] as in the tables):
+
+  go test -c -o sqlitestore.test ./internal/sqlitestore
+  SIMPLE_CHANGE_PRUNE_PATH_BUILD=<kept>,<removed>[,<other>] SIMPLE_CHANGE_PRUNE_PATH_FILE=base.db \
+    ./sqlitestore.test -test.run '^TestPrunePathBuild$' -test.v
+  cp base.db r.db
+  SIMPLE_CHANGE_PRUNE_SCALE_FILE=r.db SIMPLE_CHANGE_PRUNE_SCALE_PATH=delete|swap SIMPLE_CHANGE_PRUNE_SCALE_HASH=1 \
+    SIMPLE_CHANGE_PRUNE_SCALE_OUT=results.jsonl ./sqlitestore.test -test.run '^TestPruneScaleFile$' -test.v
+
+(leave SIMPLE_CHANGE_PRUNE_SCALE_PATH unset to let the binary's rule choose).
+The drivers, which alternate the order of the two paths (or binaries) run by
+run on a fresh copy each time, are at the end of this file.
+
+Columns: whole pass = PruneSessions wall time (planning reads + removal +
+incremental vacuum); read = the planning reads (the same work on both paths);
+write phase = the delete transactions or the swap transaction; after-write =
+the rest (mostly the vacuum of freed pages); peak RSS = the process's
+(VmHWM, test binary included); peak WAL = largest -wal size, sampled every
+50 ms (misses sub-50 ms peaks); file after = database size after close.
+"hashes equal" = every run of the case, both paths, left the same SHA-256 of
+every sc_sessions row with its rowid and every column, the table's schema
+(indexes, triggers, the sc_sts_sessions view) and the sc_session_prune row.
+
+
+1. Both paths forced, 3 runs each (medians)
+-------------------------------------------
+
+| case | org kept | removed | other-org rows | path | runs | total wall s (min-max) | read s | write phase s | after-write s | CPU s | peak RSS MB | peak WAL MB | file after MB | hashes equal |
+|---|---:|---:|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
+| small-large | 5,000 | 50,000 | 0 | delete | 3 | 0.61 (0.58-0.65) | 0.23 | 0.35 | 0.03 | 0.57 | 80 | 6 | 2 | yes |
+| small-large | 5,000 | 50,000 | 0 | swap | 3 | 0.31 (0.30-0.32) | 0.23 | 0.04 | 0.03 | 0.30 | 80 | 3 | 2 | yes |
+| tiny-retained | 306 | 149,894 | 0 | delete | 3 | 1.96 (1.80-2.27) | 0.65 | 1.19 | 0.06 | 1.85 | 163 | 9 | 0 | yes |
+| tiny-retained | 306 | 149,894 | 0 | swap | 3 | 0.80 (0.78-0.81) | 0.66 | 0.07 | 0.07 | 0.80 | 159 | 0 | 0 | yes |
+| multi-org | 10,000 | 100,000 | 3,000,000 | delete | 3 | 1.15 (1.12-1.18) | 0.45 | 0.72 | 0.00 | 1.09 | 608 | 8 | 828 | yes |
+| multi-org | 10,000 | 100,000 | 3,000,000 | swap | 3 | 28.89 (27.85-33.66) | 0.45 | 25.68 | 2.76 | 27.36 | 1079 | 771 | 767 | yes |
+| large-large | 600,000 | 2,700,000 | 0 | delete | 3 | 66.35 (65.21-67.10) | 17.29 | 42.34 | 6.72 | 58.85 | 631 | 479 | 203 | yes |
+| large-large | 600,000 | 2,700,000 | 0 | swap | 3 | 32.89 (32.63-33.83) | 17.33 | 5.19 | 10.22 | 32.61 | 640 | 578 | 182 | yes |
+| mid-50 | 1,100,000 | 900,000 | 0 | delete | 3 | 23.40 (21.14-24.45) | 8.48 | 12.80 | 0.97 | 20.16 | 615 | 216 | 440 | yes |
+| mid-50 | 1,100,000 | 900,000 | 0 | swap | 3 | 16.88 (16.66-17.41) | 8.59 | 6.23 | 1.98 | 16.39 | 698 | 379 | 412 | yes |
+| mid-75 | 1,300,000 | 2,700,000 | 0 | delete | 3 | 75.41 (71.14-77.17) | 19.56 | 47.64 | 8.03 | 65.96 | 634 | 475 | 494 | yes |
+| mid-75 | 1,300,000 | 2,700,000 | 0 | swap | 3 | 41.64 (40.31-45.97) | 19.50 | 8.44 | 14.08 | 40.12 | 718 | 711 | 456 | yes |
+| large-small | 3,030,000 | 270,000 | 0 | delete | 3 | 15.86 (15.43-16.00) | 11.33 | 4.53 | 0.00 | 15.58 | 615 | 48 | 1276 | yes |
+| large-small | 3,030,000 | 270,000 | 0 | swap | 3 | 36.24 (32.27-38.81) | 11.23 | 22.17 | 4.26 | 30.13 | 1158 | 756 | 1176 | yes |
+| millions-37 | 3,180,000 | 1,620,000 | 0 | delete | 3 | 48.52 (45.75-49.21) | 18.72 | 29.82 | 0.00 | 43.60 | 626 | 51 | 1661 | yes |
+| millions-37 | 3,180,000 | 1,620,000 | 0 | swap | 3 | 42.33 (41.28-49.89) | 18.91 | 18.42 | 4.81 | 41.97 | 1144 | 972 | 1211 | yes |
+| millions-55 | 3,360,000 | 3,240,000 | 0 | delete | 3 | 93.64 (92.29-95.67) | 28.82 | 58.81 | 4.78 | 82.36 | 640 | 788 | 1342 | yes |
+| millions-55 | 3,360,000 | 3,240,000 | 0 | swap | 3 | 74.95 (69.79-79.36) | 28.66 | 23.45 | 22.95 | 66.54 | 1152 | 1247 | 1250 | yes |
+| small-min | 1,000 | 1,200 | 0 | delete | 3 | 0.01 (0.01-0.01) | 0.01 | 0.01 | 0.00 | 0.01 | 21 | 0 | 1 | yes |
+| small-min | 1,000 | 1,200 | 0 | swap | 3 | 0.03 (0.02-0.03) | 0.01 | 0.01 | 0.01 | 0.02 | 21 | 0 | 1 | yes |
+| small-1k | 1,000 | 2,000 | 0 | delete | 3 | 0.03 (0.03-0.04) | 0.01 | 0.01 | 0.01 | 0.02 | 20 | 0 | 1 | yes |
+| small-1k | 1,000 | 2,000 | 0 | swap | 3 | 0.03 (0.03-0.03) | 0.01 | 0.01 | 0.01 | 0.02 | 22 | 0 | 1 | yes |
+| small-45 | 50,000 | 25,000 | 0 | delete | 3 | 0.39 (0.39-0.40) | 0.23 | 0.16 | 0.00 | 0.38 | 82 | 7 | 26 | yes |
+| small-45 | 50,000 | 25,000 | 0 | swap | 3 | 0.53 (0.53-0.55) | 0.23 | 0.24 | 0.07 | 0.50 | 104 | 15 | 20 | yes |
+| small-90 | 50,000 | 50,000 | 0 | delete | 3 | 0.74 (0.74-0.76) | 0.34 | 0.36 | 0.06 | 0.68 | 112 | 11 | 21 | yes |
+| small-90 | 50,000 | 50,000 | 0 | swap | 3 | 0.66 (0.66-0.67) | 0.33 | 0.25 | 0.08 | 0.63 | 136 | 18 | 20 | yes |
+| r-25 | 2,056,000 | 504,000 | 0 | delete | 3 | 16.94 (16.45-18.28) | 9.37 | 7.65 | 0.00 | 16.09 | 616 | 43 | 942 | yes |
+| r-25 | 2,056,000 | 504,000 | 0 | swap | 3 | 23.25 (23.18-26.82) | 9.23 | 11.73 | 2.88 | 22.18 | 847 | 512 | 792 | yes |
+| r-40 | 2,095,000 | 855,000 | 0 | delete | 3 | 23.54 (23.46-23.88) | 11.17 | 12.42 | 0.00 | 22.78 | 617 | 47 | 1043 | yes |
+| r-40 | 2,095,000 | 855,000 | 0 | swap | 3 | 25.42 (25.31-26.37) | 11.18 | 11.52 | 2.77 | 24.93 | 849 | 592 | 801 | yes |
+| r-57 | 2,135,000 | 1,215,000 | 0 | delete | 3 | 41.75 (34.63-45.85) | 13.82 | 22.04 | 2.87 | 36.91 | 623 | 293 | 855 | yes |
+| r-57 | 2,135,000 | 1,215,000 | 0 | swap | 3 | 28.75 (28.44-33.86) | 13.20 | 12.10 | 3.45 | 28.21 | 851 | 669 | 810 | yes |
+| multi-org-large | 15,001 | 1,494,999 | 1,500,000 | delete | 3 | 26.10 (24.91-26.84) | 6.78 | 17.21 | 1.78 | 23.51 | 612 | 383 | 403 | yes |
+| multi-org-large | 15,001 | 1,494,999 | 1,500,000 | swap | 3 | 25.54 (24.48-28.08) | 6.76 | 12.22 | 6.33 | 24.92 | 809 | 440 | 387 | yes |
+| multi-org-56 | 13,001 | 996,999 | 1,500,000 | delete | 3 | 18.71 (16.31-18.71) | 4.54 | 12.87 | 1.16 | 15.06 | 610 | 260 | 401 | yes |
+| multi-org-56 | 13,001 | 996,999 | 1,500,000 | swap | 3 | 20.12 (20.07-20.98) | 4.48 | 12.00 | 3.58 | 19.56 | 809 | 388 | 386 | yes |
+
+case, path, table rows left, removed, removed/left, write phase s, path cost s (total - read), path cost us/row (left for swap, removed for delete)
+small-large, delete, 5000, 50000, 10.000, 0.351, 0.380, 7.61
+small-large, swap, 5000, 50000, 10.000, 0.042, 0.072, 14.38
+tiny-retained, delete, 306, 149894, 489.850, 1.189, 1.252, 8.35
+tiny-retained, swap, 306, 149894, 489.850, 0.075, 0.141, 459.18
+multi-org, delete, 3010000, 100000, 0.033, 0.716, 0.717, 7.17
+multi-org, swap, 3010000, 100000, 0.033, 25.679, 28.435, 9.45
+large-large, delete, 600000, 2700000, 4.500, 42.342, 49.058, 18.17
+large-large, swap, 600000, 2700000, 4.500, 5.190, 15.817, 26.36
+mid-50, delete, 1100000, 900000, 0.818, 12.796, 14.915, 16.57
+mid-50, swap, 1100000, 900000, 0.818, 6.226, 8.293, 7.54
+mid-75, delete, 1300000, 2700000, 2.077, 47.638, 55.816, 20.67
+mid-75, swap, 1300000, 2700000, 2.077, 8.437, 22.457, 17.27
+large-small, delete, 3030000, 270000, 0.089, 4.527, 4.528, 16.77
+large-small, swap, 3030000, 270000, 0.089, 22.173, 25.009, 8.25
+millions-37, delete, 3180000, 1620000, 0.509, 29.818, 29.818, 18.41
+millions-37, swap, 3180000, 1620000, 0.509, 18.424, 23.189, 7.29
+millions-55, delete, 3360000, 3240000, 0.964, 58.808, 64.825, 20.01
+millions-55, swap, 3360000, 3240000, 0.964, 23.454, 46.408, 13.81
+small-min, delete, 1000, 1200, 1.200, 0.005, 0.006, 4.76
+small-min, swap, 1000, 1200, 1.200, 0.007, 0.017, 17.14
+small-1k, delete, 1000, 2000, 2.000, 0.009, 0.019, 9.66
+small-1k, swap, 1000, 2000, 2.000, 0.008, 0.017, 17.43
+small-45, delete, 50000, 25000, 0.500, 0.161, 0.161, 6.46
+small-45, swap, 50000, 25000, 0.500, 0.236, 0.303, 6.07
+small-90, delete, 50000, 50000, 1.000, 0.355, 0.416, 8.33
+small-90, swap, 50000, 50000, 1.000, 0.250, 0.335, 6.70
+r-25, delete, 2056000, 504000, 0.245, 7.652, 7.653, 15.18
+r-25, swap, 2056000, 504000, 0.245, 11.730, 14.181, 6.90
+r-40, delete, 2095000, 855000, 0.408, 12.420, 12.420, 14.53
+r-40, swap, 2095000, 855000, 0.408, 11.520, 14.286, 6.82
+r-57, delete, 2135000, 1215000, 0.569, 22.037, 24.904, 20.50
+r-57, swap, 2135000, 1215000, 0.569, 12.099, 15.549, 7.28
+multi-org-large, delete, 1515001, 1494999, 0.987, 17.209, 19.050, 12.74
+multi-org-large, swap, 1515001, 1494999, 0.987, 12.222, 18.556, 12.25
+multi-org-56, delete, 1513001, 996999, 0.659, 12.875, 14.034, 14.08
+multi-org-56, swap, 1513001, 996999, 0.659, 12.003, 15.655, 10.35
+
+
+2. Before/after: each binary's own choice, 3 runs each (medians)
+-----------------------------------------------------------------
+
+| case | binary | path chosen | path_retained | runs | whole pass s (min-max) | write phase s | CPU s | peak RSS MB | peak WAL MB | hashes equal |
+|---|---|---|---:|---:|---|---:|---:|---:|---:|---|
+| multi-org | old | swap | - | 3 | 28.45 (28.34-33.01) | 25.27 | 27.78 | 1079 | 771 | yes |
+| multi-org | new | delete | 3,010,000 | 3 | 1.31 (1.24-1.34) | 0.85 | 1.23 | 607 | 8 | yes |
+| millions-37 | old | delete | - | 3 | 46.90 (45.16-47.31) | 27.89 | 43.27 | 625 | 51 | yes |
+| millions-37 | new | swap | 3,180,000 | 3 | 42.56 (40.16-46.80) | 18.46 | 42.18 | 1137 | 972 | yes |
+| large-small | old | delete | - | 3 | 15.72 (15.39-16.69) | 4.34 | 15.53 | 615 | 48 | yes |
+| large-small | new | delete | 3,030,000 | 3 | 15.60 (15.56-16.12) | 4.40 | 15.58 | 612 | 48 | yes |
+| small-large | old | swap | - | 3 | 0.28 (0.28-0.30) | 0.04 | 0.28 | 80 | 0 | yes |
+| small-large | new | swap | 5,000 | 3 | 0.30 (0.28-0.30) | 0.04 | 0.29 | 80 | 0 | yes |
+
+
+3. Raw results (one JSON line per run, fields trimmed)
+-------------------------------------------------------
+
+{"label": "small-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.581, "read_s": 0.227, "write_s": 0.327, "batches": 3, "cpu_s": 0.547, "peak_rss_bytes": 80293888, "wal_peak_bytes": 6081152, "file_bytes_after": 2441216, "bytes_written": 46674828, "sha256": "5309f813a74a18fc", "loadavg_after": "6.17"}
+{"label": "small-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.313, "read_s": 0.242, "write_s": 0.042, "batches": 1, "cpu_s": 0.305, "peak_rss_bytes": 79482880, "wal_peak_bytes": 3205392, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "5309f813a74a18fc", "loadavg_after": "6.17"}
+{"label": "small-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.297, "read_s": 0.225, "write_s": 0.042, "batches": 1, "cpu_s": 0.288, "peak_rss_bytes": 79941632, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "5309f813a74a18fc", "loadavg_after": "6.17"}
+{"label": "small-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.607, "read_s": 0.227, "write_s": 0.351, "batches": 3, "cpu_s": 0.568, "peak_rss_bytes": 80916480, "wal_peak_bytes": 6081152, "file_bytes_after": 2441216, "bytes_written": 46674828, "sha256": "5309f813a74a18fc", "loadavg_after": "6.17"}
+{"label": "small-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.649, "read_s": 0.243, "write_s": 0.374, "batches": 3, "cpu_s": 0.572, "peak_rss_bytes": 80261120, "wal_peak_bytes": 6081152, "file_bytes_after": 2441216, "bytes_written": 46674828, "sha256": "5309f813a74a18fc", "loadavg_after": "6.17"}
+{"label": "small-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.321, "read_s": 0.234, "write_s": 0.049, "batches": 1, "cpu_s": 0.304, "peak_rss_bytes": 79867904, "wal_peak_bytes": 3205392, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "5309f813a74a18fc", "loadavg_after": "6.17"}
+{"label": "tiny-retained", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 150200, "pruned": 149894, "table_rows_after": 306, "took_s": 2.27, "read_s": 0.64, "write_s": 1.57, "batches": 8, "cpu_s": 1.936, "peak_rss_bytes": 163807232, "wal_peak_bytes": 9418352, "file_bytes_after": 409600, "bytes_written": 173760780, "sha256": "b5ee5b60546d656a", "loadavg_after": "6.64"}
+{"label": "tiny-retained", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 150200, "pruned": 149894, "table_rows_after": 306, "took_s": 0.813, "read_s": 0.67, "write_s": 0.075, "batches": 1, "cpu_s": 0.807, "peak_rss_bytes": 159559680, "wal_peak_bytes": 407912, "file_bytes_after": 393216, "bytes_written": 924272, "sha256": "b5ee5b60546d656a", "loadavg_after": "6.64"}
+{"label": "tiny-retained", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 150200, "pruned": 149894, "table_rows_after": 306, "took_s": 0.801, "read_s": 0.661, "write_s": 0.074, "batches": 1, "cpu_s": 0.797, "peak_rss_bytes": 159326208, "wal_peak_bytes": 407912, "file_bytes_after": 393216, "bytes_written": 924272, "sha256": "b5ee5b60546d656a", "loadavg_after": "6.64"}
+{"label": "tiny-retained", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 150200, "pruned": 149894, "table_rows_after": 306, "took_s": 1.804, "read_s": 0.65, "write_s": 1.097, "batches": 8, "cpu_s": 1.71, "peak_rss_bytes": 163352576, "wal_peak_bytes": 9418352, "file_bytes_after": 409600, "bytes_written": 173760780, "sha256": "b5ee5b60546d656a", "loadavg_after": "6.35"}
+{"label": "tiny-retained", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 150200, "pruned": 149894, "table_rows_after": 306, "took_s": 1.96, "read_s": 0.708, "write_s": 1.189, "batches": 8, "cpu_s": 1.853, "peak_rss_bytes": 163188736, "wal_peak_bytes": 9418352, "file_bytes_after": 409600, "bytes_written": 173760804, "sha256": "b5ee5b60546d656a", "loadavg_after": "6.35"}
+{"label": "tiny-retained", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 150200, "pruned": 149894, "table_rows_after": 306, "took_s": 0.777, "read_s": 0.637, "write_s": 0.075, "batches": 1, "cpu_s": 0.773, "peak_rss_bytes": 159174656, "wal_peak_bytes": 407912, "file_bytes_after": 393216, "bytes_written": 924272, "sha256": "b5ee5b60546d656a", "loadavg_after": "6.35"}
+{"label": "multi-org", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 1.117, "read_s": 0.449, "write_s": 0.668, "batches": 6, "cpu_s": 1.093, "peak_rss_bytes": 607531008, "wal_peak_bytes": 7926912, "file_bytes_after": 828383232, "bytes_written": 110458304, "sha256": "706d9fbcebbe7786", "loadavg_after": "3.92"}
+{"label": "multi-org", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 28.886, "read_s": 0.451, "write_s": 25.679, "batches": 1, "cpu_s": 27.991, "peak_rss_bytes": 1079021568, "wal_peak_bytes": 771309352, "file_bytes_after": 767160320, "bytes_written": 3156802652, "sha256": "706d9fbcebbe7786", "loadavg_after": "4.19"}
+{"label": "multi-org", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 27.846, "read_s": 0.484, "write_s": 24.673, "batches": 1, "cpu_s": 27.363, "peak_rss_bytes": 1078923264, "wal_peak_bytes": 771309352, "file_bytes_after": 767160320, "bytes_written": 3156802652, "sha256": "706d9fbcebbe7786", "loadavg_after": "3.84"}
+{"label": "multi-org", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 1.154, "read_s": 0.423, "write_s": 0.73, "batches": 6, "cpu_s": 1.086, "peak_rss_bytes": 607096832, "wal_peak_bytes": 7926912, "file_bytes_after": 828383232, "bytes_written": 110458312, "sha256": "706d9fbcebbe7786", "loadavg_after": "3.73"}
+{"label": "multi-org", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 1.178, "read_s": 0.461, "write_s": 0.716, "batches": 6, "cpu_s": 1.113, "peak_rss_bytes": 607870976, "wal_peak_bytes": 7926912, "file_bytes_after": 828383232, "bytes_written": 110458296, "sha256": "706d9fbcebbe7786", "loadavg_after": "3.62"}
+{"label": "multi-org", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 33.663, "read_s": 0.425, "write_s": 28.424, "batches": 1, "cpu_s": 26.461, "peak_rss_bytes": 1079242752, "wal_peak_bytes": 771309352, "file_bytes_after": 767160320, "bytes_written": 3156802652, "sha256": "706d9fbcebbe7786", "loadavg_after": "3.10"}
+{"label": "large-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 2700000, "table_rows_after": 600000, "took_s": 67.104, "read_s": 17.116, "write_s": 43.277, "batches": 151, "cpu_s": 58.846, "peak_rss_bytes": 631201792, "wal_peak_bytes": 479094232, "file_bytes_after": 203333632, "bytes_written": 14399550822, "sha256": "521c015c6376312e", "loadavg_after": "2.83"}
+{"label": "large-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3300000, "pruned": 2700000, "table_rows_after": 600000, "took_s": 32.63, "read_s": 17.329, "write_s": 5.084, "batches": 1, "cpu_s": 32.61, "peak_rss_bytes": 640962560, "wal_peak_bytes": 577648752, "file_bytes_after": 182132736, "bytes_written": 2188941626, "sha256": "521c015c6376312e", "loadavg_after": "3.15"}
+{"label": "large-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3300000, "pruned": 2700000, "table_rows_after": 600000, "took_s": 32.889, "read_s": 17.072, "write_s": 5.813, "batches": 1, "cpu_s": 32.223, "peak_rss_bytes": 639795200, "wal_peak_bytes": 577648752, "file_bytes_after": 182132736, "bytes_written": 2188990798, "sha256": "521c015c6376312e", "loadavg_after": "2.93"}
+{"label": "large-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 2700000, "table_rows_after": 600000, "took_s": 66.345, "read_s": 17.287, "write_s": 42.342, "batches": 151, "cpu_s": 58.735, "peak_rss_bytes": 630525952, "wal_peak_bytes": 479094232, "file_bytes_after": 203333632, "bytes_written": 14399550806, "sha256": "521c015c6376312e", "loadavg_after": "3.07"}
+{"label": "large-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 2700000, "table_rows_after": 600000, "took_s": 65.213, "read_s": 17.512, "write_s": 40.879, "batches": 151, "cpu_s": 59.666, "peak_rss_bytes": 631816192, "wal_peak_bytes": 479094232, "file_bytes_after": 203333632, "bytes_written": 14399550790, "sha256": "521c015c6376312e", "loadavg_after": "3.57"}
+{"label": "large-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3300000, "pruned": 2700000, "table_rows_after": 600000, "took_s": 33.834, "read_s": 17.518, "write_s": 5.19, "batches": 1, "cpu_s": 32.656, "peak_rss_bytes": 637009920, "wal_peak_bytes": 577648752, "file_bytes_after": 182132736, "bytes_written": 2189040070, "sha256": "521c015c6376312e", "loadavg_after": "3.27"}
+{"label": "mid-50", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2000000, "pruned": 900000, "table_rows_after": 1100000, "took_s": 21.14, "read_s": 8.422, "write_s": 11.746, "batches": 51, "cpu_s": 20.149, "peak_rss_bytes": 615116800, "wal_peak_bytes": 216477192, "file_bytes_after": 439717888, "bytes_written": 4245272357, "sha256": "9894c10f104e0af4", "loadavg_after": "3.10"}
+{"label": "mid-50", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2000000, "pruned": 900000, "table_rows_after": 1100000, "took_s": 17.407, "read_s": 8.647, "write_s": 6.055, "batches": 1, "cpu_s": 16.199, "peak_rss_bytes": 697839616, "wal_peak_bytes": 379122432, "file_bytes_after": 411742208, "bytes_written": 1635703841, "sha256": "9894c10f104e0af4", "loadavg_after": "3.10"}
+{"label": "mid-50", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2000000, "pruned": 900000, "table_rows_after": 1100000, "took_s": 16.878, "read_s": 8.585, "write_s": 6.31, "batches": 1, "cpu_s": 16.523, "peak_rss_bytes": 698753024, "wal_peak_bytes": 379122432, "file_bytes_after": 411742208, "bytes_written": 1635736641, "sha256": "9894c10f104e0af4", "loadavg_after": "3.35"}
+{"label": "mid-50", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2000000, "pruned": 900000, "table_rows_after": 1100000, "took_s": 24.453, "read_s": 8.593, "write_s": 14.92, "batches": 51, "cpu_s": 20.381, "peak_rss_bytes": 616316928, "wal_peak_bytes": 216477192, "file_bytes_after": 439717888, "bytes_written": 4245272493, "sha256": "9894c10f104e0af4", "loadavg_after": "3.52"}
+{"label": "mid-50", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2000000, "pruned": 900000, "table_rows_after": 1100000, "took_s": 23.398, "read_s": 8.483, "write_s": 12.796, "batches": 51, "cpu_s": 20.156, "peak_rss_bytes": 615034880, "wal_peak_bytes": 216477192, "file_bytes_after": 439717888, "bytes_written": 4245272341, "sha256": "9894c10f104e0af4", "loadavg_after": "3.37"}
+{"label": "mid-50", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2000000, "pruned": 900000, "table_rows_after": 1100000, "took_s": 16.658, "read_s": 8.537, "write_s": 6.226, "batches": 1, "cpu_s": 16.392, "peak_rss_bytes": 698200064, "wal_peak_bytes": 379122432, "file_bytes_after": 411742208, "bytes_written": 1635720225, "sha256": "9894c10f104e0af4", "loadavg_after": "3.61"}
+{"label": "mid-75", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 4000000, "pruned": 2700000, "table_rows_after": 1300000, "took_s": 71.144, "read_s": 19.05, "write_s": 44.379, "batches": 151, "cpu_s": 64.609, "peak_rss_bytes": 633737216, "wal_peak_bytes": 474862992, "file_bytes_after": 493989888, "bytes_written": 17153467370, "sha256": "82170192f282e083", "loadavg_after": "3.14"}
+{"label": "mid-75", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 4000000, "pruned": 2700000, "table_rows_after": 1300000, "took_s": 40.31, "read_s": 19.503, "write_s": 8.437, "batches": 1, "cpu_s": 40.116, "peak_rss_bytes": 718954496, "wal_peak_bytes": 710848352, "file_bytes_after": 455630848, "bytes_written": 3062443070, "sha256": "82170192f282e083", "loadavg_after": "2.50"}
+{"label": "mid-75", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 4000000, "pruned": 2700000, "table_rows_after": 1300000, "took_s": 41.641, "read_s": 19.184, "write_s": 8.375, "batches": 1, "cpu_s": 39.682, "peak_rss_bytes": 717598720, "wal_peak_bytes": 710848352, "file_bytes_after": 455630848, "bytes_written": 3062422554, "sha256": "82170192f282e083", "loadavg_after": "2.43"}
+{"label": "mid-75", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 4000000, "pruned": 2700000, "table_rows_after": 1300000, "took_s": 77.168, "read_s": 19.56, "write_s": 49.581, "batches": 151, "cpu_s": 65.96, "peak_rss_bytes": 634294272, "wal_peak_bytes": 474862992, "file_bytes_after": 493989888, "bytes_written": 17153467490, "sha256": "82170192f282e083", "loadavg_after": "2.59"}
+{"label": "mid-75", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 4000000, "pruned": 2700000, "table_rows_after": 1300000, "took_s": 75.407, "read_s": 19.591, "write_s": 47.638, "batches": 151, "cpu_s": 66.826, "peak_rss_bytes": 634253312, "wal_peak_bytes": 474862992, "file_bytes_after": 493989888, "bytes_written": 17153467442, "sha256": "82170192f282e083", "loadavg_after": "2.81"}
+{"label": "mid-75", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 4000000, "pruned": 2700000, "table_rows_after": 1300000, "took_s": 45.971, "read_s": 19.707, "write_s": 8.939, "batches": 1, "cpu_s": 45.569, "peak_rss_bytes": 711770112, "wal_peak_bytes": 710848352, "file_bytes_after": 455630848, "bytes_written": 3062808010, "sha256": "82170192f282e083", "loadavg_after": "3.20"}
+{"label": "large-small", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.998, "read_s": 11.364, "write_s": 4.634, "batches": 16, "cpu_s": 15.707, "peak_rss_bytes": 616353792, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011493, "sha256": "d0271b8d88408935", "loadavg_after": "3.36"}
+{"label": "large-small", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 38.814, "read_s": 11.862, "write_s": 22.591, "batches": 1, "cpu_s": 31.454, "peak_rss_bytes": 1151897600, "wal_peak_bytes": 755698672, "file_bytes_after": 1176158208, "bytes_written": 3448931045, "sha256": "d0271b8d88408935", "loadavg_after": "3.44"}
+{"label": "large-small", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 36.241, "read_s": 11.232, "write_s": 22.173, "batches": 1, "cpu_s": 30.127, "peak_rss_bytes": 1158123520, "wal_peak_bytes": 755698672, "file_bytes_after": 1176158208, "bytes_written": 3448931037, "sha256": "d0271b8d88408935", "loadavg_after": "3.21"}
+{"label": "large-small", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.86, "read_s": 11.332, "write_s": 4.527, "batches": 16, "cpu_s": 15.576, "peak_rss_bytes": 613400576, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011469, "sha256": "d0271b8d88408935", "loadavg_after": "2.88"}
+{"label": "large-small", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.433, "read_s": 11.221, "write_s": 4.211, "batches": 16, "cpu_s": 15.372, "peak_rss_bytes": 615473152, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011493, "sha256": "d0271b8d88408935", "loadavg_after": "3.02"}
+{"label": "large-small", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 32.274, "read_s": 11.103, "write_s": 16.908, "batches": 1, "cpu_s": 30.06, "peak_rss_bytes": 1159258112, "wal_peak_bytes": 755698672, "file_bytes_after": 1176158208, "bytes_written": 3448935129, "sha256": "d0271b8d88408935", "loadavg_after": "2.96"}
+{"label": "millions-37", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 48.525, "read_s": 18.706, "write_s": 29.818, "batches": 91, "cpu_s": 43.558, "peak_rss_bytes": 625967104, "wal_peak_bytes": 51409392, "file_bytes_after": 1661157376, "bytes_written": 10165332664, "sha256": "5e29deda52e5e408", "loadavg_after": "2.70"}
+{"label": "millions-37", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 49.888, "read_s": 18.91, "write_s": 18.484, "batches": 1, "cpu_s": 42.257, "peak_rss_bytes": 1138802688, "wal_peak_bytes": 971940992, "file_bytes_after": 1210724352, "bytes_written": 4542109016, "sha256": "5e29deda52e5e408", "loadavg_after": "2.58"}
+{"label": "millions-37", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 42.333, "read_s": 19.144, "write_s": 18.424, "batches": 1, "cpu_s": 41.966, "peak_rss_bytes": 1149210624, "wal_peak_bytes": 971940992, "file_bytes_after": 1210724352, "bytes_written": 4542047528, "sha256": "5e29deda52e5e408", "loadavg_after": "2.63"}
+{"label": "millions-37", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 49.211, "read_s": 18.716, "write_s": 30.495, "batches": 91, "cpu_s": 43.599, "peak_rss_bytes": 624136192, "wal_peak_bytes": 51409392, "file_bytes_after": 1661157376, "bytes_written": 10165332568, "sha256": "5e29deda52e5e408", "loadavg_after": "2.73"}
+{"label": "millions-37", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 45.747, "read_s": 19.151, "write_s": 26.595, "batches": 91, "cpu_s": 44.248, "peak_rss_bytes": 628207616, "wal_peak_bytes": 51409392, "file_bytes_after": 1661157376, "bytes_written": 10165328632, "sha256": "5e29deda52e5e408", "loadavg_after": "2.67"}
+{"label": "millions-37", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 41.279, "read_s": 18.534, "write_s": 17.935, "batches": 1, "cpu_s": 40.68, "peak_rss_bytes": 1143529472, "wal_peak_bytes": 971940992, "file_bytes_after": 1210724352, "bytes_written": 4542055720, "sha256": "5e29deda52e5e408", "loadavg_after": "2.80"}
+{"label": "millions-55", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 6600000, "pruned": 3240000, "table_rows_after": 3360000, "took_s": 95.665, "read_s": 28.136, "write_s": 62.749, "batches": 181, "cpu_s": 82.248, "peak_rss_bytes": 640270336, "wal_peak_bytes": 788279632, "file_bytes_after": 1341956096, "bytes_written": 22646003585, "sha256": "d19b5fec58b78a89", "loadavg_after": "3.31"}
+{"label": "millions-55", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 6600000, "pruned": 3240000, "table_rows_after": 3360000, "took_s": 79.359, "read_s": 28.656, "write_s": 27.734, "batches": 1, "cpu_s": 66.786, "peak_rss_bytes": 1149444096, "wal_peak_bytes": 1247383592, "file_bytes_after": 1249980416, "bytes_written": 6096019853, "sha256": "d19b5fec58b78a89", "loadavg_after": "2.77"}
+{"label": "millions-55", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 6600000, "pruned": 3240000, "table_rows_after": 3360000, "took_s": 69.786, "read_s": 29.089, "write_s": 21.248, "batches": 1, "cpu_s": 66.054, "peak_rss_bytes": 1152565248, "wal_peak_bytes": 1247383592, "file_bytes_after": 1249980416, "bytes_written": 6096171545, "sha256": "d19b5fec58b78a89", "loadavg_after": "3.17"}
+{"label": "millions-55", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 6600000, "pruned": 3240000, "table_rows_after": 3360000, "took_s": 92.294, "read_s": 28.91, "write_s": 58.808, "batches": 181, "cpu_s": 82.359, "peak_rss_bytes": 639676416, "wal_peak_bytes": 788279632, "file_bytes_after": 1341956096, "bytes_written": 22646003721, "sha256": "d19b5fec58b78a89", "loadavg_after": "2.47"}
+{"label": "millions-55", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 6600000, "pruned": 3240000, "table_rows_after": 3360000, "took_s": 93.642, "read_s": 28.817, "write_s": 56.012, "batches": 181, "cpu_s": 82.488, "peak_rss_bytes": 646328320, "wal_peak_bytes": 788279632, "file_bytes_after": 1341956096, "bytes_written": 22646003601, "sha256": "d19b5fec58b78a89", "loadavg_after": "2.61"}
+{"label": "millions-55", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 6600000, "pruned": 3240000, "table_rows_after": 3360000, "took_s": 74.95, "read_s": 28.542, "write_s": 23.454, "batches": 1, "cpu_s": 66.539, "peak_rss_bytes": 1152442368, "wal_peak_bytes": 1247383592, "file_bytes_after": 1249980416, "bytes_written": 6094839157, "sha256": "d19b5fec58b78a89", "loadavg_after": "3.15"}
+{"label": "small-min", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2200, "pruned": 1200, "table_rows_after": 1000, "took_s": 0.014, "read_s": 0.008, "write_s": 0.005, "batches": 1, "cpu_s": 0.014, "peak_rss_bytes": 20971520, "wal_peak_bytes": 4152, "file_bytes_after": 983040, "bytes_written": 813800, "sha256": "1bd33532a087bca6", "loadavg_after": "2.81"}
+{"label": "small-min", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2200, "pruned": 1200, "table_rows_after": 1000, "took_s": 0.025, "read_s": 0.008, "write_s": 0.007, "batches": 1, "cpu_s": 0.019, "peak_rss_bytes": 20803584, "wal_peak_bytes": 4152, "file_bytes_after": 688128, "bytes_written": 1507596, "sha256": "1bd33532a087bca6", "loadavg_after": "2.81"}
+{"label": "small-min", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2200, "pruned": 1200, "table_rows_after": 1000, "took_s": 0.025, "read_s": 0.008, "write_s": 0.007, "batches": 1, "cpu_s": 0.018, "peak_rss_bytes": 23392256, "wal_peak_bytes": 4152, "file_bytes_after": 688128, "bytes_written": 1507596, "sha256": "1bd33532a087bca6", "loadavg_after": "2.81"}
+{"label": "small-min", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2200, "pruned": 1200, "table_rows_after": 1000, "took_s": 0.014, "read_s": 0.008, "write_s": 0.005, "batches": 1, "cpu_s": 0.014, "peak_rss_bytes": 19701760, "wal_peak_bytes": 4152, "file_bytes_after": 983040, "bytes_written": 813800, "sha256": "1bd33532a087bca6", "loadavg_after": "2.81"}
+{"label": "small-min", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2200, "pruned": 1200, "table_rows_after": 1000, "took_s": 0.014, "read_s": 0.008, "write_s": 0.005, "batches": 1, "cpu_s": 0.014, "peak_rss_bytes": 20594688, "wal_peak_bytes": 4152, "file_bytes_after": 983040, "bytes_written": 813800, "sha256": "1bd33532a087bca6", "loadavg_after": "2.81"}
+{"label": "small-min", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2200, "pruned": 1200, "table_rows_after": 1000, "took_s": 0.025, "read_s": 0.008, "write_s": 0.007, "batches": 1, "cpu_s": 0.018, "peak_rss_bytes": 18849792, "wal_peak_bytes": 4152, "file_bytes_after": 688128, "bytes_written": 1507596, "sha256": "1bd33532a087bca6", "loadavg_after": "2.81"}
+{"label": "small-1k", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3000, "pruned": 2000, "table_rows_after": 1000, "took_s": 0.035, "read_s": 0.014, "write_s": 0.011, "batches": 1, "cpu_s": 0.028, "peak_rss_bytes": 19951616, "wal_peak_bytes": 4152, "file_bytes_after": 733184, "bytes_written": 2136524, "sha256": "33fd6ceb856aaaf5", "loadavg_after": "2.81"}
+{"label": "small-1k", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3000, "pruned": 2000, "table_rows_after": 1000, "took_s": 0.029, "read_s": 0.012, "write_s": 0.008, "batches": 1, "cpu_s": 0.022, "peak_rss_bytes": 22024192, "wal_peak_bytes": 4152, "file_bytes_after": 688128, "bytes_written": 1507596, "sha256": "33fd6ceb856aaaf5", "loadavg_after": "2.81"}
+{"label": "small-1k", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3000, "pruned": 2000, "table_rows_after": 1000, "took_s": 0.029, "read_s": 0.011, "write_s": 0.007, "batches": 1, "cpu_s": 0.022, "peak_rss_bytes": 22487040, "wal_peak_bytes": 4152, "file_bytes_after": 688128, "bytes_written": 1507596, "sha256": "33fd6ceb856aaaf5", "loadavg_after": "2.81"}
+{"label": "small-1k", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3000, "pruned": 2000, "table_rows_after": 1000, "took_s": 0.03, "read_s": 0.011, "write_s": 0.009, "batches": 1, "cpu_s": 0.023, "peak_rss_bytes": 22253568, "wal_peak_bytes": 4152, "file_bytes_after": 733184, "bytes_written": 2136524, "sha256": "33fd6ceb856aaaf5", "loadavg_after": "2.81"}
+{"label": "small-1k", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3000, "pruned": 2000, "table_rows_after": 1000, "took_s": 0.031, "read_s": 0.012, "write_s": 0.009, "batches": 1, "cpu_s": 0.024, "peak_rss_bytes": 20451328, "wal_peak_bytes": 4152, "file_bytes_after": 733184, "bytes_written": 2136524, "sha256": "33fd6ceb856aaaf5", "loadavg_after": "2.81"}
+{"label": "small-1k", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3000, "pruned": 2000, "table_rows_after": 1000, "took_s": 0.029, "read_s": 0.011, "write_s": 0.008, "batches": 1, "cpu_s": 0.022, "peak_rss_bytes": 23601152, "wal_peak_bytes": 4152, "file_bytes_after": 688128, "bytes_written": 1507596, "sha256": "33fd6ceb856aaaf5", "loadavg_after": "2.81"}
+{"label": "small-45", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 75000, "pruned": 25000, "table_rows_after": 50000, "took_s": 0.403, "read_s": 0.226, "write_s": 0.175, "batches": 2, "cpu_s": 0.392, "peak_rss_bytes": 81629184, "wal_peak_bytes": 6896912, "file_bytes_after": 26402816, "bytes_written": 27468420, "sha256": "50f828bc293162d8", "loadavg_after": "2.81"}
+{"label": "small-45", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 75000, "pruned": 25000, "table_rows_after": 50000, "took_s": 0.548, "read_s": 0.239, "write_s": 0.243, "batches": 1, "cpu_s": 0.516, "peak_rss_bytes": 103124992, "wal_peak_bytes": 12458912, "file_bytes_after": 19603456, "bytes_written": 59385000, "sha256": "50f828bc293162d8", "loadavg_after": "2.81"}
+{"label": "small-45", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 75000, "pruned": 25000, "table_rows_after": 50000, "took_s": 0.527, "read_s": 0.227, "write_s": 0.235, "batches": 1, "cpu_s": 0.495, "peak_rss_bytes": 104026112, "wal_peak_bytes": 15141032, "file_bytes_after": 19603456, "bytes_written": 59385000, "sha256": "50f828bc293162d8", "loadavg_after": "2.82"}
+{"label": "small-45", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 75000, "pruned": 25000, "table_rows_after": 50000, "took_s": 0.386, "read_s": 0.225, "write_s": 0.16, "batches": 2, "cpu_s": 0.376, "peak_rss_bytes": 80576512, "wal_peak_bytes": 6896912, "file_bytes_after": 26402816, "bytes_written": 27468420, "sha256": "50f828bc293162d8", "loadavg_after": "2.82"}
+{"label": "small-45", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 75000, "pruned": 25000, "table_rows_after": 50000, "took_s": 0.389, "read_s": 0.228, "write_s": 0.161, "batches": 2, "cpu_s": 0.38, "peak_rss_bytes": 83554304, "wal_peak_bytes": 6896912, "file_bytes_after": 26402816, "bytes_written": 27468420, "sha256": "50f828bc293162d8", "loadavg_after": "2.82"}
+{"label": "small-45", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 75000, "pruned": 25000, "table_rows_after": 50000, "took_s": 0.53, "read_s": 0.227, "write_s": 0.236, "batches": 1, "cpu_s": 0.497, "peak_rss_bytes": 103731200, "wal_peak_bytes": 15141032, "file_bytes_after": 19603456, "bytes_written": 59385000, "sha256": "50f828bc293162d8", "loadavg_after": "2.82"}
+{"label": "small-90", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 100000, "pruned": 50000, "table_rows_after": 50000, "took_s": 0.764, "read_s": 0.346, "write_s": 0.36, "batches": 3, "cpu_s": 0.713, "peak_rss_bytes": 114704384, "wal_peak_bytes": 11902712, "file_bytes_after": 21000192, "bytes_written": 82955572, "sha256": "46c7808b869037cb", "loadavg_after": "2.82"}
+{"label": "small-90", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 100000, "pruned": 50000, "table_rows_after": 50000, "took_s": 0.667, "read_s": 0.33, "write_s": 0.255, "batches": 1, "cpu_s": 0.63, "peak_rss_bytes": 134946816, "wal_peak_bytes": 17901432, "file_bytes_after": 19644416, "bytes_written": 65066252, "sha256": "46c7808b869037cb", "loadavg_after": "2.68"}
+{"label": "small-90", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 100000, "pruned": 50000, "table_rows_after": 50000, "took_s": 0.665, "read_s": 0.33, "write_s": 0.249, "batches": 1, "cpu_s": 0.626, "peak_rss_bytes": 137383936, "wal_peak_bytes": 17901432, "file_bytes_after": 19644416, "bytes_written": 65066252, "sha256": "46c7808b869037cb", "loadavg_after": "2.68"}
+{"label": "small-90", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 100000, "pruned": 50000, "table_rows_after": 50000, "took_s": 0.744, "read_s": 0.327, "write_s": 0.355, "batches": 3, "cpu_s": 0.683, "peak_rss_bytes": 110632960, "wal_peak_bytes": 7795072, "file_bytes_after": 21000192, "bytes_written": 82955564, "sha256": "46c7808b869037cb", "loadavg_after": "2.68"}
+{"label": "small-90", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 100000, "pruned": 50000, "table_rows_after": 50000, "took_s": 0.735, "read_s": 0.341, "write_s": 0.336, "batches": 3, "cpu_s": 0.684, "peak_rss_bytes": 112144384, "wal_peak_bytes": 11041632, "file_bytes_after": 21000192, "bytes_written": 82955564, "sha256": "46c7808b869037cb", "loadavg_after": "2.68"}
+{"label": "small-90", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 100000, "pruned": 50000, "table_rows_after": 50000, "took_s": 0.658, "read_s": 0.329, "write_s": 0.25, "batches": 1, "cpu_s": 0.627, "peak_rss_bytes": 135610368, "wal_peak_bytes": 17901432, "file_bytes_after": 19644416, "bytes_written": 65066252, "sha256": "46c7808b869037cb", "loadavg_after": "2.68"}
+{"label": "r-25", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2560000, "pruned": 504000, "table_rows_after": 2056000, "took_s": 16.453, "read_s": 9.371, "write_s": 7.082, "batches": 29, "cpu_s": 16.094, "peak_rss_bytes": 615546880, "wal_peak_bytes": 43095232, "file_bytes_after": 942452736, "bytes_written": 2583162777, "sha256": "5d64a0b654add192", "loadavg_after": "2.56"}
+{"label": "r-25", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2560000, "pruned": 504000, "table_rows_after": 2056000, "took_s": 26.824, "read_s": 9.227, "write_s": 12.785, "batches": 1, "cpu_s": 22.176, "peak_rss_bytes": 846610432, "wal_peak_bytes": 511658712, "file_bytes_after": 791744512, "bytes_written": 2560676761, "sha256": "5d64a0b654add192", "loadavg_after": "2.70"}
+{"label": "r-25", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2560000, "pruned": 504000, "table_rows_after": 2056000, "took_s": 23.246, "read_s": 9.351, "write_s": 11.73, "batches": 1, "cpu_s": 22.774, "peak_rss_bytes": 848379904, "wal_peak_bytes": 511658712, "file_bytes_after": 791744512, "bytes_written": 2560668585, "sha256": "5d64a0b654add192", "loadavg_after": "3.03"}
+{"label": "r-25", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2560000, "pruned": 504000, "table_rows_after": 2056000, "took_s": 16.936, "read_s": 9.015, "write_s": 7.92, "batches": 29, "cpu_s": 15.748, "peak_rss_bytes": 617885696, "wal_peak_bytes": 43095232, "file_bytes_after": 942452736, "bytes_written": 2583162777, "sha256": "5d64a0b654add192", "loadavg_after": "3.87"}
+{"label": "r-25", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2560000, "pruned": 504000, "table_rows_after": 2056000, "took_s": 18.278, "read_s": 10.625, "write_s": 7.652, "batches": 29, "cpu_s": 17.609, "peak_rss_bytes": 612843520, "wal_peak_bytes": 43095232, "file_bytes_after": 942452736, "bytes_written": 2583162801, "sha256": "5d64a0b654add192", "loadavg_after": "4.47"}
+{"label": "r-25", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2560000, "pruned": 504000, "table_rows_after": 2056000, "took_s": 23.183, "read_s": 9.001, "write_s": 11.299, "batches": 1, "cpu_s": 21.946, "peak_rss_bytes": 847470592, "wal_peak_bytes": 511658712, "file_bytes_after": 791744512, "bytes_written": 2560676753, "sha256": "5d64a0b654add192", "loadavg_after": "3.55"}
+{"label": "r-40", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2950000, "pruned": 855000, "table_rows_after": 2095000, "took_s": 23.879, "read_s": 11.423, "write_s": 12.455, "batches": 48, "cpu_s": 22.838, "peak_rss_bytes": 616845312, "wal_peak_bytes": 46502472, "file_bytes_after": 1042780160, "bytes_written": 4631188985, "sha256": "e3b1410f0fbaf1aa", "loadavg_after": "3.91"}
+{"label": "r-40", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2950000, "pruned": 855000, "table_rows_after": 2095000, "took_s": 26.369, "read_s": 11.487, "write_s": 11.552, "batches": 1, "cpu_s": 25.299, "peak_rss_bytes": 850698240, "wal_peak_bytes": 592109952, "file_bytes_after": 801103872, "bytes_written": 2847634405, "sha256": "e3b1410f0fbaf1aa", "loadavg_after": "3.84"}
+{"label": "r-40", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2950000, "pruned": 855000, "table_rows_after": 2095000, "took_s": 25.416, "read_s": 11.179, "write_s": 11.52, "batches": 1, "cpu_s": 24.929, "peak_rss_bytes": 848596992, "wal_peak_bytes": 592109952, "file_bytes_after": 801103872, "bytes_written": 2847622073, "sha256": "e3b1410f0fbaf1aa", "loadavg_after": "3.50"}
+{"label": "r-40", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2950000, "pruned": 855000, "table_rows_after": 2095000, "took_s": 23.461, "read_s": 11.041, "write_s": 12.42, "batches": 48, "cpu_s": 22.651, "peak_rss_bytes": 618926080, "wal_peak_bytes": 46502472, "file_bytes_after": 1042780160, "bytes_written": 4631188953, "sha256": "e3b1410f0fbaf1aa", "loadavg_after": "3.16"}
+{"label": "r-40", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 2950000, "pruned": 855000, "table_rows_after": 2095000, "took_s": 23.538, "read_s": 11.17, "write_s": 12.367, "batches": 48, "cpu_s": 22.775, "peak_rss_bytes": 616878080, "wal_peak_bytes": 46502472, "file_bytes_after": 1042780160, "bytes_written": 4631188993, "sha256": "e3b1410f0fbaf1aa", "loadavg_after": "2.84"}
+{"label": "r-40", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 2950000, "pruned": 855000, "table_rows_after": 2095000, "took_s": 25.308, "read_s": 11.022, "write_s": 11.518, "batches": 1, "cpu_s": 24.811, "peak_rss_bytes": 819179520, "wal_peak_bytes": 592109952, "file_bytes_after": 801103872, "bytes_written": 2847654937, "sha256": "e3b1410f0fbaf1aa", "loadavg_after": "2.97"}
+{"label": "r-57", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3350000, "pruned": 1215000, "table_rows_after": 2135000, "took_s": 34.626, "read_s": 13.315, "write_s": 18.324, "batches": 68, "cpu_s": 31.448, "peak_rss_bytes": 623403008, "wal_peak_bytes": 293261632, "file_bytes_after": 854503424, "bytes_written": 7581089125, "sha256": "b5b5f2d55cccc71c", "loadavg_after": "3.08"}
+{"label": "r-57", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3350000, "pruned": 1215000, "table_rows_after": 2135000, "took_s": 28.748, "read_s": 13.199, "write_s": 12.099, "batches": 1, "cpu_s": 28.208, "peak_rss_bytes": 851025920, "wal_peak_bytes": 669256952, "file_bytes_after": 810070016, "bytes_written": 3102600401, "sha256": "b5b5f2d55cccc71c", "loadavg_after": "3.10"}
+{"label": "r-57", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3350000, "pruned": 1215000, "table_rows_after": 2135000, "took_s": 28.441, "read_s": 13.155, "write_s": 11.995, "batches": 1, "cpu_s": 27.953, "peak_rss_bytes": 851271680, "wal_peak_bytes": 669256952, "file_bytes_after": 810070016, "bytes_written": 3102571701, "sha256": "b5b5f2d55cccc71c", "loadavg_after": "2.90"}
+{"label": "r-57", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3350000, "pruned": 1215000, "table_rows_after": 2135000, "took_s": 41.748, "read_s": 16.844, "write_s": 22.037, "batches": 68, "cpu_s": 36.905, "peak_rss_bytes": 626147328, "wal_peak_bytes": 293261632, "file_bytes_after": 854503424, "bytes_written": 7581089245, "sha256": "b5b5f2d55cccc71c", "loadavg_after": "9.40"}
+{"label": "r-57", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 3350000, "pruned": 1215000, "table_rows_after": 2135000, "took_s": 45.855, "read_s": 13.819, "write_s": 29.735, "batches": 68, "cpu_s": 39.955, "peak_rss_bytes": 622936064, "wal_peak_bytes": 293261632, "file_bytes_after": 854503424, "bytes_written": 7581089157, "sha256": "b5b5f2d55cccc71c", "loadavg_after": "21.82"}
+{"label": "r-57", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 3350000, "pruned": 1215000, "table_rows_after": 2135000, "took_s": 33.864, "read_s": 15.797, "write_s": 14.36, "batches": 1, "cpu_s": 33.308, "peak_rss_bytes": 851623936, "wal_peak_bytes": 669256952, "file_bytes_after": 810070016, "bytes_written": 3102596277, "sha256": "b5b5f2d55cccc71c", "loadavg_after": "16.19"}
+{"label": "multi-org-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 1510000, "pruned": 1494999, "table_rows_after": 1515001, "took_s": 26.102, "read_s": 7.052, "write_s": 17.209, "batches": 75, "cpu_s": 24.651, "peak_rss_bytes": 612605952, "wal_peak_bytes": 382962272, "file_bytes_after": 402919424, "bytes_written": 5543887507, "sha256": "9ba2bb2e2eee541c", "loadavg_after": "7.67"}
+{"label": "multi-org-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 1510000, "pruned": 1494999, "table_rows_after": 1515001, "took_s": 28.079, "read_s": 6.763, "write_s": 13.525, "batches": 1, "cpu_s": 24.923, "peak_rss_bytes": 808980480, "wal_peak_bytes": 440411552, "file_bytes_after": 387379200, "bytes_written": 2098225263, "sha256": "9ba2bb2e2eee541c", "loadavg_after": "6.54"}
+{"label": "multi-org-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 1510000, "pruned": 1494999, "table_rows_after": 1515001, "took_s": 24.475, "read_s": 6.685, "write_s": 11.567, "batches": 1, "cpu_s": 24.556, "peak_rss_bytes": 809021440, "wal_peak_bytes": 440411552, "file_bytes_after": 387379200, "bytes_written": 2098225231, "sha256": "9ba2bb2e2eee541c", "loadavg_after": "6.07"}
+{"label": "multi-org-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 1510000, "pruned": 1494999, "table_rows_after": 1515001, "took_s": 24.915, "read_s": 6.779, "write_s": 16.352, "batches": 75, "cpu_s": 23.371, "peak_rss_bytes": 611688448, "wal_peak_bytes": 382962272, "file_bytes_after": 402919424, "bytes_written": 5543887499, "sha256": "9ba2bb2e2eee541c", "loadavg_after": "5.44"}
+{"label": "multi-org-large", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 1510000, "pruned": 1494999, "table_rows_after": 1515001, "took_s": 26.837, "read_s": 6.612, "write_s": 18.613, "batches": 75, "cpu_s": 23.514, "peak_rss_bytes": 611823616, "wal_peak_bytes": 382962272, "file_bytes_after": 402919424, "bytes_written": 5543887603, "sha256": "9ba2bb2e2eee541c", "loadavg_after": "4.79"}
+{"label": "multi-org-large", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 1510000, "pruned": 1494999, "table_rows_after": 1515001, "took_s": 25.541, "read_s": 6.985, "write_s": 12.222, "batches": 1, "cpu_s": 25.051, "peak_rss_bytes": 809496576, "wal_peak_bytes": 440411552, "file_bytes_after": 387379200, "bytes_written": 2098225231, "sha256": "9ba2bb2e2eee541c", "loadavg_after": "5.01"}
+{"label": "multi-org-56", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 1010000, "pruned": 996999, "table_rows_after": 1513001, "took_s": 18.71, "read_s": 4.676, "write_s": 12.875, "batches": 50, "cpu_s": 15.204, "peak_rss_bytes": 610127872, "wal_peak_bytes": 259675392, "file_bytes_after": 401137664, "bytes_written": 3184351515, "sha256": "624076a73634c81d", "loadavg_after": "2.77"}
+{"label": "multi-org-56", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 1010000, "pruned": 996999, "table_rows_after": 1513001, "took_s": 20.068, "read_s": 4.413, "write_s": 12.075, "batches": 1, "cpu_s": 19.797, "peak_rss_bytes": 810012672, "wal_peak_bytes": 387708512, "file_bytes_after": 385888256, "bytes_written": 1935743195, "sha256": "624076a73634c81d", "loadavg_after": "2.74"}
+{"label": "multi-org-56", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 1010000, "pruned": 996999, "table_rows_after": 1513001, "took_s": 20.12, "read_s": 4.548, "write_s": 12.003, "batches": 1, "cpu_s": 19.563, "peak_rss_bytes": 809308160, "wal_peak_bytes": 387708512, "file_bytes_after": 385888256, "bytes_written": 1935743235, "sha256": "624076a73634c81d", "loadavg_after": "2.77"}
+{"label": "multi-org-56", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 1010000, "pruned": 996999, "table_rows_after": 1513001, "took_s": 18.708, "read_s": 4.542, "write_s": 13.199, "batches": 50, "cpu_s": 14.902, "peak_rss_bytes": 609718272, "wal_peak_bytes": 259675392, "file_bytes_after": 401137664, "bytes_written": 3184351563, "sha256": "624076a73634c81d", "loadavg_after": "2.65"}
+{"label": "multi-org-56", "forced_path": "delete", "path": "delete", "path_retained": 0, "before": 1010000, "pruned": 996999, "table_rows_after": 1513001, "took_s": 16.309, "read_s": 4.431, "write_s": 10.665, "batches": 50, "cpu_s": 15.056, "peak_rss_bytes": 610525184, "wal_peak_bytes": 259675392, "file_bytes_after": 401137664, "bytes_written": 3184351507, "sha256": "624076a73634c81d", "loadavg_after": "2.54"}
+{"label": "multi-org-56", "forced_path": "swap", "path": "swap", "path_retained": 0, "before": 1010000, "pruned": 996999, "table_rows_after": 1513001, "took_s": 20.977, "read_s": 4.475, "write_s": 11.915, "batches": 1, "cpu_s": 19.476, "peak_rss_bytes": 809013248, "wal_peak_bytes": 387708512, "file_bytes_after": 385888256, "bytes_written": 1935743227, "sha256": "624076a73634c81d", "loadavg_after": "3.21"}
+{"label": "multi-org/old", "forced_path": "", "path": "swap", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 28.454, "read_s": 0.449, "write_s": 25.265, "batches": 1, "cpu_s": 27.776, "peak_rss_bytes": 1079308288, "wal_peak_bytes": 771074512, "file_bytes_after": 766930944, "bytes_written": 3156254976, "sha256": "4fe1c305c9db8ce3", "loadavg_after": "4.73"}
+{"label": "multi-org/new", "forced_path": "", "path": "delete", "path_retained": 3010000, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 1.243, "read_s": 0.439, "write_s": 0.803, "batches": 6, "cpu_s": 1.177, "peak_rss_bytes": 607113216, "wal_peak_bytes": 7926912, "file_bytes_after": 828063744, "bytes_written": 110421372, "sha256": "4fe1c305c9db8ce3", "loadavg_after": "4.46"}
+{"label": "multi-org/new", "forced_path": "", "path": "delete", "path_retained": 3010000, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 1.34, "read_s": 0.487, "write_s": 0.852, "batches": 6, "cpu_s": 1.277, "peak_rss_bytes": 606715904, "wal_peak_bytes": 7926912, "file_bytes_after": 828063744, "bytes_written": 110421348, "sha256": "4fe1c305c9db8ce3", "loadavg_after": "4.23"}
+{"label": "multi-org/old", "forced_path": "", "path": "swap", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 33.008, "read_s": 0.454, "write_s": 27.017, "batches": 1, "cpu_s": 27.85, "peak_rss_bytes": 1078910976, "wal_peak_bytes": 771074512, "file_bytes_after": 766930944, "bytes_written": 3156254976, "sha256": "4fe1c305c9db8ce3", "loadavg_after": "4.57"}
+{"label": "multi-org/old", "forced_path": "", "path": "swap", "path_retained": 0, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 28.339, "read_s": 0.436, "write_s": 25.2, "batches": 1, "cpu_s": 27.725, "peak_rss_bytes": 1079529472, "wal_peak_bytes": 771074512, "file_bytes_after": 766930944, "bytes_written": 3156254976, "sha256": "4fe1c305c9db8ce3", "loadavg_after": "4.13"}
+{"label": "multi-org/new", "forced_path": "", "path": "delete", "path_retained": 3010000, "before": 110000, "pruned": 100000, "table_rows_after": 3010000, "took_s": 1.308, "read_s": 0.44, "write_s": 0.868, "batches": 6, "cpu_s": 1.233, "peak_rss_bytes": 607408128, "wal_peak_bytes": 7926912, "file_bytes_after": 828063744, "bytes_written": 110421340, "sha256": "4fe1c305c9db8ce3", "loadavg_after": "4.03"}
+{"label": "millions-37/old", "forced_path": "", "path": "delete", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 47.313, "read_s": 19.389, "write_s": 27.924, "batches": 91, "cpu_s": 44.021, "peak_rss_bytes": 624967680, "wal_peak_bytes": 51409392, "file_bytes_after": 1661157376, "bytes_written": 10165328568, "sha256": "2a8dc92bae3d17d1", "loadavg_after": "3.06"}
+{"label": "millions-37/new", "forced_path": "", "path": "swap", "path_retained": 3180000, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 46.798, "read_s": 19.189, "write_s": 18.461, "batches": 1, "cpu_s": 43.235, "peak_rss_bytes": 1136545792, "wal_peak_bytes": 971940992, "file_bytes_after": 1210724352, "bytes_written": 4542145928, "sha256": "2a8dc92bae3d17d1", "loadavg_after": "2.85"}
+{"label": "millions-37/new", "forced_path": "", "path": "swap", "path_retained": 3180000, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 40.155, "read_s": 18.391, "write_s": 17.385, "batches": 1, "cpu_s": 40.057, "peak_rss_bytes": 1135501312, "wal_peak_bytes": 971940992, "file_bytes_after": 1210724352, "bytes_written": 4542063916, "sha256": "2a8dc92bae3d17d1", "loadavg_after": "1.95"}
+{"label": "millions-37/old", "forced_path": "", "path": "delete", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 45.164, "read_s": 18.191, "write_s": 26.972, "batches": 91, "cpu_s": 42.365, "peak_rss_bytes": 623480832, "wal_peak_bytes": 51409392, "file_bytes_after": 1661157376, "bytes_written": 10165332584, "sha256": "2a8dc92bae3d17d1", "loadavg_after": "2.66"}
+{"label": "millions-37/old", "forced_path": "", "path": "delete", "path_retained": 0, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 46.897, "read_s": 19.005, "write_s": 27.892, "batches": 91, "cpu_s": 43.271, "peak_rss_bytes": 625926144, "wal_peak_bytes": 51409392, "file_bytes_after": 1661157376, "bytes_written": 10165328592, "sha256": "2a8dc92bae3d17d1", "loadavg_after": "2.93"}
+{"label": "millions-37/new", "forced_path": "", "path": "swap", "path_retained": 3180000, "before": 4800000, "pruned": 1620000, "table_rows_after": 3180000, "took_s": 42.556, "read_s": 19.269, "write_s": 18.629, "batches": 1, "cpu_s": 42.182, "peak_rss_bytes": 1137410048, "wal_peak_bytes": 971940992, "file_bytes_after": 1210724352, "bytes_written": 4542043400, "sha256": "2a8dc92bae3d17d1", "loadavg_after": "2.82"}
+{"label": "large-small/old", "forced_path": "", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.394, "read_s": 11.087, "write_s": 4.307, "batches": 16, "cpu_s": 15.331, "peak_rss_bytes": 615460864, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011517, "sha256": "2bf268aac1b915d8", "loadavg_after": "3.08"}
+{"label": "large-small/new", "forced_path": "", "path": "delete", "path_retained": 3030000, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.602, "read_s": 11.451, "write_s": 4.151, "batches": 16, "cpu_s": 15.579, "peak_rss_bytes": 613572608, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011533, "sha256": "2bf268aac1b915d8", "loadavg_after": "2.98"}
+{"label": "large-small/new", "forced_path": "", "path": "delete", "path_retained": 3030000, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 16.117, "read_s": 11.666, "write_s": 4.451, "batches": 16, "cpu_s": 16.027, "peak_rss_bytes": 612106240, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011477, "sha256": "2bf268aac1b915d8", "loadavg_after": "3.20"}
+{"label": "large-small/old", "forced_path": "", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.724, "read_s": 11.386, "write_s": 4.337, "batches": 16, "cpu_s": 15.692, "peak_rss_bytes": 616054784, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011493, "sha256": "2bf268aac1b915d8", "loadavg_after": "2.79"}
+{"label": "large-small/old", "forced_path": "", "path": "delete", "path_retained": 0, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 16.691, "read_s": 11.243, "write_s": 5.447, "batches": 16, "cpu_s": 15.526, "peak_rss_bytes": 612683776, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011469, "sha256": "2bf268aac1b915d8", "loadavg_after": "2.95"}
+{"label": "large-small/new", "forced_path": "", "path": "delete", "path_retained": 3030000, "before": 3300000, "pruned": 270000, "table_rows_after": 3030000, "took_s": 15.556, "read_s": 11.157, "write_s": 4.399, "batches": 16, "cpu_s": 15.518, "peak_rss_bytes": 612110336, "wal_peak_bytes": 47993912, "file_bytes_after": 1276448768, "bytes_written": 1745011493, "sha256": "2bf268aac1b915d8", "loadavg_after": "2.69"}
+{"label": "small-large/old", "forced_path": "", "path": "swap", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.283, "read_s": 0.215, "write_s": 0.04, "batches": 1, "cpu_s": 0.276, "peak_rss_bytes": 79433728, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "80c4f8557decc288", "loadavg_after": "2.72"}
+{"label": "small-large/new", "forced_path": "", "path": "swap", "path_retained": 5000, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.295, "read_s": 0.224, "write_s": 0.042, "batches": 1, "cpu_s": 0.288, "peak_rss_bytes": 79441920, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "80c4f8557decc288", "loadavg_after": "2.72"}
+{"label": "small-large/new", "forced_path": "", "path": "swap", "path_retained": 5000, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.284, "read_s": 0.214, "write_s": 0.042, "batches": 1, "cpu_s": 0.276, "peak_rss_bytes": 80052224, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "80c4f8557decc288", "loadavg_after": "2.72"}
+{"label": "small-large/old", "forced_path": "", "path": "swap", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.296, "read_s": 0.228, "write_s": 0.041, "batches": 1, "cpu_s": 0.288, "peak_rss_bytes": 79536128, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "80c4f8557decc288", "loadavg_after": "2.72"}
+{"label": "small-large/old", "forced_path": "", "path": "swap", "path_retained": 0, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.284, "read_s": 0.215, "write_s": 0.041, "batches": 1, "cpu_s": 0.276, "peak_rss_bytes": 79507456, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "80c4f8557decc288", "loadavg_after": "2.72"}
+{"label": "small-large/new", "forced_path": "", "path": "swap", "path_retained": 5000, "before": 55000, "pruned": 50000, "table_rows_after": 5000, "took_s": 0.296, "read_s": 0.225, "write_s": 0.041, "batches": 1, "cpu_s": 0.288, "peak_rss_bytes": 79687680, "wal_peak_bytes": 4152, "file_bytes_after": 2224128, "bytes_written": 5897052, "sha256": "80c4f8557decc288", "loadavg_after": "2.72"}
+
+
+4. Build log (store sizes, build times, uptime before each run)
+----------------------------------------------------------------
+
+== small-large 5000,50000 2027-01-02T05:12:17Z uptime:  21:12:17 up 104 days,  8:18,  3 users,  load average: 6.28, 6.03, 4.82
+    sessionprune_path_scale_test.go:92: built <work>/base/small-large.db: 55000 sessions (retained 5000, removed 50000, other org 0), 1000 changes, 14753792 bytes, in 505ms
+-- small-large run 1 delete uptime:  21:12:18 up 104 days,  8:18,  3 users,  load average: 6.17, 6.02, 4.82
+-- small-large run 1 swap uptime:  21:12:19 up 104 days,  8:18,  3 users,  load average: 6.17, 6.02, 4.82
+-- small-large run 2 swap uptime:  21:12:19 up 104 days,  8:18,  3 users,  load average: 6.17, 6.02, 4.82
+-- small-large run 2 delete uptime:  21:12:19 up 104 days,  8:18,  3 users,  load average: 6.17, 6.02, 4.82
+-- small-large run 3 delete uptime:  21:12:20 up 104 days,  8:18,  3 users,  load average: 6.17, 6.02, 4.82
+-- small-large run 3 swap uptime:  21:12:21 up 104 days,  8:18,  3 users,  load average: 6.17, 6.02, 4.82
+== tiny-retained 200,150000 2027-01-02T05:12:21Z uptime:  21:12:21 up 104 days,  8:19,  3 users,  load average: 6.17, 6.02, 4.82
+    sessionprune_path_scale_test.go:92: built <work>/base/tiny-retained.db: 150200 sessions (retained 200, removed 150000, other org 0), 40 changes, 38383616 bytes, in 1.698s
+-- tiny-retained run 1 delete uptime:  21:12:23 up 104 days,  8:19,  3 users,  load average: 6.64, 6.12, 4.86
+-- tiny-retained run 1 swap uptime:  21:12:25 up 104 days,  8:19,  3 users,  load average: 6.64, 6.12, 4.86
+-- tiny-retained run 2 swap uptime:  21:12:26 up 104 days,  8:19,  3 users,  load average: 6.64, 6.12, 4.86
+-- tiny-retained run 2 delete uptime:  21:12:27 up 104 days,  8:19,  3 users,  load average: 6.64, 6.12, 4.86
+-- tiny-retained run 3 delete uptime:  21:12:29 up 104 days,  8:19,  3 users,  load average: 6.35, 6.06, 4.85
+-- tiny-retained run 3 swap uptime:  21:12:31 up 104 days,  8:19,  3 users,  load average: 6.35, 6.06, 4.85
+== multi-org 10000,100000,3000000 2027-01-02T05:12:32Z uptime:  21:12:32 up 104 days,  8:19,  3 users,  load average: 6.35, 6.06, 4.85
+    sessionprune_path_scale_test.go:92: built <work>/base/multi-org.db: 3110000 sessions (retained 10000, removed 100000, other org 3000000), 2000 changes, 828383232 bytes, in 3m54.138s
+-- multi-org run 1 delete uptime:  21:16:27 up 104 days,  8:23,  3 users,  load average: 4.36, 5.13, 4.73
+-- multi-org run 1 swap uptime:  21:16:38 up 104 days,  8:23,  3 users,  load average: 3.92, 5.01, 4.70
+-- multi-org run 2 swap uptime:  21:17:17 up 104 days,  8:23,  3 users,  load average: 4.19, 4.95, 4.69
+-- multi-org run 2 delete uptime:  21:17:54 up 104 days,  8:24,  3 users,  load average: 3.86, 4.76, 4.64
+-- multi-org run 3 delete uptime:  21:18:05 up 104 days,  8:24,  3 users,  load average: 3.73, 4.70, 4.62
+-- multi-org run 3 swap uptime:  21:18:15 up 104 days,  8:24,  3 users,  load average: 3.62, 4.65, 4.60
+== large-large 300000,3000000 2027-01-02T05:18:57Z uptime:  21:18:57 up 104 days,  8:25,  3 users,  load average: 3.10, 4.37, 4.51
+    sessionprune_path_scale_test.go:92: built <work>/base/large-large.db: 3300000 sessions (retained 300000, removed 3000000, other org 0), 60000 changes, 886882304 bytes, in 27.71s
+-- large-large run 1 delete uptime:  21:19:26 up 104 days,  8:26,  3 users,  load average: 3.06, 4.23, 4.46
+-- large-large run 1 swap uptime:  21:20:37 up 104 days,  8:27,  3 users,  load average: 2.83, 3.89, 4.32
+-- large-large run 2 swap uptime:  21:21:12 up 104 days,  8:27,  3 users,  load average: 3.15, 3.83, 4.28
+-- large-large run 2 delete uptime:  21:21:48 up 104 days,  8:28,  3 users,  load average: 2.93, 3.69, 4.22
+-- large-large run 3 delete uptime:  21:22:57 up 104 days,  8:29,  3 users,  load average: 3.07, 3.60, 4.15
+-- large-large run 3 swap uptime:  21:24:05 up 104 days,  8:30,  3 users,  load average: 3.57, 3.61, 4.11
+== mid-50 1000000,1000000 2027-01-02T05:24:41Z uptime:  21:24:41 up 104 days,  8:31,  3 users,  load average: 3.27, 3.53, 4.06
+    sessionprune_path_scale_test.go:92: built <work>/base/mid-50.db: 2000000 sessions (retained 1000000, removed 1000000, other org 0), 200000 changes, 654987264 bytes, in 19.004s
+-- mid-50 run 1 delete uptime:  21:25:00 up 104 days,  8:31,  3 users,  load average: 2.84, 3.41, 4.01
+-- mid-50 run 1 swap uptime:  21:25:26 up 104 days,  8:32,  3 users,  load average: 3.10, 3.43, 4.00
+-- mid-50 run 2 swap uptime:  21:25:48 up 104 days,  8:32,  3 users,  load average: 3.10, 3.40, 3.98
+-- mid-50 run 2 delete uptime:  21:26:09 up 104 days,  8:32,  3 users,  load average: 3.89, 3.55, 4.01
+-- mid-50 run 3 delete uptime:  21:26:38 up 104 days,  8:33,  3 users,  load average: 3.52, 3.49, 3.98
+-- mid-50 run 3 swap uptime:  21:27:05 up 104 days,  8:33,  3 users,  load average: 3.37, 3.47, 3.96
+== mid-75 1000000,3000000 2027-01-02T05:27:25Z uptime:  21:27:25 up 104 days,  8:34,  3 users,  load average: 3.61, 3.52, 3.97
+    sessionprune_path_scale_test.go:92: built <work>/base/mid-75.db: 4000000 sessions (retained 1000000, removed 3000000, other org 0), 200000 changes, 1167577088 bytes, in 35.416s
+-- mid-75 run 1 delete uptime:  21:28:02 up 104 days,  8:34,  3 users,  load average: 3.00, 3.38, 3.90
+-- mid-75 run 1 swap uptime:  21:29:18 up 104 days,  8:35,  3 users,  load average: 3.14, 3.34, 3.85
+-- mid-75 run 2 swap uptime:  21:30:03 up 104 days,  8:36,  3 users,  load average: 2.50, 3.15, 3.76
+-- mid-75 run 2 delete uptime:  21:30:53 up 104 days,  8:37,  3 users,  load average: 2.48, 3.05, 3.69
+-- mid-75 run 3 delete uptime:  21:32:15 up 104 days,  8:38,  3 users,  load average: 2.59, 2.92, 3.59
+-- mid-75 run 3 swap uptime:  21:33:36 up 104 days,  8:40,  3 users,  load average: 2.81, 2.95, 3.54
+== large-small 3000000,300000 2027-01-02T05:34:26Z uptime:  21:34:26 up 104 days,  8:41,  3 users,  load average: 3.20, 3.02, 3.54
+    sessionprune_path_scale_test.go:92: built <work>/base/large-small.db: 3300000 sessions (retained 3000000, removed 300000, other org 0), 600000 changes, 1276448768 bytes, in 37.84s
+-- large-small run 1 delete uptime:  21:35:10 up 104 days,  8:41,  3 users,  load average: 3.09, 2.99, 3.50
+-- large-small run 1 swap uptime:  21:35:36 up 104 days,  8:42,  3 users,  load average: 3.36, 3.06, 3.51
+-- large-small run 2 swap uptime:  21:36:25 up 104 days,  8:43,  3 users,  load average: 3.40, 3.11, 3.50
+-- large-small run 2 delete uptime:  21:37:10 up 104 days,  8:43,  3 users,  load average: 3.12, 3.09, 3.48
+-- large-small run 3 delete uptime:  21:37:36 up 104 days,  8:44,  3 users,  load average: 2.88, 3.04, 3.45
+-- large-small run 3 swap uptime:  21:38:02 up 104 days,  8:44,  3 users,  load average: 3.02, 3.06, 3.44
+== millions-37 3000000,1800000 2027-01-02T05:38:43Z uptime:  21:38:43 up 104 days,  8:45,  3 users,  load average: 2.96, 3.05, 3.43
+    sessionprune_path_scale_test.go:92: built <work>/base/millions-37.db: 4800000 sessions (retained 3000000, removed 1800000, other org 0), 600000 changes, 1661157376 bytes, in 46.271s
+-- millions-37 run 1 delete uptime:  21:39:32 up 104 days,  8:46,  3 users,  load average: 2.51, 2.94, 3.37
+-- millions-37 run 1 swap uptime:  21:40:31 up 104 days,  8:47,  3 users,  load average: 2.70, 2.92, 3.34
+-- millions-37 run 2 swap uptime:  21:41:32 up 104 days,  8:48,  3 users,  load average: 2.58, 2.85, 3.28
+-- millions-37 run 2 delete uptime:  21:42:26 up 104 days,  8:49,  3 users,  load average: 2.58, 2.80, 3.24
+-- millions-37 run 3 delete uptime:  21:43:28 up 104 days,  8:50,  3 users,  load average: 2.75, 2.82, 3.22
+-- millions-37 run 3 swap uptime:  21:44:28 up 104 days,  8:51,  3 users,  load average: 2.70, 2.80, 3.18
+== millions-55 3000000,3600000 2027-01-02T05:45:19Z uptime:  21:45:19 up 104 days,  8:51,  3 users,  load average: 2.80, 2.81, 3.17
+    sessionprune_path_scale_test.go:92: built <work>/base/millions-55.db: 6600000 sessions (retained 3000000, removed 3600000, other org 0), 600000 changes, 2123722752 bytes, in 1m4.972s
+-- millions-55 run 1 delete uptime:  21:46:31 up 104 days,  8:53,  3 users,  load average: 2.68, 2.76, 3.12
+-- millions-55 run 1 swap uptime:  21:48:18 up 104 days,  8:54,  3 users,  load average: 3.31, 2.85, 3.10
+-- millions-55 run 2 swap uptime:  21:49:56 up 104 days,  8:56,  3 users,  load average: 3.04, 2.87, 3.08
+-- millions-55 run 2 delete uptime:  21:51:17 up 104 days,  8:57,  3 users,  load average: 3.17, 2.94, 3.09
+-- millions-55 run 3 delete uptime:  21:53:01 up 104 days,  8:59,  3 users,  load average: 2.36, 2.82, 3.03
+-- millions-55 run 3 swap uptime:  21:54:46 up 104 days,  9:01,  3 users,  load average: 2.56, 2.77, 2.99
+== done 2027-01-02T05:56:11Z
+== small-min 1000,1200 2027-01-02T05:56:22Z uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+    sessionprune_path_scale_test.go:92: built <work>/base/small-min.db: 2200 sessions (retained 1000, removed 1200, other org 0), 200 changes, 983040 bytes, in 55ms
+-- small-min run 1 delete uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-min run 1 swap uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-min run 2 swap uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-min run 2 delete uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-min run 3 delete uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-min run 3 swap uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+== small-1k 1000,2000 2027-01-02T05:56:22Z uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+    sessionprune_path_scale_test.go:92: built <work>/base/small-1k.db: 3000 sessions (retained 1000, removed 2000, other org 0), 200 changes, 1179648 bytes, in 59ms
+-- small-1k run 1 delete uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-1k run 1 swap uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-1k run 2 swap uptime:  21:56:22 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-1k run 2 delete uptime:  21:56:23 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-1k run 3 delete uptime:  21:56:23 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-1k run 3 swap uptime:  21:56:23 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+== small-45 50000,25000 2027-01-02T05:56:23Z uptime:  21:56:23 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+    sessionprune_path_scale_test.go:92: built <work>/base/small-45.db: 75000 sessions (retained 50000, removed 25000, other org 0), 10000 changes, 26402816 bytes, in 653ms
+-- small-45 run 1 delete uptime:  21:56:23 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-45 run 1 swap uptime:  21:56:24 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-45 run 2 swap uptime:  21:56:25 up 104 days,  9:03,  3 users,  load average: 2.81, 2.82, 2.98
+-- small-45 run 2 delete uptime:  21:56:26 up 104 days,  9:03,  3 users,  load average: 2.82, 2.82, 2.98
+-- small-45 run 3 delete uptime:  21:56:26 up 104 days,  9:03,  3 users,  load average: 2.82, 2.82, 2.98
+-- small-45 run 3 swap uptime:  21:56:27 up 104 days,  9:03,  3 users,  load average: 2.82, 2.82, 2.98
+== small-90 50000,50000 2027-01-02T05:56:27Z uptime:  21:56:27 up 104 days,  9:03,  3 users,  load average: 2.82, 2.82, 2.98
+    sessionprune_path_scale_test.go:92: built <work>/base/small-90.db: 100000 sessions (retained 50000, removed 50000, other org 0), 10000 changes, 32800768 bytes, in 875ms
+-- small-90 run 1 delete uptime:  21:56:28 up 104 days,  9:03,  3 users,  load average: 2.82, 2.82, 2.98
+-- small-90 run 1 swap uptime:  21:56:29 up 104 days,  9:03,  3 users,  load average: 2.82, 2.82, 2.98
+-- small-90 run 2 swap uptime:  21:56:30 up 104 days,  9:03,  3 users,  load average: 2.68, 2.79, 2.97
+-- small-90 run 2 delete uptime:  21:56:31 up 104 days,  9:03,  3 users,  load average: 2.68, 2.79, 2.97
+-- small-90 run 3 delete uptime:  21:56:32 up 104 days,  9:03,  3 users,  load average: 2.68, 2.79, 2.97
+-- small-90 run 3 swap uptime:  21:56:33 up 104 days,  9:03,  3 users,  load average: 2.68, 2.79, 2.97
+== r-25 2000000,560000 2027-01-02T05:56:34Z uptime:  21:56:34 up 104 days,  9:03,  3 users,  load average: 2.68, 2.79, 2.97
+    sessionprune_path_scale_test.go:92: built <work>/base/r-25.db: 2560000 sessions (retained 2000000, removed 560000, other org 0), 400000 changes, 942452736 bytes, in 26.413s
+-- r-25 run 1 delete uptime:  21:57:04 up 104 days,  9:03,  3 users,  load average: 2.74, 2.78, 2.96
+-- r-25 run 1 swap uptime:  21:57:28 up 104 days,  9:04,  3 users,  load average: 2.56, 2.74, 2.94
+-- r-25 run 2 swap uptime:  21:58:01 up 104 days,  9:04,  3 users,  load average: 2.70, 2.75, 2.94
+-- r-25 run 2 delete uptime:  21:58:31 up 104 days,  9:05,  3 users,  load average: 3.03, 2.82, 2.96
+-- r-25 run 3 delete uptime:  21:58:56 up 104 days,  9:05,  3 users,  load average: 3.80, 3.00, 3.01
+-- r-25 run 3 swap uptime:  21:59:21 up 104 days,  9:05,  3 users,  load average: 4.35, 3.21, 3.08
+== r-40 2000000,950000 2027-01-02T05:59:50Z uptime:  21:59:50 up 104 days,  9:06,  3 users,  load average: 3.55, 3.11, 3.05
+    sessionprune_path_scale_test.go:92: built <work>/base/r-40.db: 2950000 sessions (retained 2000000, removed 950000, other org 0), 400000 changes, 1042780160 bytes, in 30.533s
+-- r-40 run 1 delete uptime:  22:00:22 up 104 days,  9:07,  3 users,  load average: 3.69, 3.18, 3.08
+-- r-40 run 1 swap uptime:  22:00:53 up 104 days,  9:07,  3 users,  load average: 3.91, 3.30, 3.12
+-- r-40 run 2 swap uptime:  22:01:29 up 104 days,  9:08,  3 users,  load average: 3.77, 3.34, 3.14
+-- r-40 run 2 delete uptime:  22:02:01 up 104 days,  9:08,  3 users,  load average: 3.54, 3.34, 3.15
+-- r-40 run 3 delete uptime:  22:02:34 up 104 days,  9:09,  3 users,  load average: 3.16, 3.26, 3.13
+-- r-40 run 3 swap uptime:  22:03:05 up 104 days,  9:09,  3 users,  load average: 2.84, 3.17, 3.10
+== r-57 2000000,1350000 2027-01-02T06:03:36Z uptime:  22:03:36 up 104 days,  9:10,  3 users,  load average: 2.97, 3.14, 3.09
+    sessionprune_path_scale_test.go:92: built <work>/base/r-57.db: 3350000 sessions (retained 2000000, removed 1350000, other org 0), 400000 changes, 1145151488 bytes, in 36.476s
+-- r-57 run 1 delete uptime:  22:04:14 up 104 days,  9:10,  3 users,  load average: 3.22, 3.17, 3.10
+-- r-57 run 1 swap uptime:  22:04:56 up 104 days,  9:11,  3 users,  load average: 2.92, 3.12, 3.09
+-- r-57 run 2 swap uptime:  22:05:32 up 104 days,  9:12,  3 users,  load average: 3.10, 3.13, 3.09
+-- r-57 run 2 delete uptime:  22:06:08 up 104 days,  9:12,  3 users,  load average: 2.90, 3.08, 3.08
+-- r-57 run 3 delete uptime:  22:06:57 up 104 days,  9:13,  3 users,  load average: 9.40, 5.00, 3.74
+-- r-57 run 3 swap uptime:  22:07:53 up 104 days,  9:14,  3 users,  load average: 21.82, 9.08, 5.20
+== multi-org-large 10000,1500000,1500000 2027-01-02T06:08:33Z uptime:  22:08:33 up 104 days,  9:15,  3 users,  load average: 16.19, 9.30, 5.44
+    sessionprune_path_scale_test.go:92: built <work>/base/multi-org-large.db: 3010000 sessions (retained 10000, removed 1500000, other org 1500000), 2000 changes, 783319040 bytes, in 2m1.419s
+-- multi-org-large run 1 delete uptime:  22:10:36 up 104 days,  9:17,  3 users,  load average: 8.24, 8.53, 5.65
+-- multi-org-large run 1 swap uptime:  22:11:07 up 104 days,  9:17,  3 users,  load average: 7.67, 8.35, 5.68
+-- multi-org-large run 2 swap uptime:  22:11:40 up 104 days,  9:18,  3 users,  load average: 6.54, 8.01, 5.65
+-- multi-org-large run 2 delete uptime:  22:12:10 up 104 days,  9:18,  3 users,  load average: 6.07, 7.76, 5.64
+-- multi-org-large run 3 delete uptime:  22:12:40 up 104 days,  9:19,  3 users,  load average: 5.44, 7.44, 5.60
+-- multi-org-large run 3 swap uptime:  22:13:12 up 104 days,  9:19,  3 users,  load average: 4.79, 7.06, 5.54
+== done 2027-01-02T06:13:42Z
+== multi-org-56 10000,1000000,1500000 2027-01-02T06:30:15Z uptime:  22:30:15 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+    sessionprune_path_scale_test.go:92: built <work>/base/multi-org-56.db: 2510000 sessions (retained 10000, removed 1000000, other org 1500000), 2000 changes, 654532608 bytes, in 1m42.932s
+-- multi-org-56 run 1 delete uptime:  22:31:59 up 104 days,  9:38,  3 users,  load average: 2.74, 2.98, 3.86
+-- multi-org-56 run 1 swap uptime:  22:32:23 up 104 days,  9:39,  3 users,  load average: 2.77, 2.97, 3.83
+-- multi-org-56 run 2 swap uptime:  22:32:48 up 104 days,  9:39,  3 users,  load average: 2.74, 2.94, 3.80
+-- multi-org-56 run 2 delete uptime:  22:33:14 up 104 days,  9:39,  3 users,  load average: 2.77, 2.93, 3.77
+-- multi-org-56 run 3 delete uptime:  22:33:38 up 104 days,  9:40,  3 users,  load average: 2.65, 2.89, 3.73
+-- multi-org-56 run 3 swap uptime:  22:33:59 up 104 days,  9:40,  3 users,  load average: 2.54, 2.85, 3.70
+== done 2027-01-02T06:34:25Z
+== multi-org 10000,100000,3000000 2027-01-02T06:13:56Z uptime:  22:13:56 up 104 days,  9:20,  3 users,  load average: 4.28, 6.66, 5.48
+    sessionprune_path_scale_test.go:92: built <work>/base/multi-org.db: 3110000 sessions (retained 10000, removed 100000, other org 3000000), 2000 changes, 828063744 bytes, in 3m58.205s
+-- multi-org run 1 old uptime:  22:17:55 up 104 days,  9:24,  3 users,  load average: 5.08, 5.62, 5.30
+-- multi-org run 1 new uptime:  22:18:33 up 104 days,  9:25,  3 users,  load average: 4.73, 5.46, 5.26
+-- multi-org run 2 new uptime:  22:18:44 up 104 days,  9:25,  3 users,  load average: 4.46, 5.38, 5.23
+-- multi-org run 2 old uptime:  22:18:55 up 104 days,  9:25,  3 users,  load average: 4.23, 5.30, 5.21
+-- multi-org run 3 old uptime:  22:19:38 up 104 days,  9:26,  3 users,  load average: 4.57, 5.23, 5.19
+-- multi-org run 3 new uptime:  22:20:16 up 104 days,  9:26,  3 users,  load average: 4.13, 5.04, 5.13
+== millions-37 3000000,1800000 2027-01-02T06:20:25Z uptime:  22:20:25 up 104 days,  9:27,  3 users,  load average: 4.03, 4.99, 5.11
+    sessionprune_path_scale_test.go:92: built <work>/base/millions-37.db: 4800000 sessions (retained 3000000, removed 1800000, other org 0), 600000 changes, 1661157376 bytes, in 50.705s
+-- millions-37 run 1 old uptime:  22:21:23 up 104 days,  9:28,  3 users,  load average: 3.42, 4.63, 4.97
+-- millions-37 run 1 new uptime:  22:22:21 up 104 days,  9:29,  3 users,  load average: 3.14, 4.33, 4.85
+-- millions-37 run 2 new uptime:  22:23:19 up 104 days,  9:29,  3 users,  load average: 2.85, 4.07, 4.73
+-- millions-37 run 2 old uptime:  22:24:10 up 104 days,  9:30,  3 users,  load average: 1.95, 3.64, 4.55
+-- millions-37 run 3 old uptime:  22:25:06 up 104 days,  9:31,  3 users,  load average: 2.66, 3.56, 4.47
+-- millions-37 run 3 new uptime:  22:26:04 up 104 days,  9:32,  3 users,  load average: 2.93, 3.46, 4.37
+== large-small 3000000,300000 2027-01-02T06:26:55Z uptime:  22:26:55 up 104 days,  9:33,  3 users,  load average: 2.82, 3.34, 4.28
+    sessionprune_path_scale_test.go:92: built <work>/base/large-small.db: 3300000 sessions (retained 3000000, removed 300000, other org 0), 600000 changes, 1276448768 bytes, in 37.105s
+-- large-small run 1 old uptime:  22:27:37 up 104 days,  9:34,  3 users,  load average: 2.93, 3.28, 4.21
+-- large-small run 1 new uptime:  22:28:02 up 104 days,  9:34,  3 users,  load average: 3.15, 3.31, 4.20
+-- large-small run 2 new uptime:  22:28:28 up 104 days,  9:35,  3 users,  load average: 2.98, 3.25, 4.15
+-- large-small run 2 old uptime:  22:28:54 up 104 days,  9:35,  3 users,  load average: 3.20, 3.28, 4.14
+-- large-small run 3 old uptime:  22:29:21 up 104 days,  9:35,  3 users,  load average: 2.79, 3.17, 4.08
+-- large-small run 3 new uptime:  22:29:47 up 104 days,  9:36,  3 users,  load average: 2.88, 3.16, 4.05
+== small-large 5000,50000 2027-01-02T06:30:11Z uptime:  22:30:11 up 104 days,  9:36,  3 users,  load average: 2.69, 3.10, 4.01
+    sessionprune_path_scale_test.go:92: built <work>/base/small-large.db: 55000 sessions (retained 5000, removed 50000, other org 0), 1000 changes, 14753792 bytes, in 475ms
+-- small-large run 1 old uptime:  22:30:12 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+-- small-large run 1 new uptime:  22:30:12 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+-- small-large run 2 new uptime:  22:30:13 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+-- small-large run 2 old uptime:  22:30:13 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+-- small-large run 3 old uptime:  22:30:14 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+-- small-large run 3 new uptime:  22:30:14 up 104 days,  9:36,  3 users,  load average: 2.72, 3.10, 4.00
+== done 2027-01-02T06:30:14Z
+
+
+5. Drivers
+----------
+
+run.sh (both paths forced):
+
+    #!/usr/bin/env bash
+    # Session prune path harness: for each case, build a synthetic store, then
+    # time the batched delete and the copy-and-swap on fresh copies of it,
+    # alternating the order, RUNS times each. Usage: run.sh <out dir> <case>...
+    # where a case is name:retained,removed[,other].
+    set -euo pipefail
+    OUT=$1; shift
+    B=${BIN:-<work>/bin/sqlitestore.test}
+    WORK=${WORK:-<work>}
+    RUNS=${RUNS:-3}
+    mkdir -p "$OUT" "$WORK/base" "$WORK/run"
+    for c in "$@"; do
+      name=${c%%:*}; spec=${c#*:}
+      base=$WORK/base/$name.db
+      echo "== $name $spec $(date -u +%FT%TZ) uptime: $(uptime)" | tee -a "$OUT/log.txt"
+      SIMPLE_CHANGE_PRUNE_PATH_BUILD=$spec SIMPLE_CHANGE_PRUNE_PATH_FILE=$base "$B" -test.run '^TestPrunePathBuild$' -test.v 2>&1 | grep -E 'built|FAIL|PASS' | tee -a "$OUT/log.txt"
+      for r in $(seq 1 "$RUNS"); do
+        if (( r % 2 )); then order="delete swap"; else order="swap delete"; fi
+        for p in $order; do
+          rm -f "$WORK/run/r.db" "$WORK/run/r.db-wal" "$WORK/run/r.db-shm"
+          cp "$base" "$WORK/run/r.db"; sync -f "$WORK/run/r.db"
+          echo "-- $name run $r $p uptime: $(uptime)" >> "$OUT/log.txt"
+          env SIMPLE_CHANGE_PRUNE_SCALE_FILE="$WORK/run/r.db" SIMPLE_CHANGE_PRUNE_SCALE_PATH=$p SIMPLE_CHANGE_PRUNE_SCALE_HASH=1 \
+            SIMPLE_CHANGE_PRUNE_SCALE_OUT="$OUT/results.jsonl" SIMPLE_CHANGE_PRUNE_SCALE_LABEL=$name "$B" -test.run '^TestPruneScaleFile$' -test.v 2>&1 \
+            | grep -E 'sessionprune_file|FAIL' | cut -c1-600 >> "$OUT/log.txt"
+        done
+      done
+      rm -f "$base" "$base-wal" "$base-shm"
+    done
+    rm -f "$WORK/run/r.db" "$WORK/run/r.db-wal" "$WORK/run/r.db-shm"
+    echo "== done $(date -u +%FT%TZ)" | tee -a "$OUT/log.txt"
+
+run_ab.sh (old and new binary, each choosing):
+
+    #!/usr/bin/env bash
+    # Before/after: the same synthetic store pruned by the old binary (path by
+    # the org's removed fraction) and the new one (path by rows left), each
+    # choosing its own path, alternating order, RUNS times each.
+    # Usage: run_ab.sh <out dir> <case>... (case = name:retained,removed[,other])
+    set -euo pipefail
+    OUT=$1; shift
+    OLD=${OLD:?old test binary}; NEW=${NEW:?new test binary}
+    WORK=${WORK:-<work>}
+    RUNS=${RUNS:-3}
+    mkdir -p "$OUT" "$WORK/base" "$WORK/run"
+    for c in "$@"; do
+      name=${c%%:*}; spec=${c#*:}
+      base=$WORK/base/$name.db
+      echo "== $name $spec $(date -u +%FT%TZ) uptime: $(uptime)" | tee -a "$OUT/log.txt"
+      SIMPLE_CHANGE_PRUNE_PATH_BUILD=$spec SIMPLE_CHANGE_PRUNE_PATH_FILE=$base "$NEW" -test.run '^TestPrunePathBuild$' -test.v 2>&1 | grep -E 'built|FAIL|PASS' | tee -a "$OUT/log.txt"
+      for r in $(seq 1 "$RUNS"); do
+        if (( r % 2 )); then order="old new"; else order="new old"; fi
+        for b in $order; do
+          if [ "$b" = old ]; then bin=$OLD; else bin=$NEW; fi
+          rm -f "$WORK/run/r.db" "$WORK/run/r.db-wal" "$WORK/run/r.db-shm"
+          cp "$base" "$WORK/run/r.db"; sync -f "$WORK/run/r.db"
+          echo "-- $name run $r $b uptime: $(uptime)" >> "$OUT/log.txt"
+          env SIMPLE_CHANGE_PRUNE_SCALE_FILE="$WORK/run/r.db" SIMPLE_CHANGE_PRUNE_SCALE_HASH=1 \
+            SIMPLE_CHANGE_PRUNE_SCALE_OUT="$OUT/results.jsonl" SIMPLE_CHANGE_PRUNE_SCALE_LABEL="$name/$b" "$bin" -test.run '^TestPruneScaleFile$' -test.v 2>&1 \
+            | grep -E 'sessionprune_file|FAIL' | cut -c1-600 >> "$OUT/log.txt"
+        done
+      done
+      rm -f "$base" "$base-wal" "$base-shm"
+    done
+    rm -f "$WORK/run/r.db" "$WORK/run/r.db-wal" "$WORK/run/r.db-shm"
+    echo "== done $(date -u +%FT%TZ)" | tee -a "$OUT/log.txt"
+
+Cases: run.sh small-large:5000,50000 tiny-retained:200,150000 multi-org:10000,100000,3000000 large-large:300000,3000000 mid-50:1000000,1000000 mid-75:1000000,3000000 large-small:3000000,300000 millions-37:3000000,1800000 millions-55:3000000,3600000; run.sh small-min:1000,1200 small-1k:1000,2000 small-45:50000,25000 small-90:50000,50000 r-25:2000000,560000 r-40:2000000,950000 r-57:2000000,1350000 multi-org-large:10000,1500000,1500000; run.sh multi-org-56:10000,1000000,1500000; run_ab.sh multi-org:10000,100000,3000000 millions-37:3000000,1800000 large-small:3000000,300000 small-large:5000,50000

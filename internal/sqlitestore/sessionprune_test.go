@@ -482,3 +482,78 @@ func TestPruneSessionsSwapInterrupted(t *testing.T) {
 		t.Error("the session the late change names was pruned")
 	}
 }
+
+// swapCheaper at its boundaries: the swap needs at least
+// pruneSwapMinSessions removed and removed >= pruneSwapRatio x retained.
+func TestSwapCheaperBoundary(t *testing.T) {
+	defer func(m int, r float64) { pruneSwapMinSessions, pruneSwapRatio = m, r }(pruneSwapMinSessions, pruneSwapRatio)
+	pruneSwapMinSessions, pruneSwapRatio = 1000, 0.5
+	for _, c := range []struct {
+		removed, retained int
+		want              bool
+	}{
+		{999, 0, false},     // under the minimum, nothing left
+		{1000, 0, true},     // at the minimum, nothing left
+		{1000, 2000, true},  // exactly the ratio
+		{1000, 2001, false}, // one row more to copy
+		{999, 1998, false},  // the ratio, under the minimum
+		{3_000_000, 6_000_000, true},
+		{3_000_000, 6_000_002, false},
+		{100_000, 3_010_000, false}, // a small org beside a large one
+	} {
+		if got := swapCheaper(c.removed, c.retained); got != c.want {
+			t.Errorf("swapCheaper(%d, %d) = %v, want %v", c.removed, c.retained, got, c.want)
+		}
+	}
+}
+
+// prunePath counts every org's rows when the org's own counts allow the
+// swap, since the copy takes them all: another org's sessions turn the
+// same prune from the swap to the batched deletes, and the stats report
+// the rows the choice was made on.
+func TestPrunePathCountsEveryOrg(t *testing.T) {
+	defer func(m int, r float64) { pruneSwapMinSessions, pruneSwapRatio = m, r }(pruneSwapMinSessions, pruneSwapRatio)
+	pruneSwapMinSessions, pruneSwapRatio = 1, 1
+	run := func(t *testing.T, others int) (store.SessionPruneStats, int) {
+		t.Helper()
+		d := pruneSwapFixture(t, 40)
+		base := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
+		for i := range others {
+			s := storetest.Session(fmt.Sprintf("other-%03d", i), fmt.Sprintf("ASIAOTHERX%05d", i), 0)
+			s.IssuedAt = base.Add(time.Duration(i) * time.Minute)
+			s.Expires = s.IssuedAt.Add(time.Hour)
+			if err := d.PutSession(ctx, "other", s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var rows int
+		if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		st, err := d.PruneSessions(ctx, "o", store.SessionPruneOptions{Grace: 24 * time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st, rows
+	}
+	st, rows := run(t, 0)
+	if st.Timing.Path != prunePathSwap || st.Timing.PathRetained != rows-st.Pruned || st.Timing.Batches != 1 {
+		t.Errorf("one org: %+v (rows %d), want the swap on %d rows left", st.Timing, rows, rows-st.Pruned)
+	}
+	// Enough sessions of another org that the rows left outnumber those
+	// removed: the org alone would still swap.
+	others := st.Pruned
+	st, rows = run(t, others)
+	if st.Pruned <= st.Before-st.Pruned {
+		t.Fatalf("fixture: the org alone must allow the swap: %+v", st)
+	}
+	if st.Timing.Path != prunePathDelete || st.Timing.PathRetained != rows-st.Pruned {
+		t.Errorf("with %d sessions of another org: %+v (rows %d), want the deletes on %d rows left", others, st.Timing, rows, rows-st.Pruned)
+	}
+	// The org's own kept sessions rule the swap out without a count.
+	pruneSwapRatio = float64(st.Pruned) + 1
+	st, _ = run(t, 0)
+	if st.Timing.Path != prunePathDelete || st.Timing.PathRetained != st.Before-st.Pruned {
+		t.Errorf("org's own rows rule it out: %+v, want the deletes on the org's %d kept", st.Timing, st.Before-st.Pruned)
+	}
+}

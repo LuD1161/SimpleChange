@@ -142,8 +142,13 @@ type PruneTiming struct {
 	// batched delete transactions, or "swap" when it copied the kept
 	// sessions into a new table and swapped it in instead. Empty when
 	// skipped, a dry run, or another store.
-	Path    string `json:"path,omitempty"`
-	Batches int    `json:"batches"` // delete transactions committed (1 for a swap)
+	Path string `json:"path,omitempty"`
+	// PathRetained is the number of rows left in the sessions table that
+	// the SQLite store chose Path on: every org's when it counted the
+	// table, or the org's own kept sessions when those alone ruled the
+	// swap out. Compared with the sessions removed (the stats' Pruned).
+	PathRetained int `json:"path_retained,omitempty"`
+	Batches      int `json:"batches"` // delete transactions committed (1 for a swap)
 	// The reads, split: the stored changes' references, the recent
 	// sessions, and the old sessions the planner could keep (Candidates
 	// of them). Their sum is about Read.

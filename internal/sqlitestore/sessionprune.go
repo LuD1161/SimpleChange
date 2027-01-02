@@ -43,12 +43,35 @@ var oldSession = `issued_at < ?cutoff AND ` + sessionExpiry + ` < ?cutoff`
 // (docs/adr/0015-prune-unused-sessions.md). Tests lower it.
 var pruneBatch = 20000
 
-// pruneSwapMinSessions is the smallest number of sessions a full pass
-// removes by copying the kept ones into a new table and swapping it in
-// (more than half of the org's sessions must go too). Small prunes use the
-// batched deletes: building the indexes of a new table costs more than
-// deleting a few rows.
-var pruneSwapMinSessions = 1000
+// The full pass removes its sessions one of two ways: the batched deletes
+// (deleteOld), whose cost grows with the sessions removed, or one copy of
+// every other row into a new table that is swapped in (swapOld), whose cost
+// grows with the rows left in sc_sessions, every org's, since the copy
+// takes them all. prunePath picks the swap when the removed sessions are
+// at least pruneSwapRatio times the rows it would copy (with 0.5: at least
+// a third of the table's rows go), and at least pruneSwapMinSessions.
+//
+// The ratio is where the two paths' measured costs cross. On synthetic
+// stores of 2 to 6.6 million rows (docs/benchmarks/
+// sqlite-session-prune-paths.txt), deleting cost 15 to 21 µs per removed
+// session and the swap about 7 µs per row copied plus its share of
+// freeing the old table: the delete was faster with 0.25 and 0.41 removed
+// per row left, the swap with 0.51 and more. Below a few hundred thousand
+// rows a delete costs only 6 to 8 µs per session and the crossover is
+// nearer 1, but both paths then take well under a second. Before, the
+// choice counted only the org's own sessions (swap when more than half
+// went), so a small org beside a large one copied the large one's rows:
+// 28.9 s instead of 1.2 s for 100,000 sessions removed beside 3 million.
+// Tests lower both numbers.
+var (
+	pruneSwapMinSessions = 1000
+	pruneSwapRatio       = 0.5
+)
+
+// pruneForcePath, when a test sets it to prunePathDelete or prunePathSwap,
+// makes every full pass remove its sessions that way, whatever the rule
+// picks (the path harness times both on the same file).
+var pruneForcePath string
 
 const (
 	prunePathDelete = "delete"
@@ -297,14 +320,19 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 		return st, nil
 	}
 	deleteStart := time.Now()
-	st.Timing.Path = prunePathDelete
+	st.Timing.Path, st.Timing.PathRetained, err = d.prunePath(ctx, st.Before, st.Pruned)
+	if err != nil {
+		return st, d.wrap("session prune: rows left", err)
+	}
+	if pruneForcePath != "" {
+		st.Timing.Path = pruneForcePath
+	}
 	var (
 		pruned   int
 		batches  int
 		reopened int
 	)
-	if st.Pruned > st.Before/2 && st.Pruned >= pruneSwapMinSessions {
-		st.Timing.Path = prunePathSwap
+	if st.Timing.Path == prunePathSwap {
 		pruned, reopened, batches, err = d.swapOld(ctx, org, orgID, old, kept, gen, staged, st.Before, newest.UnixNano(), st.Pruned)
 		if d.tel != nil && reopened > 0 {
 			d.tel.AnswerReopens.Add(uint64(reopened))
@@ -328,6 +356,36 @@ FROM sc_session_prune p WHERE p.org_id = ?`, org).Scan(&mark, &kept, &maxRow)
 		return st, fmt.Errorf("sqlitestore: session prune removed %d sessions, planned %d", pruned, st.Pruned)
 	}
 	return st, nil
+}
+
+// prunePath picks how the full pass removes removed of the org's before
+// sessions, and returns the rows left in sc_sessions that the choice was
+// made on. A swap copies every row left, the org's and any other org's,
+// so it only wins when the removed sessions are a large enough share of
+// them (swapCheaper). The org's own kept sessions are a lower bound of those rows, so when
+// they already rule the swap out the table is not counted; otherwise one
+// count(*) of sc_sessions (an index scan, no row read) gives every org's.
+func (d *DB) prunePath(ctx context.Context, before, removed int) (string, int, error) {
+	retained := before - removed
+	if !swapCheaper(removed, retained) {
+		return prunePathDelete, retained, nil
+	}
+	var rows int
+	if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions`).Scan(&rows); err != nil {
+		return "", 0, err
+	}
+	retained = max(rows-removed, retained)
+	if !swapCheaper(removed, retained) {
+		return prunePathDelete, retained, nil
+	}
+	return prunePathSwap, retained, nil
+}
+
+// swapCheaper reports whether copying retained rows into a new table costs
+// less than deleting removed sessions in batches, by the path harness's
+// measurements (pruneSwapRatio, pruneSwapMinSessions).
+func swapCheaper(removed, retained int) bool {
+	return removed >= pruneSwapMinSessions && float64(removed) >= pruneSwapRatio*float64(retained)
 }
 
 // recentSessionRefs reads the org's recent sessions (not old): their

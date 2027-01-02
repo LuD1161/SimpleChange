@@ -388,6 +388,100 @@ A second prune of the pruned file, with nothing left to delete:
 | Before (full pass, deletes nothing) | 31.6 s | 1,551 MB |
 | After (`skipped: few_expired`) | 0.38 s | 283 MB |
 
+### Which removal path (SQLite)
+
+Added 2027-01-01. A SQLite full pass removes its sessions in one of two
+ways. The batched `DELETE` transactions cost more as more sessions are
+removed. The other way is one transaction that copies every other row of
+`sc_sessions` into a new table and swaps that table in. Its cost grows
+with the rows left. The copy takes every org's rows, not only the pruned
+org's. The first rule looked only at the org: swap when more than half of
+its sessions went (and at least 1,000). Two cases went wrong:
+
+- A small org in a store shared with a large one copied the large org's
+  rows.
+- A large org that removed a third of its sessions kept the slower
+  delete.
+
+The path is now chosen by the rows the swap would copy. The swap is used
+when two conditions hold:
+
+- The sessions removed are at least half the rows left in the table,
+  counting every org. So at least a third of the table's rows go.
+- At least 1,000 sessions are removed.
+
+The org's own kept sessions are a lower bound of the rows left. When they
+already rule the swap out, the table is not counted. Otherwise one
+`count(*)` of `sc_sessions` gives every org's rows.
+
+Why a half: the stores measured were synthetic, with 2 to 6.6 million
+rows.
+
+- Deleting cost 15 to 21 µs per removed session.
+- The swap cost about 7 µs per row copied, plus its share of freeing
+  the old table's pages.
+- The delete was faster at 0.25 and 0.41 removed sessions per row left.
+  The swap was faster at 0.51 and above.
+
+Below a few hundred thousand rows, a delete costs 6 to 8 µs per session
+and the crossover is nearer 1. There, both paths take well under a
+second. So the threshold follows the large stores, where a wrong choice
+costs tens of seconds. Two stores had sessions removed beside 1.5 million of another org's.
+With 1.5 million removed (0.99 removed per row left), the two paths took
+the same time (26.1 s and 25.5 s). With 1 million removed (0.66), the
+swap was 7% slower (20.1 s against 18.7 s). Both rules choose the swap
+there. In these stores the crossover is nearer 1. The harness builds the
+other org by repeating the first org's recent rows, which may favour the
+delete, so a single ratio is kept.
+
+The swap's single transaction costs more than time. On the
+3-million-row stores, the swap path's costs compared with the delete
+path's were:
+
+- Peak RSS: about 1.15 GB, against 0.63 GB.
+- WAL size: about 1 GB, against 50 MB.
+- Writers wait for the whole copy (18 s at 0.51 removed per row left),
+  not for one 20,000-session batch.
+
+The old rule swapped only when the removed sessions outnumbered the
+org's kept ones (a ratio of 1). The new ratio of 0.5 adds the band from
+0.5 to 1, where those costs now apply. That is the price of 13% to 38%
+less time in that band.
+
+Measured with two tests:
+
+- `TestPrunePathBuild` builds a store with a chosen number of kept and
+  removed sessions, optionally beside a second org.
+- `TestPruneScaleFile` runs with `SIMPLE_CHANGE_PRUNE_SCALE_PATH=delete|swap`.
+
+Each run used a fresh copy of the store. Each path ran 3 times, in
+alternating order. Every run of a case left the same store. The check is
+a SHA-256 of every `sc_sessions` row with its rowid, the table's schema
+and the prune state. Raw output and the driver:
+[docs/benchmarks/sqlite-session-prune-paths.txt](../benchmarks/sqlite-session-prune-paths.txt).
+
+| Store (org kept / removed / other org) | Removed per row left | Delete | Swap | Before chose | Now chooses |
+|---|---:|---:|---:|---|---|
+| 10,000 / 100,000 / 3,000,000 | 0.03 | **1.2 s** | 28.9 s | swap | delete |
+| 3,030,000 / 270,000 / 0 | 0.09 | **15.9 s** | 36.2 s | delete | delete |
+| 2,056,000 / 504,000 / 0 | 0.25 | **16.9 s** | 23.3 s | delete | delete |
+| 2,095,000 / 855,000 / 0 | 0.41 | **23.5 s** | 25.4 s | delete | delete |
+| 3,180,000 / 1,620,000 / 0 | 0.51 | 48.5 s | **42.3 s** | delete | swap |
+| 2,135,000 / 1,215,000 / 0 | 0.57 | 41.8 s | **28.8 s** | delete | swap |
+| 1,100,000 / 900,000 / 0 | 0.82 | 23.4 s | **16.9 s** | delete | swap |
+| 3,360,000 / 3,240,000 / 0 | 0.96 | 93.6 s | **75.0 s** | delete | swap |
+| 13,001 / 996,999 / 1,500,000 | 0.66 | **18.7 s** | 20.1 s | swap | swap |
+| 15,001 / 1,494,999 / 1,500,000 | 0.99 | 26.1 s | 25.5 s | swap | swap |
+| 1,300,000 / 2,700,000 / 0 | 2.08 | 75.4 s | **41.6 s** | swap | swap |
+| 600,000 / 2,700,000 / 0 | 4.50 | 66.4 s | **32.9 s** | swap | swap |
+| 5,000 / 50,000 / 0 | 10.0 | 0.61 s | **0.31 s** | swap | swap |
+| 50,000 / 25,000 / 0 | 0.50 | **0.39 s** | 0.53 s | delete | swap |
+| 50,000 / 50,000 / 0 | 1.00 | 0.74 s | **0.66 s** | delete | swap |
+
+The times are the whole pass, as medians of 3 runs. A pass is the
+planning reads (the same for both paths), then the removal, then the
+vacuum after it.
+
 ### Telemetry
 
 `store.session_prune`: `before`, `pruned`, `kept`, `kept_recent`,
@@ -398,7 +492,10 @@ full pass for that reason; `before` is then 0), `interrupted`,
 `consecutive_interrupted`, `read_us`,
 `delete_us` and `delete_batches`, and since 2026-12-30
 `skipped_few_expired`, `expired_estimate`, `read_changes_us`,
-`read_recent_us`, `read_candidates_us` and `candidates`. Stderr gets one line with the same counts;
+`read_recent_us`, `read_candidates_us` and `candidates`, and since
+2026-12-31 `path` (`delete` or `swap`, SQLite), and since 2027-01-01
+`path_retained`, the rows left in the sessions table that `path` was
+chosen on. Stderr gets one line with the same counts;
 while the prune runs, the progress line reads `cleaning up sessions…` with
 the time spent, and it ends with what the prune did and how long it took.
 
