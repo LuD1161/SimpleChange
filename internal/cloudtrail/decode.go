@@ -362,6 +362,13 @@ func readDocument(r io.Reader, skip SkipFunc, fn func(Item) error) error {
 		return fmt.Errorf("cloudtrail: %w", err)
 	}
 	if b == '{' {
+		if skip != nil {
+			handled, next, err := readRecordsDocScan(br, skip, fn)
+			if handled {
+				return err
+			}
+			br = next
+		}
 		return readObjectDoc(br, skip, fn)
 	}
 	data, err := io.ReadAll(br)

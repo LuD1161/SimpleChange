@@ -1,0 +1,23 @@
+BenchmarkReadDocumentFilteredSkipHeavy
+Input: synthetic {"Records":[...]} document, 30,000 records (98% readOnly), 33,017,024 bytes.
+Method: skip drops read-only records; the benchmark reads the whole document through
+ReadDocumentFiltered and discards its items.
+Command (from internal/cloudtrail with the benchmark):
+  go test ./internal/cloudtrail -run '^$' -bench BenchmarkReadDocumentFilteredSkipHeavy -benchtime=3x
+Machine: AMD Ryzen 7 8845HS, Linux/amd64, Go 1.27.4, one-minute load 7.6-16.4.
+Reference: base 599aa07 (before the byte scan) vs new (byte scan, strict JSON
+validation of each record, and raw read-only filter).
+Base (3 runs):
+  220493058 ns/op  149.74 MB/s  58505576 B/op  222574 allocs/op
+  208929253 ns/op  158.03 MB/s  58499634 B/op  222529 allocs/op
+  214127931 ns/op  154.19 MB/s  58499650 B/op  222530 allocs/op
+New (3 runs):
+   99888100 ns/op  330.53 MB/s  28262178 B/op   50388 allocs/op
+   91833638 ns/op  359.52 MB/s  28258237 B/op   50357 allocs/op
+   99438194 ns/op  332.03 MB/s  28260210 B/op   50373 allocs/op
+Medians: 214.1 ms -> 99.4 ms (2.15x faster, 53.6% less time); allocated 58.5 MB -> 28.3 MB;
+222.6k -> 50.4k allocations. The existing fixtures' rows, sessions and counters are
+unchanged (go test ./... passes; the cloudtrail and ingest tests include fixture parity).
+The fast path and the decoder path are checked against each other by
+TestReadDocumentFilteredMatchesDecoderHostile, the truncated-gzip test, and
+FuzzReadDocumentFilteredMatchesDecoder (fuzzed for 3.1M executions; no divergence).
