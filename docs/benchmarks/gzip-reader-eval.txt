@@ -1,0 +1,29 @@
+# Gzip reader comparison
+
+This is an isolated decompression benchmark in `internal/source/gzip_test.go`. It does not measure database writes or the complete ingest. Its fixture is 150,000 deterministic synthetic CloudTrail-like JSON records (36,961,059 uncompressed bytes). The test checks that the production decoder returns the same bytes and SHA-256 as the standard library.
+
+Command:
+
+```sh
+GOMAXPROCS=1 go test ./internal/source -run '^$' -bench BenchmarkGzipReader -benchmem -benchtime=5x -count=3
+```
+
+Machine: Linux amd64, AMD Ryzen 7 8845HS with Radeon 780M Graphics; Go 1.27.4. Each sample decodes five times and includes the same SHA-256 output check.
+
+Raw output:
+
+```text
+goos: linux
+goarch: amd64
+pkg: github.com/LuD1161/SimpleChange/internal/source
+cpu: AMD Ryzen 7 8845HS w/ Radeon 780M Graphics
+BenchmarkGzipReader/stdlib          5  44765874 ns/op  825.65 MB/s  114240 B/op  1916 allocs/op
+BenchmarkGzipReader/stdlib          5  46234373 ns/op  799.43 MB/s  114240 B/op  1916 allocs/op
+BenchmarkGzipReader/stdlib          5  45796451 ns/op  807.07 MB/s  114240 B/op  1916 allocs/op
+BenchmarkGzipReader/klauspost       5  31443352 ns/op 1175.48 MB/s   79092 B/op   12 allocs/op
+BenchmarkGzipReader/klauspost       5  30402465 ns/op 1215.73 MB/s   79080 B/op   12 allocs/op
+BenchmarkGzipReader/klauspost       5  30289702 ns/op 1220.25 MB/s   79080 B/op   12 allocs/op
+PASS
+```
+
+Median: standard 45.80 ms; klauspost 30.29 ms. The second reader is 1.51x as fast on this fixture, including identical output verification, and allocates fewer bytes. This is a synthetic, single-machine decompression benchmark, not an end-to-end ingest claim.
