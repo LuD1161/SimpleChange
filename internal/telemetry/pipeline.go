@@ -24,8 +24,9 @@ type Pipeline struct {
 	// summed over files, without HandoffWaitUS.
 	ParseUS atomic.Uint64
 	// HandoffWaitUS is the time workers were blocked handing parsed events to
-	// the writer, because the writer had not reached their file yet or was
-	// still writing the events handed before.
+	// the writer: waiting for the read-ahead budget while the writer had not
+	// reached their file yet, or for the writer to take the events handed
+	// before.
 	HandoffWaitUS atomic.Uint64
 	// WorkerIdleUS is the time workers waited with no file to parse.
 	WorkerIdleUS atomic.Uint64
@@ -68,9 +69,9 @@ func PipelineFields() [][2]string {
 		{"ingest_pipeline.files", "File inputs parsed on the workers; 0 when the run read sequentially."},
 		{"ingest_pipeline.read_us", "Wall time from the start of the run until every input was written to the store, in microseconds; coverage claims, the session cleanup and the stored answers come after it."},
 		{"ingest_pipeline.parse_us", "Time the workers spent opening, decompressing and parsing files, summed over files, without handoff_wait_us. Divided by read_us it is the average number of busy workers."},
-		{"ingest_pipeline.handoff_wait_us", "Time the workers were blocked handing parsed events to the single store writer: the writer writes files in input order, so a worker ahead of it waits. High when one large file holds up the files after it."},
+		{"ingest_pipeline.handoff_wait_us", "Time the workers were blocked handing parsed events to the single store writer, which writes files in input order: for a file the writer has not reached yet, waiting for the read-ahead budget those files share (8 chunks of 256 events per worker); for the file being written, waiting for the writer to take its chunks. High when the store is the limit."},
 		{"ingest_pipeline.worker_idle_us", "Time the workers waited with no file to parse."},
-		{"ingest_pipeline.window_wait_us", "Time the input listing waited because as many files as allowed were parsed or being parsed but not yet written."},
+		{"ingest_pipeline.window_wait_us", "Time the input listing waited because as many files as allowed (256 per worker) were queued, parsed or being parsed but not yet written."},
 		{"ingest_pipeline.writer_wait_us", "Time the store writer waited for the file it writes next to hand it events: the writer is idle, so parsing that file is the limit."},
 		{"ingest_pipeline.store_wait_us", "Time the writer (or, with one worker, the reader) waited for a store batch to commit: the store is the limit."},
 	}

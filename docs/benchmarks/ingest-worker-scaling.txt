@@ -1,0 +1,403 @@
+Ingest worker scaling: why 8 workers were only about 2x faster than 1
+=====================================================================
+
+Machine: AMD Ryzen 7 8845HS, 16 CPUs (nproc 16), Linux 6.1, Go 1.27.4.
+Shared machine: one-minute load 2.6 to 5.3 during the timed runs (per run
+below). Corpus and stores on tmpfs (/dev/shm), so no disk I/O is measured.
+
+Binaries (go build ./cmd/simple-change in a clean checkout of each commit;
+the version every run recorded in its telemetry is the commit below)
+  base: c58a5a4 (main before this change)
+        sha256 dd41cc690557ec896c8d34a060590c120f26af7fc13f60ffdff808737a8563b5
+  tel:  b31f916 (base + ingest_pipeline telemetry only)
+        sha256 ef67eb3f373c5171458fbd07e4a16aa93ef15ac32ccdddf4222118cd97e9f77f
+  new:  de38338 (the read-ahead change, as submitted)
+        sha256 e2d9d07892707ecf08586a54004af2af95ec778ba4de22186c438342aaa217d4
+
+Corpus (synthetic, S3 bucket layout, gzip CloudTrail documents)
+  small: simple-events generate -n 600000 --sources aws=1 --days 2
+           --end 2026-12-01 --layout bucket --seed 7
+         (simple-events 0.6.1-0.20261231130058-22ecbd0ff38e): 3,456 files,
+         4 KB to 97 KB gzip, 2 accounts x 3 regions, one file per 5 minutes.
+  large: simple-events generate -n 300000 --sources aws=1
+           --start 2026-11-30T12:00:00Z --end 2026-11-30T12:10:00Z
+           --layout bucket --seed 8, whose per-minute files are merged into one
+         document per account and region: 6 files of 24k to 96k records
+         (2.7 to 12.2 MB gzip), placed beside the small files of the same day.
+  "bucket": small + large, 3,462 files, 900,929 records, 118 MB gzip. Most
+         records are reads, so the store writes little (46 rows, 30,786
+         sessions): parse-bound.
+  "writes": the same files with 10% of the read-only records turned into
+         s3 PutBucketTagging calls on 5,000 synthetic buckets (chosen by a hash
+         of the eventID, so deterministic): 90,254 rows written. Store-bound.
+
+Command (one run; fresh default SQLite store on tmpfs each time)
+  simple-change timeline ingest --in <corpus> --state <tmp>/timeline.jsonl \
+    --progress off --telemetry <file> --workers <1|2|4|8>
+Wall, CPU (user+sys) and peak RSS from getrusage of the child. read_s and
+the wait columns are the new ingest_pipeline telemetry (seconds). 3 runs
+per cell, binaries alternating inside each run; medians.
+
+Root cause (bucket, 8 workers, tel binary b31f916): the writer takes files
+in input order, and at most --workers files could be submitted and not yet
+written. When a large file reached the head, the other workers finished the
+small files after it and then sat idle: the input listing was blocked on
+that window for 3.03 s of the 3.04 s read phase, the writer waited for the
+head file for 2.63 s, and parse time (8.62 s) spread over 3.04 s is 2.8
+busy workers out of 8. The store was not the limit (0.38 s waited on it).
+A pprof block profile of the same ingest (taken before the rebase onto
+c58a5a4, whose change does not touch ingest) agreed: submit blocked on the
+window semaphore 3.01 s, the writer blocked receiving from the head file
+2.64 s; the CPU profile is parsing (byte scan, gzip) only. Without the 6
+large files, 8 workers were already 4.2x faster than 1 (5.40 s to 1.27 s,
+one run each, same pre-rebase build).
+
+Fix: workers take files from one queue in input order and may run up to
+256 files per worker ahead of the writer; the events parsed for files the
+writer has not reached share a budget of 8 chunks (256 events each) per
+worker; the file being written stays at most 2 chunks ahead.
+
+Scaling table (medians of 3)
+
+## corpus=bucket
+bin      w  n  wall_s  speedup  cpu_s  rss_MB  read_s  parse_s  writer_wait_s  handoff_s  store_wait_s  batch_s  window_wait_s  idle_s  load1m(min-max) rc
+base     1  3    7.85    1.00x   9.13     147    0.00     0.00          0.00       0.00          0.00     0.38           0.00    0.00  2.6-5.2 {0}
+base     2  3    5.37    1.46x   9.10     143    0.00     0.00          0.00       0.00          0.00     0.40           0.00    0.00  2.9-4.6 {0}
+base     4  3    4.03    1.95x   9.25     156    0.00     0.00          0.00       0.00          0.00     0.36           0.00    0.00  3.2-4.5 {0}
+base     8  3    3.37    2.33x   9.84     162    0.00     0.00          0.00       0.00          0.00     0.41           0.00    0.00  3.4-4.5 {0}
+tel      1  3    7.85    1.00x   9.11     139    7.56     0.00          0.00       0.00          0.35     0.37           0.00    0.00  2.8-5.3 {0}
+tel      2  3    5.51    1.42x   9.41     133    5.21     7.66          4.85       0.00          0.34     0.36           5.20    0.00  3.3-4.5 {0}
+tel      4  3    4.14    1.89x   9.47     139    3.86     8.01          3.47       0.00          0.35     0.38           3.85    0.00  3.2-4.5 {0}
+tel      8  3    3.35    2.34x   9.80     162    3.04     8.62          2.63       0.00          0.38     0.40           3.03    0.00  3.6-4.4 {0}
+new      1  3    7.93    1.00x   9.19     144    7.63     0.00          0.00       0.00          0.35     0.38           0.00    0.00  2.9-5.0 {0}
+new      2  3    4.24    1.87x   9.15     158    3.93     7.34          3.46       0.46          0.44     0.47           3.74    0.00  3.2-4.5 {0}
+new      4  3    2.53    3.14x   8.94     179    2.24     7.62          1.91       0.00          0.30     0.33           1.80    0.93  3.4-4.3 {0}
+new      8  3    1.88    4.22x   9.89     254    1.59     8.83          1.26       0.05          0.31     0.33           1.42    3.00  3.6-4.4 {0}
+newoff   1  3    7.92    1.00x   9.19     140     nan      nan           nan        nan           nan      nan            nan     nan  3.6-4.8 {0}
+newoff   8  3    1.91    4.15x   9.83     252     nan      nan           nan        nan           nan      nan            nan     nan  3.7-4.8 {0}
+
+## corpus=writes
+bin      w  n  wall_s  speedup  cpu_s  rss_MB  read_s  parse_s  writer_wait_s  handoff_s  store_wait_s  batch_s  window_wait_s  idle_s  load1m(min-max) rc
+base     1  3   20.41    1.00x  24.80     483    0.00     0.00          0.00       0.00          0.00    10.03           0.00    0.00  3.8-4.9 {0}
+base     2  3   14.87    1.37x  25.90     483    0.00     0.00          0.00       0.00          0.00    10.59           0.00    0.00  3.6-4.4 {0}
+base     4  3   13.10    1.56x  26.03     476    0.00     0.00          0.00       0.00          0.00     9.95           0.00    0.00  3.9-4.7 {0}
+base     8  3   12.95    1.58x  26.05     487    0.00     0.00          0.00       0.00          0.00    10.04           0.00    0.00  3.9-5.0 {0}
+tel      1  3   20.38    1.00x  24.73     486   19.54     0.00          0.00       0.00          9.19    10.08           0.00    0.00  3.8-4.4 {0}
+tel      2  3   14.84    1.37x  25.87     477   13.99    11.34          4.28       0.00          9.67    10.49          13.98    0.00  3.5-4.6 {0}
+tel      4  3   13.18    1.55x  26.15     476   12.38    12.12          3.06       0.00          9.33    10.13          12.36    0.00  4.0-4.6 {0}
+tel      8  3   12.97    1.57x  26.26     476   12.15    12.30          2.94       0.00          9.15     9.96          12.12    0.00  4.0-4.7 {0}
+new      1  3   20.46    1.00x  24.80     482   19.61     0.00          0.00       0.00          9.23    10.09           0.00    0.00  3.7-4.0 {0}
+new      2  3   12.66    1.62x  25.57     531   11.83    11.53          2.57      10.70          9.22    10.03          10.70    0.00  3.6-4.6 {0}
+new      4  3   12.64    1.62x  25.56     585   11.79    11.78          2.59      29.89          9.17     9.95           8.90    0.00  3.8-4.8 {0}
+new      8  3   12.08    1.69x  25.99     643   11.26    12.38          2.22      58.47          9.02     9.83           5.62    0.00  3.7-4.4 {0}
+newoff   1  3   20.33    1.00x  24.71     467     nan      nan           nan        nan           nan      nan            nan     nan  4.0-4.5 {0}
+newoff   8  3   12.37    1.64x  26.44     671     nan      nan           nan        nan           nan      nan            nan     nan  3.6-4.8 {0}
+
+Summary
+  bucket, 8 workers: 3.37 s -> 1.88 s wall (4.22x over 1 worker, was 2.33x);
+    read phase 3.04 s (tel) -> 1.59 s; CPU 9.8 s -> 9.9 s; peak RSS 162 -> 254 MB.
+  bucket, 2 / 4 workers: 5.37 -> 4.24 s, 4.03 -> 2.53 s.
+  writes, 8 workers: 12.95 s -> 12.08 s (1.69x over 1 worker, was 1.58x);
+    peak RSS 487 -> 643 MB. Here the single writer is the limit: the store
+    took 9.8 s of commits and the writer waited 9.0 s for the store out of
+    an 11.3 s read phase.
+  1 worker: unchanged (sequential path untouched).
+
+Telemetry overhead (same runs, 8 workers; individual runs in brackets)
+  base vs tel (pipeline telemetry absent vs present, telemetry on):
+    bucket 3.37 vs 3.35 s [3.35 3.37 3.42 | 3.35 3.34 3.35],
+    writes 12.95 vs 12.97 s [13.12 12.90 12.95 | 13.05 12.90 12.97].
+  new with --telemetry on vs off:
+    bucket 1.88 vs 1.91 s [1.88 1.86 2.00 | 1.91 1.96 1.86],
+    writes 12.08 vs 12.37 s [12.23 12.08 12.08 | 12.28 12.46 12.37];
+    at 1 worker: bucket 7.93 vs 7.92 s, writes 20.46 vs 20.33 s.
+  No run with the telemetry on is slower than the spread of the runs with
+  it off.
+
+Determinism (base c58a5a4 vs new de38338, workers 1 and 8, both corpora)
+  SHA-256 of every table of the store (sc_sessions with rowids, session
+  strings, timeline rows, raw records, coverage as a set, prune state,
+  generation, ingest sequence top; observed_at and ingest_seq columns left
+  out, as they are wall-clock and per-transaction), driver fp.py:
+    bucket: afc402d1886ed41e45b42f28b920ab1e8f4724363eedef99f73b68333a5a317a (all 4)
+            generation 48, ingest sequence top 39 in all 4
+    writes: 0b2ecfaf20c953bada12f4542c7589c66213ff9ab6d9ca5036f9cc32030a173d (all 4)
+            generation 3474, ingest sequence top 3465 in all 4
+  The ingest counters, actor evidence, lag histogram, session prune counters
+  and store.batches, batch_rows, sqlite_write_txs, generation_bumps and
+  sqlite_db_bytes were identical too (bucket: 1,167 batches, 1,177
+  transactions; writes: 3,464 batches, 3,474 transactions).
+
+How the window and budget were chosen (bucket and writes, 8 workers,
+experimental build before the rebase, with both set from the environment; W = files ahead of
+the writer, B = budget in 256-event chunks; medians; columns as above but
+without the window wait)
+tag n wall cpu rss read parse writer_wait handoff store idle (medians)
+exp-W1024-B64-w8 2 2.14 9.60 228.00 1.85 8.53 1.52 0.16 0.31 4.17
+exp-W256-B64-w8 2 2.86 9.45 216.50 2.57 8.39 2.20 0.00 0.35 11.40
+exp-W4096-B128-w8 2 1.82 9.75 250.50 1.53 8.74 1.23 0.00 0.28 0.00
+exp-W4096-B16-w8 2 2.50 9.46 230.50 2.21 8.39 1.85 7.35 0.33 0.00
+exp-W4096-B32-w8 2 2.10 9.59 234.00 1.80 8.53 1.45 4.07 0.33 0.00
+exp-W4096-B64-w8 2 1.79 9.60 260.00 1.49 8.60 1.19 0.03 0.28 0.00
+exp-W8-B2-w8 2 3.27 9.51 167.00 2.98 8.34 2.59 0.00 0.37 15.50
+tag n wall cpu rss read parse writer_wait handoff store idle (medians)
+rd-W2048-B64-w8 3 1.81 9.68 233.00 1.52 8.62 1.19 0.01 0.31 2.74
+rd-W4096-B32-w8 3 2.11 9.64 220.00 1.82 8.53 1.46 4.23 0.34 0.00
+rd-W4096-B64-w8 3 1.79 9.65 228.00 1.50 8.66 1.20 0.00 0.28 0.00
+wr-W2048-B64-w8 3 12.00 26.17 677.00 11.16 12.76 2.19 57.39 8.94 0.00
+wr-W4096-B32-w8 3 12.54 25.81 571.00 11.70 12.19 2.68 70.52 8.99 0.00
+wr-W4096-B64-w8 3 11.88 26.02 668.00 11.05 12.66 2.18 57.09 8.86 0.00
+  W 8 / B 2 is the old behaviour. The window is what matters on the bucket
+  corpus (W 256: 2.86 s, W 1024: 2.14 s, W 2048 or more: 1.8 s); with B 32
+  the large files' workers waited for the budget (handoff 4.2 s, 2.11 s
+  wall). B 64 costs about 100 MB of RSS over B 32 on the store-bound
+  corpus, where buffering does not help; chosen: 256 files and 8 chunks per
+  worker (2,048 and 64 at 8 workers).
+
+Further lever, not in this change (writes, 8 workers, one run each of an
+experiment build before the rebase):
+  each file ends with a synchronous flush, so this corpus made 3,464 store
+  transactions of about 26 rows. Letting a batch span files (flush only when
+  full) gave 24 batches, 7.0 s of commits instead of 9.9 s and a read phase
+  of 7.4 s instead of 11.2 s (8.3 s wall instead of 12.0 s). It changes which
+  part of a damaged file's valid prefix is stored and the transaction
+  counters, so it needs its own design.
+
+Raw runs (name nproc load1 rusage pipeline store_batches batch_us version)
+bucket-base-w1-r1 nproc=16 load1=2.64 wall_s=7.849 user_s=8.481 sys_s=0.648 maxrss_kb=150068 rc=0 {} store_batches=1167 batch_us=358628 ver=c58a5a4
+bucket-base-w1-r2 nproc=16 load1=5.18 wall_s=8.011 user_s=8.686 sys_s=0.551 maxrss_kb=184812 rc=0 {} store_batches=1167 batch_us=379327 ver=c58a5a4
+bucket-base-w1-r3 nproc=16 load1=3.84 wall_s=7.778 user_s=8.370 sys_s=0.658 maxrss_kb=144392 rc=0 {} store_batches=1167 batch_us=409014 ver=c58a5a4
+bucket-base-w2-r1 nproc=16 load1=2.94 wall_s=5.373 user_s=8.612 sys_s=0.488 maxrss_kb=154232 rc=0 {} store_batches=1167 batch_us=399632 ver=c58a5a4
+bucket-base-w2-r2 nproc=16 load1=4.58 wall_s=5.330 user_s=8.578 sys_s=0.487 maxrss_kb=145556 rc=0 {} store_batches=1167 batch_us=379818 ver=c58a5a4
+bucket-base-w2-r3 nproc=16 load1=3.48 wall_s=5.667 user_s=9.100 sys_s=0.543 maxrss_kb=146168 rc=0 {} store_batches=1167 batch_us=416654 ver=c58a5a4
+bucket-base-w4-r1 nproc=16 load1=3.22 wall_s=4.033 user_s=8.743 sys_s=0.511 maxrss_kb=141388 rc=0 {} store_batches=1167 batch_us=349449 ver=c58a5a4
+bucket-base-w4-r2 nproc=16 load1=4.45 wall_s=3.934 user_s=8.473 sys_s=0.467 maxrss_kb=159672 rc=0 {} store_batches=1167 batch_us=355187 ver=c58a5a4
+bucket-base-w4-r3 nproc=16 load1=3.43 wall_s=4.195 user_s=8.930 sys_s=0.650 maxrss_kb=193284 rc=0 {} store_batches=1167 batch_us=411608 ver=c58a5a4
+bucket-base-w8-r1 nproc=16 load1=3.73 wall_s=3.345 user_s=9.224 sys_s=0.516 maxrss_kb=163476 rc=0 {} store_batches=1167 batch_us=406130 ver=c58a5a4
+bucket-base-w8-r2 nproc=16 load1=4.55 wall_s=3.372 user_s=9.396 sys_s=0.448 maxrss_kb=165944 rc=0 {} store_batches=1167 batch_us=409866 ver=c58a5a4
+bucket-base-w8-r3 nproc=16 load1=3.44 wall_s=3.420 user_s=9.560 sys_s=0.519 maxrss_kb=166128 rc=0 {} store_batches=1167 batch_us=420759 ver=c58a5a4
+bucket-new-w1-r1 nproc=16 load1=2.93 wall_s=7.935 user_s=8.642 sys_s=0.547 maxrss_kb=119596 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":7633815,"store_wait_us":351164,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=1167 batch_us=381272 ver=de38338
+bucket-new-w1-r2 nproc=16 load1=5.05 wall_s=7.932 user_s=8.654 sys_s=0.555 maxrss_kb=150672 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":7640049,"store_wait_us":355718,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=1167 batch_us=398246 ver=de38338
+bucket-new-w1-r3 nproc=16 load1=3.58 wall_s=7.873 user_s=8.529 sys_s=0.543 maxrss_kb=147284 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":7583448,"store_wait_us":339288,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=1167 batch_us=360475 ver=de38338
+bucket-new-w2-r1 nproc=16 load1=3.24 wall_s=4.276 user_s=8.763 sys_s=0.472 maxrss_kb=161848 rc=0 {"files":3462,"handoff_wait_us":458608,"parse_us":7477177,"read_us":3992896,"store_wait_us":414894,"window_wait_us":3800981,"worker_idle_us":0,"workers":2,"writer_wait_us":3548436} store_batches=1167 batch_us=437295 ver=de38338
+bucket-new-w2-r2 nproc=16 load1=4.49 wall_s=4.184 user_s=8.622 sys_s=0.482 maxrss_kb=157628 rc=0 {"files":3462,"handoff_wait_us":462988,"parse_us":7310462,"read_us":3896087,"store_wait_us":446226,"window_wait_us":3716578,"worker_idle_us":0,"workers":2,"writer_wait_us":3420445} store_batches=1167 batch_us=471677 ver=de38338
+bucket-new-w2-r3 nproc=16 load1=3.56 wall_s=4.242 user_s=8.653 sys_s=0.499 maxrss_kb=193132 rc=0 {"files":3462,"handoff_wait_us":465233,"parse_us":7343317,"read_us":3928193,"store_wait_us":435616,"window_wait_us":3738954,"worker_idle_us":0,"workers":2,"writer_wait_us":3463037} store_batches=1167 batch_us=465760 ver=de38338
+bucket-new-w4-r1 nproc=16 load1=3.36 wall_s=2.538 user_s=8.482 sys_s=0.454 maxrss_kb=162044 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7631249,"read_us":2259182,"store_wait_us":304436,"window_wait_us":1788022,"worker_idle_us":899788,"workers":4,"writer_wait_us":1933602} store_batches=1167 batch_us=326423 ver=de38338
+bucket-new-w4-r2 nproc=16 load1=4.33 wall_s=2.516 user_s=8.476 sys_s=0.383 maxrss_kb=182972 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7553290,"read_us":2230971,"store_wait_us":296104,"window_wait_us":1827125,"worker_idle_us":985091,"workers":4,"writer_wait_us":1914276} store_batches=1167 batch_us=332211 ver=de38338
+bucket-new-w4-r3 nproc=16 load1=3.44 wall_s=2.527 user_s=8.513 sys_s=0.425 maxrss_kb=186388 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7624724,"read_us":2238030,"store_wait_us":326419,"window_wait_us":1799717,"worker_idle_us":932626,"workers":4,"writer_wait_us":1890074} store_batches=1167 batch_us=350821 ver=de38338
+bucket-new-w8-r1 nproc=16 load1=3.59 wall_s=1.880 user_s=9.413 sys_s=0.380 maxrss_kb=273176 rc=0 {"files":3462,"handoff_wait_us":44049,"parse_us":8764295,"read_us":1585870,"store_wait_us":299385,"window_wait_us":1419664,"worker_idle_us":2995478,"workers":8,"writer_wait_us":1261834} store_batches=1167 batch_us=323474 ver=de38338
+bucket-new-w8-r2 nproc=16 load1=4.42 wall_s=1.860 user_s=9.475 sys_s=0.411 maxrss_kb=259740 rc=0 {"files":3462,"handoff_wait_us":45893,"parse_us":8828425,"read_us":1568209,"store_wait_us":307188,"window_wait_us":1404110,"worker_idle_us":2776216,"workers":8,"writer_wait_us":1238752} store_batches=1167 batch_us=329479 ver=de38338
+bucket-new-w8-r3 nproc=16 load1=3.88 wall_s=2.000 user_s=9.948 sys_s=0.480 maxrss_kb=258488 rc=0 {"files":3462,"handoff_wait_us":58417,"parse_us":9460107,"read_us":1698238,"store_wait_us":332376,"window_wait_us":1506283,"worker_idle_us":3008000,"workers":8,"writer_wait_us":1341144} store_batches=1167 batch_us=355472 ver=de38338
+bucket-newoff-w1-r1 nproc=16 load1=3.63 wall_s=7.915 user_s=8.660 sys_s=0.534 maxrss_kb=150128 rc=0 (telemetry off)
+bucket-newoff-w1-r2 nproc=16 load1=4.31 wall_s=7.923 user_s=8.497 sys_s=0.661 maxrss_kb=142884 rc=0 (telemetry off)
+bucket-newoff-w1-r3 nproc=16 load1=4.85 wall_s=8.097 user_s=8.767 sys_s=0.602 maxrss_kb=118648 rc=0 (telemetry off)
+bucket-newoff-w8-r1 nproc=16 load1=3.66 wall_s=1.910 user_s=9.554 sys_s=0.492 maxrss_kb=281072 rc=0 (telemetry off)
+bucket-newoff-w8-r2 nproc=16 load1=4.84 wall_s=1.960 user_s=9.364 sys_s=0.463 maxrss_kb=258220 rc=0 (telemetry off)
+bucket-newoff-w8-r3 nproc=16 load1=4.41 wall_s=1.864 user_s=9.211 sys_s=0.488 maxrss_kb=218812 rc=0 (telemetry off)
+bucket-tel-w1-r1 nproc=16 load1=2.75 wall_s=7.787 user_s=8.585 sys_s=0.416 maxrss_kb=115248 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":7479306,"store_wait_us":346037,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=1167 batch_us=367011 ver=b31f916
+bucket-tel-w1-r2 nproc=16 load1=5.32 wall_s=7.973 user_s=8.710 sys_s=0.548 maxrss_kb=142844 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":7683803,"store_wait_us":332514,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=1167 batch_us=365559 ver=b31f916
+bucket-tel-w1-r3 nproc=16 load1=3.77 wall_s=7.846 user_s=8.503 sys_s=0.603 maxrss_kb=152268 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":7557232,"store_wait_us":362786,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=1167 batch_us=394351 ver=b31f916
+bucket-tel-w2-r1 nproc=16 load1=3.26 wall_s=5.634 user_s=9.063 sys_s=0.497 maxrss_kb=190560 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7790986,"read_us":5322746,"store_wait_us":376939,"window_wait_us":5315511,"worker_idle_us":0,"workers":2,"writer_wait_us":4919507} store_batches=1167 batch_us=399970 ver=b31f916
+bucket-tel-w2-r2 nproc=16 load1=4.53 wall_s=5.332 user_s=8.550 sys_s=0.490 maxrss_kb=125940 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7350592,"read_us":5047470,"store_wait_us":342015,"window_wait_us":5041023,"worker_idle_us":0,"workers":2,"writer_wait_us":4680347} store_batches=1167 batch_us=364393 ver=b31f916
+bucket-tel-w2-r3 nproc=16 load1=3.60 wall_s=5.514 user_s=8.772 sys_s=0.640 maxrss_kb=136000 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7660243,"read_us":5210370,"store_wait_us":331450,"window_wait_us":5203613,"worker_idle_us":0,"workers":2,"writer_wait_us":4852336} store_batches=1167 batch_us=356552 ver=b31f916
+bucket-tel-w4-r1 nproc=16 load1=3.22 wall_s=4.011 user_s=8.662 sys_s=0.509 maxrss_kb=152480 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":7726079,"read_us":3726122,"store_wait_us":352901,"window_wait_us":3718847,"worker_idle_us":0,"workers":4,"writer_wait_us":3348416} store_batches=1167 batch_us=375703 ver=b31f916
+bucket-tel-w4-r2 nproc=16 load1=4.45 wall_s=4.172 user_s=9.104 sys_s=0.552 maxrss_kb=136172 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":8169051,"read_us":3866031,"store_wait_us":351584,"window_wait_us":3858661,"worker_idle_us":0,"workers":4,"writer_wait_us":3488189} store_batches=1167 batch_us=383186 ver=b31f916
+bucket-tel-w4-r3 nproc=16 load1=3.48 wall_s=4.142 user_s=9.016 sys_s=0.453 maxrss_kb=141976 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":8013726,"read_us":3855420,"store_wait_us":364903,"window_wait_us":3847898,"worker_idle_us":0,"workers":4,"writer_wait_us":3465687} store_batches=1167 batch_us=392332 ver=b31f916
+bucket-tel-w8-r1 nproc=16 load1=3.59 wall_s=3.354 user_s=9.326 sys_s=0.513 maxrss_kb=165800 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":8655587,"read_us":3044949,"store_wait_us":367888,"window_wait_us":3035645,"worker_idle_us":0,"workers":8,"writer_wait_us":2652020} store_batches=1167 batch_us=397838 ver=b31f916
+bucket-tel-w8-r2 nproc=16 load1=4.42 wall_s=3.335 user_s=9.281 sys_s=0.412 maxrss_kb=164084 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":8497423,"read_us":3038511,"store_wait_us":380106,"window_wait_us":3031137,"worker_idle_us":0,"workers":8,"writer_wait_us":2630681} store_batches=1167 batch_us=420317 ver=b31f916
+bucket-tel-w8-r3 nproc=16 load1=3.88 wall_s=3.352 user_s=9.296 sys_s=0.500 maxrss_kb=178800 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":8616773,"read_us":3037692,"store_wait_us":380593,"window_wait_us":3030100,"worker_idle_us":0,"workers":8,"writer_wait_us":2630092} store_batches=1167 batch_us=402975 ver=b31f916
+writes-base-w1-r1 nproc=16 load1=3.76 wall_s=20.585 user_s=22.161 sys_s=2.770 maxrss_kb=494452 rc=0 {} store_batches=3464 batch_us=10193503 ver=c58a5a4
+writes-base-w1-r2 nproc=16 load1=4.86 wall_s=20.412 user_s=21.787 sys_s=3.011 maxrss_kb=474788 rc=0 {} store_batches=3464 batch_us=10030935 ver=c58a5a4
+writes-base-w1-r3 nproc=16 load1=4.41 wall_s=20.380 user_s=21.866 sys_s=2.906 maxrss_kb=503316 rc=0 {} store_batches=3464 batch_us=9997610 ver=c58a5a4
+writes-base-w2-r1 nproc=16 load1=4.36 wall_s=14.778 user_s=22.762 sys_s=2.994 maxrss_kb=535880 rc=0 {} store_batches=3464 batch_us=10475112 ver=c58a5a4
+writes-base-w2-r2 nproc=16 load1=3.58 wall_s=15.285 user_s=23.397 sys_s=2.986 maxrss_kb=477036 rc=0 {} store_batches=3464 batch_us=10830484 ver=c58a5a4
+writes-base-w2-r3 nproc=16 load1=4.21 wall_s=14.868 user_s=22.970 sys_s=2.930 maxrss_kb=494736 rc=0 {} store_batches=3464 batch_us=10591523 ver=c58a5a4
+writes-base-w4-r1 nproc=16 load1=4.74 wall_s=13.099 user_s=23.431 sys_s=2.620 maxrss_kb=481188 rc=0 {} store_batches=3464 batch_us=9951837 ver=c58a5a4
+writes-base-w4-r2 nproc=16 load1=3.92 wall_s=13.055 user_s=23.103 sys_s=2.925 maxrss_kb=487684 rc=0 {} store_batches=3464 batch_us=9912323 ver=c58a5a4
+writes-base-w4-r3 nproc=16 load1=4.15 wall_s=13.138 user_s=22.981 sys_s=2.959 maxrss_kb=488400 rc=0 {} store_batches=3464 batch_us=9997721 ver=c58a5a4
+writes-base-w8-r1 nproc=16 load1=5.03 wall_s=13.122 user_s=23.528 sys_s=2.855 maxrss_kb=485560 rc=0 {} store_batches=3464 batch_us=10070118 ver=c58a5a4
+writes-base-w8-r2 nproc=16 load1=3.93 wall_s=12.897 user_s=23.157 sys_s=2.758 maxrss_kb=499060 rc=0 {} store_batches=3464 batch_us=9925232 ver=c58a5a4
+writes-base-w8-r3 nproc=16 load1=4.00 wall_s=12.951 user_s=22.907 sys_s=3.141 maxrss_kb=503236 rc=0 {} store_batches=3464 batch_us=10044850 ver=c58a5a4
+writes-new-w1-r1 nproc=16 load1=3.67 wall_s=20.677 user_s=22.144 sys_s=2.922 maxrss_kb=465444 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":19831222,"store_wait_us":9320553,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=3464 batch_us=10224547 ver=de38338
+writes-new-w1-r2 nproc=16 load1=3.99 wall_s=20.457 user_s=21.987 sys_s=2.769 maxrss_kb=507452 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":19606179,"store_wait_us":9150036,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=3464 batch_us=10018438 ver=de38338
+writes-new-w1-r3 nproc=16 load1=3.96 wall_s=20.441 user_s=21.918 sys_s=2.881 maxrss_kb=493220 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":19588552,"store_wait_us":9229890,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=3464 batch_us=10087273 ver=de38338
+writes-new-w2-r1 nproc=16 load1=4.59 wall_s=12.664 user_s=22.898 sys_s=2.677 maxrss_kb=544068 rc=0 {"files":3462,"handoff_wait_us":10697596,"parse_us":11525320,"read_us":11830368,"store_wait_us":9230829,"window_wait_us":10699303,"worker_idle_us":0,"workers":2,"writer_wait_us":2550401} store_batches=3464 batch_us=10049857 ver=de38338
+writes-new-w2-r2 nproc=16 load1=3.63 wall_s=12.667 user_s=22.928 sys_s=2.732 maxrss_kb=553916 rc=0 {"files":3462,"handoff_wait_us":10513074,"parse_us":11623327,"read_us":11849572,"store_wait_us":9222357,"window_wait_us":10688815,"worker_idle_us":0,"workers":2,"writer_wait_us":2578843} store_batches=3464 batch_us=10026873 ver=de38338
+writes-new-w2-r3 nproc=16 load1=4.39 wall_s=12.639 user_s=22.858 sys_s=2.547 maxrss_kb=537552 rc=0 {"files":3462,"handoff_wait_us":10779676,"parse_us":11395563,"read_us":11798881,"store_wait_us":9179181,"window_wait_us":10699738,"worker_idle_us":0,"workers":2,"writer_wait_us":2570978} store_batches=3464 batch_us=9966841 ver=de38338
+writes-new-w4-r1 nproc=16 load1=4.77 wall_s=12.628 user_s=23.043 sys_s=2.491 maxrss_kb=598932 rc=0 {"files":3462,"handoff_wait_us":29850019,"parse_us":11783264,"read_us":11782063,"store_wait_us":9084144,"window_wait_us":8904259,"worker_idle_us":0,"workers":4,"writer_wait_us":2649735} store_batches=3464 batch_us=9933086 ver=de38338
+writes-new-w4-r2 nproc=16 load1=4.20 wall_s=12.715 user_s=23.335 sys_s=2.471 maxrss_kb=603584 rc=0 {"files":3462,"handoff_wait_us":30242011,"parse_us":11873767,"read_us":11883695,"store_wait_us":9245474,"window_wait_us":9015305,"worker_idle_us":0,"workers":4,"writer_wait_us":2587840} store_batches=3464 batch_us=10087839 ver=de38338
+writes-new-w4-r3 nproc=16 load1=3.82 wall_s=12.640 user_s=22.773 sys_s=2.785 maxrss_kb=592628 rc=0 {"files":3462,"handoff_wait_us":29892644,"parse_us":11699289,"read_us":11789527,"store_wait_us":9173756,"window_wait_us":8879581,"worker_idle_us":0,"workers":4,"writer_wait_us":2568448} store_batches=3464 batch_us=9951331 ver=de38338
+writes-new-w8-r1 nproc=16 load1=4.43 wall_s=12.234 user_s=23.415 sys_s=2.575 maxrss_kb=693436 rc=0 {"files":3462,"handoff_wait_us":59016577,"parse_us":12384216,"read_us":11388720,"store_wait_us":9120659,"window_wait_us":5545785,"worker_idle_us":0,"workers":8,"writer_wait_us":2219261} store_batches=3464 batch_us=9901775 ver=de38338
+writes-new-w8-r2 nproc=16 load1=3.73 wall_s=12.084 user_s=23.210 sys_s=2.639 maxrss_kb=657236 rc=0 {"files":3462,"handoff_wait_us":58466119,"parse_us":12312970,"read_us":11230296,"store_wait_us":8961572,"window_wait_us":5683773,"worker_idle_us":0,"workers":8,"writer_wait_us":2220819} store_batches=3464 batch_us=9770414 ver=de38338
+writes-new-w8-r3 nproc=16 load1=4.04 wall_s=12.083 user_s=23.450 sys_s=2.703 maxrss_kb=658672 rc=0 {"files":3462,"handoff_wait_us":58005094,"parse_us":12599211,"read_us":11257450,"store_wait_us":9017957,"window_wait_us":5616934,"worker_idle_us":0,"workers":8,"writer_wait_us":2192119} store_batches=3464 batch_us=9831427 ver=de38338
+writes-newoff-w1-r1 nproc=16 load1=4.53 wall_s=19.945 user_s=21.430 sys_s=2.848 maxrss_kb=474156 rc=0 (telemetry off)
+writes-newoff-w1-r2 nproc=16 load1=4.00 wall_s=20.327 user_s=21.682 sys_s=3.033 maxrss_kb=482252 rc=0 (telemetry off)
+writes-newoff-w1-r3 nproc=16 load1=4.11 wall_s=20.531 user_s=21.903 sys_s=3.000 maxrss_kb=477752 rc=0 (telemetry off)
+writes-newoff-w8-r1 nproc=16 load1=4.76 wall_s=12.282 user_s=23.494 sys_s=2.861 maxrss_kb=662560 rc=0 (telemetry off)
+writes-newoff-w8-r2 nproc=16 load1=3.57 wall_s=12.459 user_s=23.980 sys_s=2.461 maxrss_kb=700456 rc=0 (telemetry off)
+writes-newoff-w8-r3 nproc=16 load1=4.08 wall_s=12.369 user_s=23.752 sys_s=2.684 maxrss_kb=686708 rc=0 (telemetry off)
+writes-tel-w1-r1 nproc=16 load1=3.75 wall_s=20.566 user_s=22.020 sys_s=2.943 maxrss_kb=484296 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":19771294,"store_wait_us":9300546,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=3464 batch_us=10141229 ver=b31f916
+writes-tel-w1-r2 nproc=16 load1=4.39 wall_s=20.341 user_s=21.943 sys_s=2.749 maxrss_kb=498100 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":19518366,"store_wait_us":9167159,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=3464 batch_us=10049108 ver=b31f916
+writes-tel-w1-r3 nproc=16 load1=4.35 wall_s=20.383 user_s=21.859 sys_s=2.871 maxrss_kb=509012 rc=0 {"files":0,"handoff_wait_us":0,"parse_us":0,"read_us":19542712,"store_wait_us":9185686,"window_wait_us":0,"worker_idle_us":0,"workers":1,"writer_wait_us":0} store_batches=3464 batch_us=10075106 ver=b31f916
+writes-tel-w2-r1 nproc=16 load1=4.56 wall_s=14.835 user_s=22.980 sys_s=2.891 maxrss_kb=506368 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":11339490,"read_us":13977709,"store_wait_us":9652526,"window_wait_us":13960726,"worker_idle_us":0,"workers":2,"writer_wait_us":4276130} store_batches=3464 batch_us=10489959 ver=b31f916
+writes-tel-w2-r2 nproc=16 load1=3.53 wall_s=15.101 user_s=23.278 sys_s=2.952 maxrss_kb=488712 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":11488871,"read_us":14266859,"store_wait_us":9884135,"window_wait_us":14251353,"worker_idle_us":0,"workers":2,"writer_wait_us":4332116} store_batches=3464 batch_us=10716851 ver=b31f916
+writes-tel-w2-r3 nproc=16 load1=4.32 wall_s=14.834 user_s=22.965 sys_s=2.708 maxrss_kb=488188 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":11270390,"read_us":13991091,"store_wait_us":9666192,"window_wait_us":13975131,"worker_idle_us":0,"workers":2,"writer_wait_us":4273974} store_batches=3464 batch_us=10450714 ver=b31f916
+writes-tel-w4-r1 nproc=16 load1=4.62 wall_s=13.179 user_s=23.329 sys_s=2.809 maxrss_kb=487620 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":12119692,"read_us":12381783,"store_wait_us":9333068,"window_wait_us":12359915,"worker_idle_us":0,"workers":4,"writer_wait_us":2999567} store_batches=3464 batch_us=10131696 ver=b31f916
+writes-tel-w4-r2 nproc=16 load1=4.09 wall_s=13.074 user_s=23.320 sys_s=2.896 maxrss_kb=488736 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":12355638,"read_us":12268117,"store_wait_us":9157145,"window_wait_us":12245562,"worker_idle_us":0,"workers":4,"writer_wait_us":3063484} store_batches=3464 batch_us=9948264 ver=b31f916
+writes-tel-w4-r3 nproc=16 load1=3.97 wall_s=13.302 user_s=23.352 sys_s=2.795 maxrss_kb=483040 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":12088603,"read_us":12458547,"store_wait_us":9332641,"window_wait_us":12437182,"worker_idle_us":0,"workers":4,"writer_wait_us":3076071} store_batches=3464 batch_us=10159449 ver=b31f916
+writes-tel-w8-r1 nproc=16 load1=4.65 wall_s=13.052 user_s=23.643 sys_s=2.618 maxrss_kb=487040 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":12303015,"read_us":12239721,"store_wait_us":9250876,"window_wait_us":12212290,"worker_idle_us":0,"workers":8,"writer_wait_us":2939934} store_batches=3464 batch_us=10075329 ver=b31f916
+writes-tel-w8-r2 nproc=16 load1=3.95 wall_s=12.895 user_s=23.140 sys_s=2.678 maxrss_kb=484116 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":12055656,"read_us":12064228,"store_wait_us":9128308,"window_wait_us":12036074,"worker_idle_us":0,"workers":8,"writer_wait_us":2888707} store_batches=3464 batch_us=9955737 ver=b31f916
+writes-tel-w8-r3 nproc=16 load1=4.07 wall_s=12.971 user_s=23.574 sys_s=2.823 maxrss_kb=499128 rc=0 {"files":3462,"handoff_wait_us":0,"parse_us":12586711,"read_us":12149304,"store_wait_us":9147907,"window_wait_us":12119706,"worker_idle_us":0,"workers":8,"writer_wait_us":2954838} store_batches=3464 batch_us=9919560 ver=b31f916
+
+Drivers
+
+---- mkbig.py ----
+# Merge the per-minute files of one account/region into one large CloudTrail
+# document each, to model a busy account's large S3 deliveries.
+import gzip, json, os, sys, collections
+src, dst = sys.argv[1], sys.argv[2]
+groups = collections.defaultdict(list)
+for root, _, files in os.walk(src):
+    for f in sorted(files):
+        p = os.path.join(root, f)
+        acct, _, region = f.split('_')[:3]
+        groups[(acct, region, root)].append(p)
+for (acct, region, root), paths in sorted(groups.items()):
+    recs = []
+    for p in sorted(paths):
+        with gzip.open(p, 'rt') as fh:
+            recs.extend(json.load(fh)['Records'])
+    rel = os.path.relpath(root, src)
+    od = os.path.join(dst, rel); os.makedirs(od, exist_ok=True)
+    name = f"{acct}_CloudTrail_{region}_20261130T1210Z_BIGFILE{len(recs):07d}.json.gz"
+    with gzip.open(os.path.join(od, name), 'wt', compresslevel=6) as fh:
+        json.dump({"Records": recs}, fh, separators=(',', ':'))
+    print(name, len(recs))
+
+---- mkwrites.py ----
+# Copy a CloudTrail bucket tree, turning a fixed share of read-only records
+# into PutBucketTagging writes on synthetic buckets, so the store writes many
+# rows (a write-heavy variant of the same files). Deterministic: the choice
+# and the values come from a hash of each record's eventID.
+import gzip, hashlib, json, os, sys
+src, dst, share = sys.argv[1], sys.argv[2], float(sys.argv[3])
+for root, _, files in os.walk(src):
+    for f in sorted(files):
+        p = os.path.join(root, f)
+        with gzip.open(p, 'rt') as fh:
+            doc = json.load(fh)
+        for r in doc['Records']:
+            h = int(hashlib.sha256(r['eventID'].encode()).hexdigest()[:12], 16)
+            if not r.get('readOnly') or (h % 10000) >= share * 10000:
+                continue
+            b = f"example-bucket-{h % 5000:04d}"
+            r.update({"eventSource": "s3.amazonaws.com", "eventName": "PutBucketTagging", "readOnly": False,
+                      "eventType": "AwsApiCall", "managementEvent": True, "errorCode": None, "errorMessage": None,
+                      "requestParameters": {"bucketName": b, "Host": b + ".s3.amazonaws.com",
+                          "Tagging": {"TagSet": {"Tag": [{"Key": "team", "Value": f"t{h % 97}"}, {"Key": "rev", "Value": f"{h % 100003:x}"}]}}},
+                      "responseElements": None,
+                      "resources": [{"ARN": "arn:aws:s3:::" + b, "accountId": r.get("recipientAccountId"), "type": "AWS::S3::Bucket"}]})
+            for k in ("errorCode", "errorMessage"):
+                r.pop(k, None)
+        od = os.path.join(dst, os.path.relpath(root, src)); os.makedirs(od, exist_ok=True)
+        with gzip.open(os.path.join(od, f), 'wt', compresslevel=6) as fh:
+            json.dump(doc, fh, separators=(',', ':'))
+
+---- run1.sh ----
+#!/bin/bash
+# run1.sh BIN TAG WORKERS REP OUTDIR [extra args...]
+# One ingest of the corpus into a fresh SQLite store on tmpfs.
+set -u
+BIN=$1 TAG=$2 W=$3 REP=$4 OUT=$5; shift 5
+CORPUS=${CORPUS:-/dev/shm/sc77/bucket}
+WD=/dev/shm/sc77/run-$TAG-w$W-r$REP
+rm -rf "$WD"; mkdir -p "$WD" "$OUT"
+{
+  echo "# tag=$TAG workers=$W rep=$REP bin=$BIN sha256=$(sha256sum "$BIN" | cut -c1-16) corpus=$CORPUS"
+  echo "# nproc=$(nproc) uptime=$(uptime)"
+} > "$OUT/$TAG-w$W-r$REP.log"
+python3 -I "$(dirname "$0")/timeit.py" "$BIN" timeline ingest \
+  --in "$CORPUS" --state "$WD/timeline.jsonl" --progress off \
+  --telemetry "$OUT/$TAG-w$W-r$REP.tel.jsonl" --workers "$W" "$@" >>"$OUT/$TAG-w$W-r$REP.log" 2>&1
+echo "# exit=$? after: uptime=$(uptime)" >> "$OUT/$TAG-w$W-r$REP.log"
+if [ "${KEEPDB:-0}" = 1 ]; then echo "$WD/simplechange.db"; else rm -rf "$WD"; fi
+
+---- timeit.py ----
+import resource, subprocess, sys, time
+t = time.monotonic()
+rc = subprocess.call(sys.argv[1:])
+w = time.monotonic() - t
+r = resource.getrusage(resource.RUSAGE_CHILDREN)
+print(f"TIME wall_s={w:.3f} user_s={r.ru_utime:.3f} sys_s={r.ru_stime:.3f} maxrss_kb={r.ru_maxrss} rc={rc}", file=sys.stderr)
+sys.exit(rc)
+
+---- bench.sh ----
+#!/bin/bash
+# bench.sh OUT: scaling matrix. 3 reps; inside a rep, binaries alternate per
+# worker count so load drift hits all of them alike.
+OUT=$1; mkdir -p $OUT
+for rep in 1 2 3; do
+  for c in bucket writes; do
+    for w in 1 2 4 8; do
+      for b in base tel new; do
+        CORPUS=/dev/shm/sc77/$c ./run1.sh bin2/sc-$b $c-$b $w $rep $OUT >/dev/null
+      done
+    done
+    for w in 1 8; do
+      CORPUS=/dev/shm/sc77/$c ./run1.sh bin2/sc-new $c-newoff $w $rep $OUT --telemetry off >/dev/null
+    done
+  done
+done
+echo done
+
+---- det.sh ----
+#!/bin/bash
+# det.sh OUT: store fingerprints and counters, old vs new binary, workers 1 and 8, both corpora.
+OUT=$1; mkdir -p $OUT
+for c in bucket writes; do for b in base new; do for w in 1 8; do
+  db=$(CORPUS=/dev/shm/sc77/$c KEEPDB=1 ./run1.sh bin2/sc-$b det-$c-$b $w 0 $OUT)
+  python3 -I fp.py "$db" > $OUT/fp-$c-$b-w$w.txt
+  rm -rf "$(dirname "$db")"
+done; done; done
+
+---- fp.py ----
+#!/usr/bin/env python3
+"""Fingerprint a SimpleChange SQLite store: one SHA-256 per table.
+
+Every table and column is hashed in a total order, except:
+  ingest_seq  (a per-transaction counter; reported separately as ingest_seq_top)
+  observed_at (wall-clock time at parse: audit-only, differs on every run)
+  schema_migrations.tstamp (when the migration ran)
+  sc_coverage.seq (claim order: coverage is claimed per account in map order,
+                  so it differs between runs of the same binary; rows are
+                  hashed as a sorted set)
+sc_sessions is hashed with its rowid (stricter than the decoded view).
+Prints: name rows sha256, then a combined sha256 of all lines.
+"""
+import hashlib, sqlite3, sys
+
+SKIP = {"ingest_seq", "observed_at"}
+SKIP_T = {("schema_migrations", "tstamp"), ("sc_coverage", "seq")}
+
+
+def main(path):
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    out = []
+    tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' order by name")]
+    for t in tables:
+        cols = [r[1] for r in con.execute(f"pragma table_info({t})") if r[1] not in SKIP and (t, r[1]) not in SKIP_T]
+        sel = ", ".join(cols)
+        if t == "sc_sessions":
+            sel = "rowid, " + sel
+        h = hashlib.sha256()
+        n = 0
+        for row in con.execute(f"select {sel} from {t} order by {sel}"):
+            h.update(repr(row).encode()); h.update(b"\n"); n += 1
+        out.append(f"{t:22s} {n:9d} {h.hexdigest()}")
+    out.append(f"{'ingest_seq_top':22s} {con.execute('select top from sc_ingest_seq').fetchall()}")
+    out.append(f"{'generation':22s} {con.execute('select org_id, generation from sc_org_generation').fetchall()}")
+    print("\n".join(out))
+    print("combined", hashlib.sha256("\n".join(out).encode()).hexdigest())
+
+
+main(sys.argv[1])

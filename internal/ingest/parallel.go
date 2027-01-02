@@ -18,10 +18,27 @@ package ingest
 // sequential run would have read (it stops at the first failure), not
 // whatever the workers raced ahead to parse.
 //
-// Memory stays bounded with many workers on large files: a worker's parser
-// streams records out of the file and blocks once its small chunk queue is
-// full, so a worker ahead of the writer holds at most a few chunks, not the
-// file's whole parsed contents; the writer drains files strictly in order.
+// Keeping every worker busy: the writer must take files in order, so a file
+// that takes long to parse (one large file among many small ones, as S3
+// delivers them) holds up everything after it. The workers therefore take
+// files from one queue in input order and may run far ahead of the writer:
+// up to readAheadFiles files may be submitted and not yet written, so while
+// the writer waits for the large file, the other workers parse the files
+// after it. Before, at most Workers files could be ahead of the writer, so
+// the other workers finished their files and then sat idle until the large
+// file was written.
+//
+// Memory stays bounded: a worker streams records out of its file, and the
+// events parsed for files the writer has not reached yet share one budget
+// of readAheadChunks chunks (eventBudget); a worker waits for the budget or
+// for the writer to reach its file, whichever comes first. Once the writer
+// has reached a file, its worker stays at most chunkQueue chunks ahead. A
+// file waiting to be written holds its events (within the budget) and its
+// metadata (spans, seconds, telemetry), not its whole parsed contents.
+//
+// No deadlock: the workers start files in input order, so the file the
+// writer needs next has always been started, and its worker never waits for
+// the budget, only for the writer to take its chunks.
 
 import (
 	"context"
@@ -29,6 +46,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/cloudtrail"
@@ -69,35 +87,59 @@ type chunkMsg struct {
 	// input order. nil when the run has telemetry off.
 	tel *telemetry.Ingest
 	err error
+	// tok is how many events of the read-ahead budget the message holds;
+	// the writer returns them once it has written the message.
+	tok int
 }
 
-// chunkQueue bounds the chunks one worker may send ahead of the writer, and
-// chunkEvents bounds one chunk; together with the workers' decoder buffers,
-// memory per worker does not grow with the file's size.
+// chunkQueue bounds the chunks the worker of the file being written may be
+// ahead of the writer, and chunkEvents bounds one chunk; with the read-ahead
+// budget for the files after it, memory does not grow with a file's size.
 const (
 	chunkQueue  = 2
 	chunkEvents = 256
 )
 
-// fileJob is one submitted input and the stream its worker writes chunks to.
+// fileJob is one submitted input and the queue of messages its worker hands
+// to the writer.
 type fileJob struct {
 	seq int
 	ctx context.Context
-	ch  chan chunkMsg
+	in  source.Input
+	// msgs are the messages handed over and not yet taken by the writer;
+	// cond, on mu, signals a change. A queue grows only as far as the budget
+	// lets it while the writer has not reached the file, and to chunkQueue
+	// messages once it has, so an idle file holds no preallocated buffer.
+	mu   sync.Mutex
+	cond *sync.Cond
+	msgs []chunkMsg
+	// head is set when the writer starts on this file; from then on its
+	// worker hands events over without taking them from the budget.
+	head atomic.Bool
 }
 
 // parallel runs the parse workers and the single writer. submit is called
 // once per file input, in input order, by the one goroutine reading the
 // source; the writer consumes jobs strictly in that order.
 type parallel struct {
-	r    *Run
-	sem  chan struct{}  // bounds submitted files from submit until the writer finishes one
-	done chan struct{}  // closed when the writer has drained
-	wg   sync.WaitGroup // parse workers
-	seq  int            // next input index; only submit touches it
+	r *Run
+	// window bounds the files submitted but not yet written: how far the
+	// input listing and the workers may run ahead of the writer.
+	window chan struct{}
+	// queue hands submitted files to the workers in input order, so the file
+	// the writer needs next has always been started before any later one.
+	queue chan *fileJob
+	// budget bounds the events parsed ahead of the writer for files it has
+	// not reached yet, over all of them: a worker takes a message's events
+	// from it before handing the message over, and the writer returns them
+	// when the message is written.
+	budget eventBudget
+	done   chan struct{}  // closed when the writer has drained
+	wg     sync.WaitGroup // parse workers
+	seq    int            // next input index; only submit touches it
 
-	// windowWait is the time submit blocked on sem; only submit touches it,
-	// and finish adds it to the run's pipeline telemetry.
+	// windowWait is the time submit blocked on window; only submit touches
+	// it, and finish adds it to the run's pipeline telemetry.
 	windowWait time.Duration
 
 	mu       sync.Mutex // guards jobs, closed and firstErr; cond waits on it
@@ -107,16 +149,108 @@ type parallel struct {
 	closed   bool
 }
 
-// newParallel starts the writer goroutine. workers > 1.
+// newParallel starts the workers and the writer goroutine. workers > 1.
 func newParallel(r *Run, workers int) *parallel {
+	window, chunks := readAheadFiles(workers), readAheadChunks(workers)
 	p := &parallel{
-		r:    r,
-		sem:  make(chan struct{}, workers),
-		done: make(chan struct{}),
+		r:      r,
+		window: make(chan struct{}, window),
+		queue:  make(chan *fileJob, window),
+		done:   make(chan struct{}),
 	}
+	p.budget.free = chunks * r.chunkSize()
+	p.budget.cond = sync.NewCond(&p.budget.mu)
 	p.cond = sync.NewCond(&p.mu)
+	p.wg.Add(workers)
+	for range workers {
+		go p.work()
+	}
 	go p.writeLoop()
 	return p
+}
+
+// readAheadFiles is how many files may be submitted but not yet written.
+// On a synthetic S3-shaped day (3,456 small files and 6 large ones), 8
+// workers parse about 4,000 small files in the time one large file takes;
+// 256 per worker (2,048 at 8 workers) was as fast as no limit, and a file
+// waiting to be written holds a few KiB of metadata besides its events,
+// which the budget bounds (docs/benchmarks/ingest-worker-scaling.txt).
+func readAheadFiles(workers int) int { return 256 * workers }
+
+// readAheadChunks is how many full chunks of events may wait, over every
+// file the writer has not reached yet: 8 per worker (64, about 16,000 events,
+// at 8 workers). Half of it left the large files' workers waiting for the
+// budget (docs/benchmarks/ingest-worker-scaling.txt).
+func readAheadChunks(workers int) int { return 8 * workers }
+
+// chunkSize is the events a worker sends in one message.
+func (r *Run) chunkSize() int { return min(r.opt.BatchSize, chunkEvents) }
+
+// eventBudget counts the events that may be parsed ahead of the writer.
+type eventBudget struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	free int
+}
+
+// take takes n events from the budget, waiting while too few are free,
+// unless the writer reaches the file first (head): then it takes nothing.
+// It returns how many it took and how long it waited.
+func (b *eventBudget) take(n int, head *atomic.Bool) (int, time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.free >= n {
+		b.free -= n
+		return n, 0
+	}
+	t := time.Now()
+	for b.free < n && !head.Load() {
+		b.cond.Wait()
+	}
+	if b.free < n {
+		return 0, time.Since(t)
+	}
+	b.free -= n
+	return n, time.Since(t)
+}
+
+// give returns n events to the budget and wakes the waiting workers; n == 0
+// only wakes them (the writer reached a file).
+func (b *eventBudget) give(n int) {
+	b.mu.Lock()
+	b.free += n
+	b.cond.Broadcast()
+	b.mu.Unlock()
+}
+
+// work parses queued files, one at a time, until the queue is closed.
+func (p *parallel) work() {
+	defer p.wg.Done()
+	var idle time.Duration
+	defer func() {
+		if pipe := p.r.pipe; pipe != nil {
+			pipe.AddDur(&pipe.WorkerIdleUS, idle)
+		}
+	}()
+	for {
+		var j *fileJob
+		var ok bool
+		select {
+		case j, ok = <-p.queue:
+		default:
+			t := time.Now()
+			j, ok = <-p.queue
+			idle += time.Since(t)
+		}
+		if !ok {
+			return
+		}
+		if p.err() != nil {
+			j.put(chunkMsg{final: true})
+			continue
+		}
+		p.r.parseInput(p, j)
+	}
 }
 
 // err returns the first error seen, if any.
@@ -144,27 +278,20 @@ func (p *parallel) setErr(err error) {
 // is ever stored anyway.
 func (p *parallel) submit(ctx context.Context, in source.Input) error {
 	select {
-	case p.sem <- struct{}{}:
+	case p.window <- struct{}{}:
 	default:
 		t := time.Now()
-		p.sem <- struct{}{}
+		p.window <- struct{}{}
 		p.windowWait += time.Since(t)
 	}
-	j := &fileJob{seq: p.seq, ctx: ctx, ch: make(chan chunkMsg, chunkQueue)}
+	j := &fileJob{seq: p.seq, ctx: ctx, in: in}
+	j.cond = sync.NewCond(&j.mu)
 	p.seq++
 	p.mu.Lock()
 	p.jobs = append(p.jobs, j)
 	p.cond.Signal()
 	p.mu.Unlock()
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
-		if p.err() != nil {
-			j.ch <- chunkMsg{final: true}
-			return
-		}
-		p.r.parseInput(ctx, in, j.ch)
-	}()
+	p.queue <- j // never blocks: the queue holds as many files as the window
 	return nil
 }
 
@@ -180,6 +307,7 @@ func (p *parallel) finish(context.Context) error {
 	p.closed = true
 	p.cond.Broadcast()
 	p.mu.Unlock()
+	close(p.queue)
 	p.wg.Wait()
 	<-p.done
 	if pipe := p.r.pipe; pipe != nil {
@@ -217,6 +345,8 @@ func (p *parallel) writeLoop() {
 		}
 		j := p.jobs[idx]
 		p.mu.Unlock()
+		j.head.Store(true)
+		p.budget.give(0)
 		var err error
 		if !failed {
 			err = p.writeJob(j, false)
@@ -227,7 +357,7 @@ func (p *parallel) writeLoop() {
 			p.setErr(err)
 			failed = true
 		}
-		<-p.sem
+		<-p.window
 	}
 }
 
@@ -262,23 +392,15 @@ func (p *parallel) writeJob(j *fileJob, skip bool) error {
 		}
 	}()
 	for {
-		var msg chunkMsg
-		var ok bool
-		select {
-		case msg, ok = <-j.ch:
-		default:
-			t := time.Now()
-			msg, ok = <-j.ch
-			waited += time.Since(t)
-		}
-		if !ok {
-			break
-		}
+		msg := j.next(&waited)
 		if !skip && !storeErr && len(msg.events) > 0 {
 			if err := p.writeEvents(j.ctx, msg.events); err != nil {
 				storeErr = true
 				jobErr = err
 			}
+		}
+		if msg.tok > 0 {
+			p.budget.give(msg.tok)
 		}
 		if !msg.final {
 			continue
@@ -333,10 +455,46 @@ func (p *parallel) writeJob(j *fileJob, skip bool) error {
 		r.inputs = append(r.inputs, input{streams: msg.spans, tenants: tenants})
 		return nil
 	}
-	if skip {
-		return nil
+}
+
+// put appends msg to the file's queue. Once the writer has reached the file,
+// a message that holds no budget waits while chunkQueue messages are queued,
+// so a worker stays only a few chunks ahead of the writer; before that, only
+// the budget bounds the queue (put is called after the budget was taken).
+// It returns how long it waited.
+func (j *fileJob) put(msg chunkMsg) time.Duration {
+	var waited time.Duration
+	j.mu.Lock()
+	if msg.tok == 0 && j.head.Load() && len(j.msgs) >= chunkQueue {
+		t := time.Now()
+		for len(j.msgs) >= chunkQueue {
+			j.cond.Wait()
+		}
+		waited = time.Since(t)
 	}
-	return errors.New("ingest: parallel worker ended without a result")
+	j.msgs = append(j.msgs, msg)
+	j.cond.Broadcast()
+	j.mu.Unlock()
+	return waited
+}
+
+// next takes the file's next message, waiting until there is one; the wait
+// is added to waited.
+func (j *fileJob) next(waited *time.Duration) chunkMsg {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if len(j.msgs) == 0 {
+		t := time.Now()
+		for len(j.msgs) == 0 {
+			j.cond.Wait()
+		}
+		*waited += time.Since(t)
+	}
+	msg := j.msgs[0]
+	j.msgs[0] = chunkMsg{}
+	j.msgs = j.msgs[1:]
+	j.cond.Broadcast()
+	return msg
 }
 
 // fileParser is one worker's view while reading a file: the metadata and
@@ -344,9 +502,10 @@ func (p *parallel) writeJob(j *fileJob, skip bool) error {
 // to the writer.
 type fileParser struct {
 	r         *Run
+	p         *parallel
+	job       *fileJob
 	started   time.Time     // when the worker began the file
 	blocked   time.Duration // time blocked handing chunks to the writer
-	ch        chan<- chunkMsg
 	nf        *normalize.Normalizer
 	tel       *telemetry.Ingest
 	spans     map[timeline.Stream][2]time.Time
@@ -362,9 +521,10 @@ type fileParser struct {
 // telemetry, and sends the events in bounded chunks, ending with a final
 // message carrying the file's metadata and read error. Open, decode and read
 // errors are classified by readFault, exactly as the sequential path does.
-func (r *Run) parseInput(ctx context.Context, in source.Input, ch chan<- chunkMsg) {
-	w := &fileParser{r: r, started: time.Now(), ch: ch, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{},
-		chunkSize: min(r.opt.BatchSize, chunkEvents)}
+func (r *Run) parseInput(p *parallel, j *fileJob) {
+	ctx, in := j.ctx, j.in
+	w := &fileParser{r: r, p: p, job: j, started: time.Now(), spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{},
+		chunkSize: r.chunkSize()}
 	nf := r.opt.Normalizer
 	if r.tel != nil {
 		w.tel = telemetry.NewIngest(r.opt.Now())
@@ -461,18 +621,18 @@ func (w *fileParser) send() {
 	w.events = nil
 }
 
-// put hands one message to the writer, timing the wait only when the
-// file's queue is full (the writer has not reached the file yet, or is still
-// writing what it was handed).
+// put hands one message to the writer. Until the writer has reached the
+// file, a message with events first takes a budget token, so the events
+// parsed ahead of the writer stay bounded over all files; the wait for a
+// token ends as soon as a token is free or the writer reaches the file.
+// Waits are timed only when they block.
 func (w *fileParser) put(msg chunkMsg) {
-	select {
-	case w.ch <- msg:
-		return
-	default:
+	if n := len(msg.events); n > 0 && !w.job.head.Load() {
+		var waited time.Duration
+		msg.tok, waited = w.p.budget.take(n, &w.job.head)
+		w.blocked += waited
 	}
-	t := time.Now()
-	w.ch <- msg
-	w.blocked += time.Since(t)
+	w.blocked += w.job.put(msg)
 }
 
 // finish sends the final chunk with any remaining events and the file's
