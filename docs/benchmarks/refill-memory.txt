@@ -1,0 +1,42 @@
+Refill peak heap: base vs new
+=============================
+
+Fixture (synthetic): internal/attrib/TestRefillMemoryScale.
+150,000 changes of account 111111111111 are stored and filled. Then
+20,000 changes of account 222222222222, 300,000 extra AssumeRole sessions
+(unreferenced by any call) and a Reopens hook reopening the first part's
+key links (150,000 answers) are added, and the next Update runs. The new
+changes alone are below the early-refill share; the reopened answers push
+the pending count to 170,000, so this is a late ModeRefill (default
+thresholds: at least 100,000 pending and a fifth of the store). Event ids
+are fixed hashes (UUID shape), keys ASIAEXAMPLE*, accounts 111111111111
+and 222222222222. The fixture has about 302,000 changed sessions, above
+the 300,000 threshold at which the pre-fill link pass uses two hash buckets
+(smaller sets use one).
+
+Command (from the repository root, in the package):
+  SIMPLE_CHANGE_REFILL_MEM=1 \
+  SIMPLE_CHANGE_REFILL_MEM_CHANGES=150000 \
+  SIMPLE_CHANGE_REFILL_MEM_CHANGES_B=20000 \
+  SIMPLE_CHANGE_REFILL_MEM_SESSIONS=300000 \
+  go test ./internal/attrib -run TestRefillMemoryScale -v
+
+Peak heap is runtime.MemStats.HeapAlloc sampled by a goroutine every 1 ms
+around each Update (not RSS). The phase timings in the same line are wall
+time on a shared machine (AMD Ryzen 7 8845HS, Linux/amd64, Go 1.27.4,
+variable load), so compare them only loosely.
+
+Base 57ba043:
+  changes=150000 changesB=20000 extra_sessions=300000 fillA=2.48s resetB=25ms fillB=2.536s updateB=8.132s mode=refill answers=170000 pending=170000 reopened=150000 first_fill_peak_mb=81.4 refill_peak_mb=506.3 total_alloc_mb=3255.8
+
+New (this change):
+  changes=150000 changesB=20000 extra_sessions=300000 fillA=2.364s resetB=26ms fillB=2.554s updateB=9.032s mode=refill answers=170000 pending=170000 reopened=150000 first_fill_peak_mb=84.4 refill_peak_mb=89.9 total_alloc_mb=2453.8
+
+The refill peak heap falls from 506.3 MB to 89.9 MB (5.6x). The first
+fill peaks at 81-84 MB in both, so the refill goes from about 6.2x the
+first fill's peak to 1.07x. On this 302,000-session fixture (two hash
+buckets) refill wall time is 9.0 s against 8.1 s; the reset is 25 ms and
+the 170,000-answer fill about 2.5 s in both. Answers stored and output are
+the same (TestRefillMatchesIncremental, TestRefillThresholds and
+TestRefillFromReopenedLinksMatchesIncremental compare the refill path with
+the incremental path).

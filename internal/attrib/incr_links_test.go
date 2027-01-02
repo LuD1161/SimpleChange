@@ -1,6 +1,7 @@
 package attrib
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -49,6 +50,37 @@ func TestRepeatedSessionARNDoesNotReopenOldAnswer(t *testing.T) {
 		t.Errorf("reopened %d answers through a later session with the same ARN: %+v", res.Reopened[string(store.LinkSessionARN)], res.Reopened)
 	}
 	_ = res
+	same(t, d, Config{}, nil)
+}
+
+// Two changed sessions with the same session ARN, inserted later-issued
+// first and earlier-issued second: the earlier one must still reopen the
+// stored answer that recorded the ARN, exactly as one query with the
+// earliest issue time does.
+func TestDuplicateSessionARNEarlierIssuedLater(t *testing.T) {
+	d := answerDB(t)
+	arn := "arn:aws:sts::111111111111:assumed-role/deploy/stable"
+	s1 := timeline.Session{Tenant: "111111111111", EventID: "s1", Kind: timeline.SessionAssumeRole,
+		AccessKeyID: "ASIAEXAMPLEKEY000001", RoleARN: "arn:aws:iam::111111111111:role/deploy",
+		SessionName: "stable", SessionARN: arn, IssuedAt: t0, Expires: t0.Add(time.Hour),
+		Caller: timeline.Actor{Type: "IAMUser", SourceIdentity: carol, AccessKeyID: "AKIAEXAMPLECAROL0001"}}
+	e1 := callRow("e1", 300, timeline.Actor{Type: "AssumedRole", SourceIdentity: arn,
+		IssuerARN: s1.RoleARN, AccessKeyID: "ASIAEXAMPLEOTHER0001", AssertedIdentity: "stable"})
+	store1(t, d, []timeline.Row{e1}, s1)
+	mustUpdate(t, d, UpdateOptions{}, ModeFill)
+
+	later := s1
+	later.EventID, later.AccessKeyID = "s-late", "ASIAEXAMPLEKEY000002"
+	later.IssuedAt, later.Expires = t0.Add(2*time.Hour), t0.Add(3*time.Hour)
+	earlier := s1
+	earlier.EventID, earlier.AccessKeyID = "s-earlier", "ASIAEXAMPLEKEY000003"
+	earlier.IssuedAt, earlier.Expires = t0.Add(time.Minute), t0.Add(2*time.Hour)
+	store1(t, d, nil, later)
+	store1(t, d, nil, earlier)
+	res := mustUpdate(t, d, UpdateOptions{StoredConfig: true, NoFill: true}, ModeIncremental)
+	if res.Reopened[string(store.LinkSessionARN)] != 1 {
+		t.Errorf("reopened %d answers through the earlier duplicate ARN, want 1: %+v", res.Reopened[string(store.LinkSessionARN)], res)
+	}
 	same(t, d, Config{}, nil)
 }
 
@@ -137,6 +169,33 @@ func TestLateSessionStillReopens(t *testing.T) {
 	if after := actorOf(same(t, d, Config{}, nil), "e1"); after != "person carol@example.com "+RuleSessionARN {
 		t.Fatalf("e1 after its late session: %s", after)
 	}
+}
+
+// A Reopens-hook link that names the same session ARN as a changed
+// session keeps the session kind's attribution, as the base links map did.
+func TestReopenHookSharingSessionLinkKeepsKind(t *testing.T) {
+	d := answerDB(t)
+	arn := "arn:aws:sts::111111111111:assumed-role/deploy/stable"
+	s1 := timeline.Session{Tenant: "111111111111", EventID: "s1", Kind: timeline.SessionAssumeRole,
+		AccessKeyID: "ASIAEXAMPLEKEY000001", RoleARN: "arn:aws:iam::111111111111:role/deploy",
+		SessionName: "stable", SessionARN: arn, IssuedAt: t0, Expires: t0.Add(time.Hour),
+		Caller: timeline.Actor{Type: "IAMUser", SourceIdentity: carol, AccessKeyID: "AKIAEXAMPLECAROL0001"}}
+	e1 := callRow("e1", 300, timeline.Actor{Type: "AssumedRole", SourceIdentity: arn,
+		IssuerARN: s1.RoleARN, AccessKeyID: "ASIAEXAMPLEOTHER0001", AssertedIdentity: "stable"})
+	store1(t, d, []timeline.Row{e1}, s1)
+	mustUpdate(t, d, UpdateOptions{}, ModeFill)
+	s2 := s1
+	s2.EventID, s2.AccessKeyID = "s2", "ASIAEXAMPLEKEY000002"
+	s2.IssuedAt, s2.Expires = t0.Add(2*time.Hour), t0.Add(3*time.Hour)
+	store1(t, d, nil, s2)
+	reopen := func(context.Context, string, int64, int64) ([]store.Link, error) {
+		return []store.Link{{Kind: store.LinkSessionARN, Value: arn}}, nil
+	}
+	res := mustUpdate(t, d, UpdateOptions{StoredConfig: true, NoFill: true, Reopens: reopen}, ModeIncremental)
+	if res.Reopened[string(store.LinkSessionARN)] != 1 || res.Reopened["reopen"] != 0 {
+		t.Errorf("Reopened = %+v, want A=1 and reopen=0", res.Reopened)
+	}
+	same(t, d, Config{}, nil)
 }
 
 // Incremental reports new changes separately from stored answers reopened

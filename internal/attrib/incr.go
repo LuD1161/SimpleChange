@@ -880,8 +880,12 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		res.Mode = ModeCurrent
 		return res, nil
 	}
-	todo := map[timeline.EventKey]struct{}{}
-	newKeys := map[timeline.EventKey]struct{}{}
+	// pending holds every answer this run must work out: new changes
+	// (stored since the mark) and stored answers reopened by a link. It
+	// stores full event keys while they are small; if a refill becomes
+	// certain while links are queried, it switches to 128-bit fingerprints.
+	hk := newHashKey()
+	pending := newPendingTracker(org, hk)
 	// A touched link reopens the answers that recorded it, but a session
 	// link only those whose event is not older than the session: a call
 	// before a session was issued cannot have read it, and a role session
@@ -908,7 +912,7 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		links[l] = touch{why: why, from: from}
 	}
 	if err := ans.ChangedRows(ctx, org, m.Mark, top, func(k timeline.EventKey, subject string) error {
-		todo[k], newKeys[k] = struct{}{}, struct{}{}
+		pending.addNew(k)
 		if strings.Contains(subject, ":user/") {
 			rows, err := ans.EventRowsOf(ctx, k)
 			if err != nil {
@@ -922,32 +926,144 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 	}); err != nil {
 		return res, err
 	}
-	res.New = len(todo)
-	res.Reopened["row"] = len(todo)
+	res.New = pending.newCount
+	res.Reopened["row"] = res.New
 	// The new changes alone can be enough to refill. Then the reopen
 	// lookups below (one per key and session ARN of every session stored
 	// since the mark, millions on a busy day) would be wasted: the refill
 	// works out every answer anyway, so it starts now, and reports only
 	// the new changes as pending.
-	if refill, stored, err := wantRefill(ctx, ans, org, len(todo), res.New, o); err != nil {
+	if refill, stored, err := wantRefill(ctx, ans, org, pending.count(), res.New, o); err != nil {
 		return res, err
 	} else if refill {
-		return refillAll(ctx, st, ans, org, cfg, o, &res, len(todo), stored, cfgChanged)
+		pendingCount := pending.count()
+		pending.clear()
+		links = nil
+		runtime.GC()
+		return refillAll(ctx, st, ans, org, cfg, o, &res, pendingCount, stored, cfgChanged)
 	}
-	if err := ans.ChangedSessions(ctx, org, m.Mark, top, func(ss *timeline.Session) error {
-		from := time.Time{}
-		if !ss.IssuedAt.IsZero() {
-			// The same skew the live joins allow by key (session), by
-			// session ARN (sessionByARN) and for an Identity Center sign-in
-			// (ssoSignIn, whose lookup is inside the session's creation
-			// window): a call earlier than this cannot read the session.
-			from = ss.IssuedAt.Add(-sessionSkew)
+	// If pending answers (new changes plus reopened ones) meet the refill
+	// rule while links are queried, a refill is certain: the count only
+	// grows. At that point swap full event keys for fingerprints, so
+	// millions of pending answers stay small.
+	storedKnown, storedCount, refillCertain := false, int64(0), false
+	counter, hasCounter := ans.(store.AnswerCounter)
+	tryHash := func() error {
+		if pending.hashed || o.NoFill || o.noRefill || !hasCounter || pending.count() < refillMin {
+			return nil
 		}
-		link(store.Link{Kind: store.LinkAccessKey, Value: ss.AccessKeyID}, string(store.LinkAccessKey), from)
-		link(store.Link{Kind: store.LinkSessionARN, Value: ss.SessionARN}, string(store.LinkSessionARN), from)
+		if !storedKnown {
+			n, err := counter.AnswerCount(ctx, org)
+			if err != nil {
+				return err
+			}
+			storedCount = n
+			storedKnown = true
+		}
+		// The same comparison as wantRefill, on the same float values: if
+		// this is true, refillAtEnd must choose a refill.
+		if float64(pending.count()) >= refillShare*float64(storedCount+int64(res.New)) {
+			refillCertain = true
+			pending.hashKeys()
+			if pending.count() >= 100_000 {
+				runtime.GC()
+			}
+		}
 		return nil
-	}); err != nil {
-		return res, err
+	}
+	type sessionLinker interface {
+		ChangedSessionLinks(ctx context.Context, org string, after, upTo int64,
+			fn func(accessKeyID, sessionARN string, issuedAt time.Time) error) error
+	}
+	type answerLinkRanger interface {
+		AnswersByLinkRange(ctx context.Context, org string, l store.Link, from, to time.Time, fn func(timeline.EventKey) error) error
+	}
+	const sessionBucketThreshold = 300_000
+	buckets := uint64(1)
+	if c, ok := ans.(interface {
+		CountChangedSessions(ctx context.Context, org string, after, upTo int64) (int, error)
+	}); ok {
+		n, err := c.CountChangedSessions(ctx, org, m.Mark, top)
+		if err != nil {
+			return res, err
+		}
+		if n > sessionBucketThreshold {
+			buckets = 2
+		}
+	}
+	var seenLinks *sessionLinkSet
+	runLink := func(h linkHash, l store.Link, t touch) error {
+		if l.Value == "" {
+			return nil
+		}
+		existed, update, prevFromKey := seenLinks.begin(h, timeKey(t.from))
+		why := t.why
+		if existed {
+			// The first query came from a changed session's link, whose
+			// trigger name is its kind; keep that attribution when a later
+			// Reopens/config link names the same link with an earlier bound.
+			why = string(l.Kind)
+		}
+		if !existed {
+			res.Lookups++
+		}
+		if !update {
+			return nil
+		}
+		local := 0
+		if existed {
+			prevFrom := timeFromKey(prevFromKey)
+			if ranger, ok := ans.(answerLinkRanger); ok {
+				if err := ranger.AnswersByLinkRange(ctx, org, l, t.from, prevFrom, func(k timeline.EventKey) error {
+					if pending.reopen(k) {
+						local++
+					}
+					return tryHash()
+				}); err != nil {
+					return err
+				}
+				if local > 0 {
+					res.Reopened[why] += local
+				}
+				return nil
+			}
+			// Fallback for a store with no bounded query: ask from the
+			// earlier bound and for the old bound's count, then add the
+			// difference.
+			if err := ans.AnswersByLink(ctx, org, l, t.from, func(k timeline.EventKey) error {
+				if pending.reopen(k) {
+					local++
+				}
+				return tryHash()
+			}); err != nil {
+				return err
+			}
+			prevCount := 0
+			if err := ans.AnswersByLink(ctx, org, l, prevFrom, func(k timeline.EventKey) error {
+				if pending.countsReopen(k) {
+					prevCount++
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if added := local - prevCount; added > 0 {
+				res.Reopened[why] += added
+			}
+			return nil
+		}
+		if err := ans.AnswersByLink(ctx, org, l, t.from, func(k timeline.EventKey) error {
+			if pending.reopen(k) {
+				local++
+			}
+			return tryHash()
+		}); err != nil {
+			return err
+		}
+		if local > 0 {
+			res.Reopened[t.why] += local
+		}
+		return nil
 	}
 	roles, err := sortedRoles(ctx, st, org)
 	if err != nil {
@@ -968,30 +1084,77 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 			link(l, "reopen", time.Time{})
 		}
 	}
-	for l, t := range links {
-		res.Lookups++
-		if err := ans.AnswersByLink(ctx, org, l, t.from, func(k timeline.EventKey) error {
-			_, isNew := newKeys[k]
-			if _, ok := todo[k]; !ok {
-				todo[k] = struct{}{}
+	visitSessions := func(fn func(accessKeyID, sessionARN string, issuedAt time.Time) error) error {
+		if l, ok := ans.(sessionLinker); ok {
+			return l.ChangedSessionLinks(ctx, org, m.Mark, top, fn)
+		}
+		return ans.ChangedSessions(ctx, org, m.Mark, top, func(ss *timeline.Session) error {
+			return fn(ss.AccessKeyID, ss.SessionARN, ss.IssuedAt)
+		})
+	}
+	for b := uint64(0); b < buckets; b++ {
+		seenLinks = &sessionLinkSet{}
+		if err := visitSessions(func(accessKeyID, sessionARN string, issuedAt time.Time) error {
+			from := time.Time{}
+			if !issuedAt.IsZero() {
+				// The same skew the live joins allow by key (session), by
+				// session ARN (sessionByARN) and for an Identity Center sign-in
+				// (ssoSignIn, whose lookup is inside the session's creation
+				// window): a call earlier than this cannot read the session.
+				from = issuedAt.Add(-sessionSkew)
 			}
-			if !isNew {
-				res.Reopened[t.why]++
+			for _, sl := range [2]struct {
+				kind  store.LinkKind
+				value string
+			}{{store.LinkAccessKey, accessKeyID}, {store.LinkSessionARN, sessionARN}} {
+				if sl.value == "" {
+					continue
+				}
+				h := hk.linkedHash(string(sl.kind), sl.value)
+				if h.a%buckets != b {
+					continue
+				}
+				if err := runLink(h, store.Link{Kind: sl.kind, Value: sl.value}, touch{why: string(sl.kind), from: from}); err != nil {
+					return err
+				}
 			}
 			return nil
 		}); err != nil {
 			return res, err
 		}
+		for l, t := range links {
+			h := hk.linkedHash(string(l.Kind), l.Value)
+			if h.a%buckets != b {
+				continue
+			}
+			if err := runLink(h, l, t); err != nil {
+				return res, err
+			}
+		}
 	}
-	res.ReopenedExisting = len(todo) - len(newKeys)
-	if refill, stored, err := wantRefill(ctx, ans, org, len(todo), res.New, o); err != nil {
-		return res, err
-	} else if refill {
-		return refillAll(ctx, st, ans, org, cfg, o, &res, len(todo), stored, cfgChanged)
+	seenLinks = nil
+	pendingCount := pending.count()
+	res.ReopenedExisting = pending.reopenedCount
+	doRefill := refillCertain
+	storedCountForRefill := storedCount
+	if !doRefill {
+		var err error
+		doRefill, storedCountForRefill, err = wantRefill(ctx, ans, org, pendingCount, res.New, o)
+		if err != nil {
+			return res, err
+		}
 	}
-	keys := make([]timeline.EventKey, 0, len(todo))
-	for k := range todo {
-		keys = append(keys, k)
+	if doRefill {
+		pending.clear()
+		links = nil
+		runtime.GC()
+		return refillAll(ctx, st, ans, org, cfg, o, &res, pendingCount, storedCountForRefill, cfgChanged)
+	}
+	links = nil
+	keys := pending.eventKeys()
+	pending.clear()
+	if len(keys) > 100_000 {
+		runtime.GC()
 	}
 	slices.SortFunc(keys, func(a, b timeline.EventKey) int {
 		return cmp.Or(cmp.Compare(a.EventID, b.EventID), cmp.Compare(a.Tenant, b.Tenant), cmp.Compare(a.Source, b.Source))

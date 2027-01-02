@@ -3,6 +3,7 @@ package pgstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -304,5 +305,36 @@ func TestPruneMidMonthKeepsCurrentMonthAnswers(t *testing.T) {
 	want := []store.Link{{Kind: store.LinkIAMUser, Value: "arn:aws:iam::111111111111:user/build-bot"}}
 	if !slices.Equal(links, want) {
 		t.Errorf("deletion records %v, want %v", links, want)
+	}
+}
+
+// AnswersByLinkRange returns only the answers in [from, to), like the
+// SQLite query.
+func TestAnswersByLinkRange(t *testing.T) {
+	d, _ := migrated(t)
+	ctx := context.Background()
+	link := store.Link{Kind: store.LinkAccessKey, Value: "ASIAEXAMPLERANGE0001"}
+	t0 := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	var put []store.StoredAnswer
+	for i := 0; i < 5; i++ {
+		put = append(put, store.StoredAnswer{
+			AnswerKey: store.AnswerKey{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail,
+				Tenant: "111111111111", EventID: fmt.Sprintf("e%d", i)}, OccurredAt: t0.Add(time.Duration(i) * time.Second)},
+			Answer: []byte("a"), Links: []store.Link{link},
+		})
+	}
+	if err := d.PutAnswers(ctx, "o", store.AnswerWrite{Put: put}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := d.AnswersByLinkRange(ctx, "o", link, t0.Add(time.Second), t0.Add(4*time.Second), func(k timeline.EventKey) error {
+		got = append(got, k.EventID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := []string{"e1", "e2", "e3"}; !slices.Equal(got, want) {
+		t.Errorf("range = %v, want %v", got, want)
 	}
 }

@@ -186,3 +186,69 @@ func TestParallelFillMatchesSerial(t *testing.T) {
 	}
 	same(t, ref, Config{}, nil)
 }
+
+// A refill can also become certain only after a link reopens many stored
+// answers (the new changes alone are below the share): the pending keys
+// switch to fingerprints mid-query and the result matches the incremental
+// run answer for answer and count for count.
+func TestRefillFromReopenedLinksMatchesIncremental(t *testing.T) {
+	seed := func(t *testing.T) *sqlitestore.DB {
+		d := answerDB(t)
+		const key = "ASIAEXAMPLEKEY00000001"
+		rows := make([]timeline.Row, 0, 10)
+		for i := 0; i < 10; i++ {
+			rows = append(rows, roleCall(fmt.Sprintf("old-%d", i), 10+i, key))
+		}
+		store1(t, d, rows)
+		mustUpdate(t, d, UpdateOptions{}, ModeFill)
+		store1(t, d, []timeline.Row{carolCall("new", 100)}, carolSession("s-key", key))
+		return d
+	}
+	inc, ref := seed(t), seed(t)
+	oldMin, oldShare := refillMin, refillShare
+	defer func() { refillMin, refillShare = oldMin, oldShare }()
+	refillMin, refillShare = 1<<30, 0.25
+	ri := mustUpdate(t, inc, UpdateOptions{StoredConfig: true, NoFill: true}, ModeIncremental)
+	refillMin, refillShare = 1, 0.25
+	rr := mustUpdate(t, ref, UpdateOptions{StoredConfig: true}, ModeRefill)
+	if ri.New != rr.New || ri.ReopenedExisting != rr.ReopenedExisting || rr.Pending != ri.New+ri.ReopenedExisting || rr.Stored != 10 {
+		t.Fatalf("refill counts %+v, incremental %+v", rr, ri)
+	}
+	if rr.Reopened[string(store.LinkAccessKey)] == 0 {
+		t.Errorf("refill reopened by key: %+v", rr.Reopened)
+	}
+	for k, v := range ri.Reopened {
+		if rr.Reopened[k] != v {
+			t.Errorf("reopened[%s] refill %d, incremental %d", k, rr.Reopened[k], v)
+		}
+	}
+	if a, b := storedOutput(t, inc), storedOutput(t, ref); a != b {
+		t.Fatalf("answers differ:\nincremental\n%s\nrefill\n%s", a, b)
+	}
+	same(t, ref, Config{}, nil)
+}
+
+// A pending count between the truncated and exact refill share must stay
+// incremental and still write its answers (the fingerprint switch and the
+// refill decision use the same comparison).
+func TestRefillShareNoTruncation(t *testing.T) {
+	d := answerDB(t)
+	const key = "ASIAEXAMPLEKEY00000001"
+	rows := make([]timeline.Row, 0, 10)
+	for i := 0; i < 8; i++ {
+		rows = append(rows, roleCall(fmt.Sprintf("old-%d", i), 10+i, key))
+	}
+	rows = append(rows, carolCall("other-1", 30), carolCall("other-2", 31))
+	store1(t, d, rows)
+	mustUpdate(t, d, UpdateOptions{}, ModeFill)
+	store1(t, d, []timeline.Row{carolCall("new", 100)}, carolSession("s-key", key))
+	oldMin, oldShare := refillMin, refillShare
+	defer func() { refillMin, refillShare = oldMin, oldShare }()
+	refillMin, refillShare = 1, 0.85
+	// 1 new + 8 reopened = 9 pending; 9 >= 0.85*(10+1)=9.35 is false.
+	res := mustUpdate(t, d, UpdateOptions{StoredConfig: true}, ModeIncremental)
+	if res.New != 1 || res.ReopenedExisting != 8 || res.Attributed != 9 {
+		t.Fatalf("incremental result %+v, want new 1, reopened 8, attributed 9", res)
+	}
+	same(t, d, Config{}, nil)
+}

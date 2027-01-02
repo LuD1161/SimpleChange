@@ -179,6 +179,48 @@ WHERE v.org_id = $1 AND v.kind = $2 AND v.value = $3 AND a.occurred_at >= $4`, o
 	return nil
 }
 
+// AnswersByLinkRange implements the bounded form of AnswersByLink: the
+// answers that recorded l whose event time is at least from and before to.
+func (d *DB) AnswersByLinkRange(ctx context.Context, org string, l store.Link, from, to time.Time, fn func(k timeline.EventKey) error) error {
+	fromAt, err := answerTS(from)
+	if err != nil {
+		return err
+	}
+	toAt, err := answerTS(to)
+	if err != nil {
+		return err
+	}
+	rows, err := d.pool.Query(ctx, `SELECT a.source, a.source_tenant, a.source_event_id
+FROM sc_attr_link_values v
+JOIN sc_attr_links l ON l.org_id = v.org_id AND l.link = v.id
+JOIN sc_attr_answers a ON a.id = l.answer
+WHERE v.org_id = $1 AND v.kind = $2 AND v.value = $3 AND a.occurred_at >= $4 AND a.occurred_at < $5`,
+		org, string(l.Kind), l.Value, fromAt, toAt)
+	if err != nil {
+		return d.wrap("answers by link range", err)
+	}
+	var keys []timeline.EventKey
+	for rows.Next() {
+		k := timeline.EventKey{Org: org}
+		if err := rows.Scan(&k.Source, &k.Tenant, &k.EventID); err != nil {
+			rows.Close()
+			return d.wrap("answers by link range", err)
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return d.wrap("answers by link range", err)
+	}
+	rows.Close()
+	for _, k := range keys {
+		if err := fn(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // AnswersBetween implements store.Answers: one range of the answers'
 // unique key, which is in event order.
 func (d *DB) AnswersBetween(ctx context.Context, org string, from, to store.AnswerKey, fn func(a *store.StoredAnswer) error) error {

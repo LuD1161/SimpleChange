@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -39,66 +40,114 @@ func (d *DB) TopSeq(ctx context.Context, _ string) (int64, error) {
 	return top, nil
 }
 
+// changedPage is how many changed rows or sessions one page holds. Each page
+// is read into memory, its statement closed, then handed to the callback, so
+// a callback may query the store and memory stays bounded by the page.
+const changedPage = 2000
+
 // ChangedRows implements store.Answers, off the partial (org_id,
-// ingest_seq) index.
+// ingest_seq) index, in pages ordered by (ingest_seq, rowid).
 func (d *DB) ChangedRows(ctx context.Context, org string, after, upTo int64, fn func(k timeline.EventKey, subject string) error) error {
 	if upTo <= after {
 		return nil
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT source, source_tenant, source_event_id, subject FROM sc_timeline_rows
-WHERE org_id = ? AND ingest_seq > ? AND ingest_seq <= ? AND ingest_seq > 0`, org, after, upTo)
-	if err != nil {
-		return d.wrap("changed rows", err)
-	}
-	// The keys are read first and fn called after, so fn may query the
-	// file (a reader holds no statement open across fn).
 	type ref struct {
 		k       timeline.EventKey
 		subject string
 	}
-	var refs []ref
-	for rows.Next() {
-		r := ref{k: timeline.EventKey{Org: org}}
-		if err := rows.Scan(&r.k.Source, &r.k.Tenant, &r.k.EventID, &r.subject); err != nil {
+	lastSeq, lastRowid := after, int64(math.MinInt64)
+	for {
+		rows, err := d.db.QueryContext(ctx, `SELECT ingest_seq, rowid, source, source_tenant, source_event_id, subject
+FROM sc_timeline_rows
+WHERE org_id = ? AND ingest_seq > ? AND ingest_seq <= ? AND ingest_seq > 0
+  AND (ingest_seq, rowid) > (?, ?)
+ORDER BY ingest_seq, rowid LIMIT ?`, org, after, upTo, lastSeq, lastRowid, changedPage)
+		if err != nil {
+			return d.wrap("changed rows", err)
+		}
+		var page []ref
+		for rows.Next() {
+			var seq, rowid int64
+			r := ref{k: timeline.EventKey{Org: org}}
+			if err := rows.Scan(&seq, &rowid, &r.k.Source, &r.k.Tenant, &r.k.EventID, &r.subject); err != nil {
+				_ = rows.Close()
+				return d.wrap("changed rows", err)
+			}
+			page = append(page, r)
+			lastSeq, lastRowid = seq, rowid
+		}
+		if err := rows.Err(); err != nil {
 			_ = rows.Close()
 			return d.wrap("changed rows", err)
 		}
-		refs = append(refs, r)
-	}
-	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return d.wrap("changed rows", err)
-	}
-	_ = rows.Close()
-	for _, r := range refs {
-		if err := fn(r.k, r.subject); err != nil {
-			return err
+		for _, r := range page {
+			if err := fn(r.k, r.subject); err != nil {
+				return err
+			}
+		}
+		if len(page) < changedPage {
+			return nil
 		}
 	}
-	return nil
 }
 
 // ChangedSessions implements store.Answers, off the partial (org,
-// ingest_seq) index.
+// ingest_seq) index, in pages ordered by (ingest_seq, rowid).
 func (d *DB) ChangedSessions(ctx context.Context, org string, after, upTo int64, fn func(s *timeline.Session) error) error {
 	if upTo <= after {
 		return nil
 	}
-	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE sid IN (SELECT rowid FROM sc_sessions
-WHERE org = (SELECT id FROM sc_session_strings WHERE value = ?) AND ingest_seq > ? AND ingest_seq <= ? AND ingest_seq > 0)`, org, after, upTo)
-	if err != nil {
-		return d.wrap("changed sessions", err)
-	}
-	ss, err := scanSessions(rows)
-	if err != nil {
-		return d.wrap("changed sessions", err)
-	}
-	for i := range ss {
-		if err := fn(&ss[i]); err != nil {
-			return err
+	lastSeq, lastRowid := after, int64(math.MinInt64)
+	for {
+		rows, err := d.db.QueryContext(ctx, `SELECT rowid, ingest_seq FROM sc_sessions
+WHERE org = (SELECT id FROM sc_session_strings WHERE value = ?)
+  AND ingest_seq > ? AND ingest_seq <= ? AND ingest_seq > 0
+  AND (ingest_seq, rowid) > (?, ?)
+ORDER BY ingest_seq, rowid LIMIT ?`, org, after, upTo, lastSeq, lastRowid, changedPage)
+		if err != nil {
+			return d.wrap("changed sessions", err)
+		}
+		var ids []int64
+		for rows.Next() {
+			var id, seq int64
+			if err := rows.Scan(&id, &seq); err != nil {
+				_ = rows.Close()
+				return d.wrap("changed sessions", err)
+			}
+			ids = append(ids, id)
+			lastSeq, lastRowid = seq, id
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return d.wrap("changed sessions", err)
+		}
+		_ = rows.Close()
+		if len(ids) == 0 {
+			return nil
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		pageRows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE sid IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return d.wrap("changed sessions", err)
+		}
+		ss, err := scanSessions(pageRows)
+		if err != nil {
+			return d.wrap("changed sessions", err)
+		}
+		for i := range ss {
+			if err := fn(&ss[i]); err != nil {
+				return err
+			}
+		}
+		if len(ids) < changedPage {
+			return nil
 		}
 	}
-	return nil
 }
 
 // eventRowsOf has no ORDER BY: with one, SQLite picks the time index and
@@ -131,9 +180,10 @@ func (d *DB) EventRowsOf(ctx context.Context, k timeline.EventKey) ([]timeline.R
 	return out, nil
 }
 
-const answersByLink = `SELECT a.source, a.source_tenant, a.source_event_id FROM sc_attr_link_values v
+const answersByLink = `SELECT l.answer, a.source, a.source_tenant, a.source_event_id FROM sc_attr_link_values v
 JOIN sc_attr_links l ON l.org_id = v.org_id AND l.link = v.id JOIN sc_attr_answers a ON a.id = l.answer
-WHERE v.org_id = ? AND v.kind = ? AND v.value = ? AND a.occurred_at >= ?`
+WHERE v.org_id = ? AND v.kind = ? AND v.value = ? AND a.occurred_at >= ? AND l.answer > ?
+ORDER BY l.answer LIMIT ?`
 
 // AnswersByLink implements store.Answers: the link's interned id, then its
 // answers off sc_attr_links_link, keeping those at or after since (ts
@@ -147,30 +197,40 @@ func (d *DB) AnswersByLink(ctx context.Context, org string, l store.Link, since 
 	if err != nil {
 		return d.wrap("answers by link", err)
 	}
-	rows, err := st.QueryContext(ctx, org, string(l.Kind), l.Value, sinceNs)
-	if err != nil {
-		return d.wrap("answers by link", err)
-	}
-	var keys []timeline.EventKey
-	for rows.Next() {
-		k := timeline.EventKey{Org: org}
-		if err := rows.Scan(&k.Source, &k.Tenant, &k.EventID); err != nil {
+	last := int64(math.MinInt64)
+	for {
+		rows, err := st.QueryContext(ctx, org, string(l.Kind), l.Value, sinceNs, last, changedPage)
+		if err != nil {
+			return d.wrap("answers by link", err)
+		}
+		type keyRow struct {
+			answer int64
+			k      timeline.EventKey
+		}
+		page := make([]keyRow, 0, 4)
+		for rows.Next() {
+			kr := keyRow{k: timeline.EventKey{Org: org}}
+			if err := rows.Scan(&kr.answer, &kr.k.Source, &kr.k.Tenant, &kr.k.EventID); err != nil {
+				_ = rows.Close()
+				return d.wrap("answers by link", err)
+			}
+			page = append(page, kr)
+		}
+		if err := rows.Err(); err != nil {
 			_ = rows.Close()
 			return d.wrap("answers by link", err)
 		}
-		keys = append(keys, k)
-	}
-	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return d.wrap("answers by link", err)
-	}
-	_ = rows.Close()
-	for _, k := range keys {
-		if err := fn(k); err != nil {
-			return err
+		for _, kr := range page {
+			last = kr.answer
+			if err := fn(kr.k); err != nil {
+				return err
+			}
+		}
+		if len(page) < changedPage {
+			return nil
 		}
 	}
-	return nil
 }
 
 // AnswersBetween implements store.Answers: one range of the answers'
@@ -551,4 +611,155 @@ func (d *DB) ResetAnswers(ctx context.Context, org string) error {
 		}
 		return nil
 	})
+}
+
+// ChangedSessionLinks is the cheap form of ChangedSessions for a caller
+// that only needs the three fields that become links: the access key, the
+// session ARN and the issue time. It reads sc_sessions directly in pages,
+// without decoding the caller or touching the session view; session-string
+// ids are resolved through a small in-memory map (there are few prefixes).
+func (d *DB) ChangedSessionLinks(ctx context.Context, org string, after, upTo int64, fn func(accessKeyID, sessionARN string, issuedAt time.Time) error) error {
+	if upTo <= after {
+		return nil
+	}
+	var orgID int64
+	if err := d.db.QueryRowContext(ctx, `SELECT id FROM sc_session_strings WHERE value = ?`, org).Scan(&orgID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return d.wrap("changed sessions", err)
+	}
+	const pageSize = changedPage * 4
+	type linkRow struct {
+		key, tail string
+		issued    time.Time
+		prefix    int64
+	}
+	prefixes := map[int64]string{}
+	prefixOf := func(id int64) (string, error) {
+		if v, ok := prefixes[id]; ok {
+			return v, nil
+		}
+		var v string
+		if err := d.db.QueryRowContext(ctx, `SELECT value FROM sc_session_strings WHERE id = ?`, id).Scan(&v); err != nil {
+			return "", err
+		}
+		prefixes[id] = v
+		return v, nil
+	}
+	lastSeq, lastRowid := after, int64(math.MinInt64)
+	for {
+		rows, err := d.db.QueryContext(ctx, `SELECT s.ingest_seq, s.rowid, s.access_key_id, s.issued_at, s.arn_prefix, s.arn_tail
+FROM sc_sessions s
+WHERE s.org = ? AND s.ingest_seq > ? AND s.ingest_seq <= ? AND s.ingest_seq > 0
+  AND (s.ingest_seq, s.rowid) > (?, ?)
+ORDER BY s.ingest_seq, s.rowid LIMIT ?`, orgID, after, upTo, lastSeq, lastRowid, pageSize)
+		if err != nil {
+			return d.wrap("changed sessions", err)
+		}
+		var page []linkRow
+		for rows.Next() {
+			var seq, rowid, issued int64
+			var lr linkRow
+			if err := rows.Scan(&seq, &rowid, &lr.key, &issued, &lr.prefix, &lr.tail); err != nil {
+				_ = rows.Close()
+				return d.wrap("changed sessions", err)
+			}
+			lr.issued = fromTS(issued)
+			page = append(page, lr)
+			lastSeq, lastRowid = seq, rowid
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return d.wrap("changed sessions", err)
+		}
+		_ = rows.Close()
+		for _, lr := range page {
+			prefix, err := prefixOf(lr.prefix)
+			if err != nil {
+				return d.wrap("changed sessions", err)
+			}
+			if err := fn(lr.key, prefix+lr.tail, lr.issued); err != nil {
+				return err
+			}
+		}
+		if len(page) < pageSize {
+			return nil
+		}
+	}
+}
+
+// CountChangedSessions returns how many sessions of org have ingest_seq in
+// (after, upTo]. It lets a large catch-up choose its hash-bucket passes
+// before reading any session.
+func (d *DB) CountChangedSessions(ctx context.Context, org string, after, upTo int64) (int, error) {
+	if upTo <= after {
+		return 0, nil
+	}
+	var orgID int64
+	err := d.db.QueryRowContext(ctx, `SELECT id FROM sc_session_strings WHERE value = ?`, org).Scan(&orgID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, d.wrap("count changed sessions", err)
+	}
+	var n int
+	if err := d.db.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions
+WHERE org = ? AND ingest_seq > ? AND ingest_seq <= ? AND ingest_seq > 0`, orgID, after, upTo).Scan(&n); err != nil {
+		return 0, d.wrap("count changed sessions", err)
+	}
+	return n, nil
+}
+
+// AnswersByLinkRange implements the bounded form of AnswersByLink: the
+// answers that recorded l whose event time is at least from and before to.
+// It is used when a duplicate session link arrives with an earlier bound,
+// so only the newly covered time range is read.
+func (d *DB) AnswersByLinkRange(ctx context.Context, org string, l store.Link, from, to time.Time, fn func(k timeline.EventKey) error) error {
+	fromNs, err := ts(from)
+	if err != nil {
+		return err
+	}
+	toNs, err := ts(to)
+	if err != nil {
+		return err
+	}
+	last := int64(math.MinInt64)
+	for {
+		rows, err := d.db.QueryContext(ctx, `SELECT l.answer, a.source, a.source_tenant, a.source_event_id FROM sc_attr_link_values v
+JOIN sc_attr_links l ON l.org_id = v.org_id AND l.link = v.id JOIN sc_attr_answers a ON a.id = l.answer
+WHERE v.org_id = ? AND v.kind = ? AND v.value = ? AND a.occurred_at >= ? AND a.occurred_at < ? AND l.answer > ?
+ORDER BY l.answer LIMIT ?`, org, string(l.Kind), l.Value, fromNs, toNs, last, changedPage)
+		if err != nil {
+			return d.wrap("answers by link range", err)
+		}
+		type keyRow struct {
+			answer int64
+			k      timeline.EventKey
+		}
+		page := make([]keyRow, 0, 4)
+		for rows.Next() {
+			kr := keyRow{k: timeline.EventKey{Org: org}}
+			if err := rows.Scan(&kr.answer, &kr.k.Source, &kr.k.Tenant, &kr.k.EventID); err != nil {
+				_ = rows.Close()
+				return d.wrap("answers by link range", err)
+			}
+			page = append(page, kr)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return d.wrap("answers by link range", err)
+		}
+		_ = rows.Close()
+		for _, kr := range page {
+			last = kr.answer
+			if err := fn(kr.k); err != nil {
+				return err
+			}
+		}
+		if len(page) < changedPage {
+			return nil
+		}
+	}
 }

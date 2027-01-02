@@ -428,6 +428,21 @@ simple-change actor list [--all] | simple-change actor revoke --by admin@example
   from two fifths to a fifth: on that store the incremental path costs
   about five times the fill per answer (a refill 12.8 s against 16.4 s
   with a quarter of the store pending, 12.2 s against 9.6 s with a sixth).
+- **A refill stays within a first fill's memory.** The changed rows and
+  sessions stream in pages, and a session's link query runs as the session
+  is read; link fingerprints (keyed per run, deduplicated in one pass up to
+  300,000 changed sessions and two hash-bucket passes above) and
+  pending-answer keys replace the full per-session and per-link maps. Once
+  the pending count meets the refill rule, pending keys become 128-bit
+  fingerprints, because a refill needs only the counts; those structures
+  are dropped before the fill allocates its own. On the synthetic harness of
+  `TestRefillMemoryScale` (150,000 changes filled, then 20,000 more, 300,000
+  extra sessions and a Reopens hook reopening 150,000 answers) the refill
+  peak heap was 89.9 MB instead of 506.3 MB, with the same answers and
+  counts; the first fill peaked at 81-84 MB, so the refill went from about
+  6.2x to 1.07x the first fill. Wall time on that 302,000-session fixture
+  was 9.0 s against 8.1 s with the two bucket passes; the reset and the
+  fill were about 25 ms and 2.5 s in both.
 - **Until the fill completes**, reads run today's full engine and say so.
 - **Older binaries.** The tables are new and additive. An older binary ignores
   them and runs its full pass; that is safe because session cleanup is
