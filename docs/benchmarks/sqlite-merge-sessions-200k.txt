@@ -1,0 +1,88 @@
+SQLite merge benchmark record: writing the chosen sessions
+===========================================================
+
+Fixture (seed 1, no randomness outside it):
+  mergeSessions200k in internal/sqlitestore/merge_bench_test.go: 4 parts of
+  one synthetic day, 6 hours each, 50,000 STS sessions and 4,615 changes
+  per part (200,000 sessions, 18,460 changes). Every part after the first
+  repeats the last 500 sessions of the previous part, one in five with a
+  later expiry (1,500 repeated copies, 300 changed). 85% assume-role
+  sessions with one of 50 IAM-user callers, 10% chained from the previous
+  session (inline caller), 5% web identity; 5% non-UUID event ids.
+  Account 111111111111, example.com names only.
+
+Trees compared:
+  Before: e60df68, the parent commit (v0.5.0 plus phase timers in
+          telemetry; the session write path is unchanged from v0.5.0).
+          Binary built from fa1b1d5, which differs from e60df68 only in
+          gofmt whitespace.
+  After:  the commit that adds this file (bulk session upserts)
+
+Environment:
+  go version go1.27.4 linux/amd64, AMD Ryzen 7 8845HS (16 threads),
+  stores on NVMe. The machine was shared: one-minute load 9 to 24 from
+  other work during the runs (recorded per run below).
+
+1. The db merge command, default settings (24h grace, --batch-size 1000,
+   --sqlite-cache-mb default), into a fresh copy of an empty migrated
+   destination, 4 runs of each binary alternating old/new. Wall, CPU and
+   peak RSS from getrusage of the child; phase times from the run's
+   telemetry (store.merge.*_us).
+
+  SIMPLE_CHANGE_MERGE_FIXTURE_DIR=<dir> go test ./internal/sqlitestore -run TestWriteMergeSessionFixture
+  simple-change db merge --state <run>/state/s.jsonl --db sqlite://<run>/dest.db --telemetry <run>/tel.jsonl \
+    --from sqlite://<dir>/part-1.db --from sqlite://<dir>/part-2.db \
+    --from sqlite://<dir>/part-3.db --from sqlite://<dir>/part-4.db
+
+| binary | run | wall s | CPU s | peak RSS MB | row copy s | session select s | session copy s | sessions | load 1m (before->after) | IO pressure avg10 % |
+|---|---|---|---|---|---|---|---|---|---|---|
+| old | 1 | 29.16 | 35.48 | 309 | 0.20 | 5.06 | 23.66 | 200300 | 12.71->11.19 | 46.11 |
+| old | 2 | 26.64 | 32.99 | 306 | 0.20 | 5.18 | 21.04 | 200300 | 10.49->9.28 | 23.73 |
+| old | 3 | 33.52 | 37.84 | 306 | 0.19 | 7.14 | 24.60 | 200300 | 9.01->11.03 | 31.35 |
+| old | 4 | 29.65 | 36.06 | 307 | 0.20 | 5.20 | 23.90 | 200300 | 14.22->21.43 | 43.41 |
+| new | 1 | 10.10 | 12.29 | 307 | 0.36 | 6.26 | 3.21 | 200300 | 11.19->10.71 | 25.85 |
+| new | 2 | 8.79 | 10.95 | 307 | 0.21 | 5.13 | 3.19 | 200300 | 9.28->9.01 | 29.67 |
+| new | 3 | 10.25 | 11.89 | 308 | 0.30 | 6.06 | 3.62 | 200300 | 15.82->15.45 | 62.24 |
+| new | 4 | 11.13 | 13.21 | 311 | 0.35 | 6.74 | 3.74 | 200300 | 21.43->23.22 | 31.91 |
+
+| binary | median wall s | median CPU s | median peak RSS MB | median session select s | median session copy s |
+|---|---|---|---|---|---|
+| old (n=4) | 29.41 | 35.77 | 307 | 5.19 | 23.78 |
+| new (n=4) | 10.17 | 12.09 | 307 | 6.16 | 3.42 |
+
+  Every run printed:
+  merged 4 SQLite part stores: 18460 events, 18460 rows, 200300 sessions (200300 still recent), 0 dropped writes, 0 raw records, 0 coverage intervals
+
+2. The Go benchmark (same fixture and cache settings, in-process):
+
+  go test ./internal/sqlitestore -run '^$' -bench '^BenchmarkMergeFromSessions200k$' -benchtime=1x -count=3
+
+  Before:
+   16:22:04 up 104 days,  3:28,  3 users,  load average: 24.50, 17.32, 14.72
+  BenchmarkMergeFromSessions200k-16    	       1	26362056391 ns/op	     21415 copy-ms/op	      4684 select-ms/op	    200300 sessions/op
+  BenchmarkMergeFromSessions200k-16    	       1	25628813488 ns/op	     20878 copy-ms/op	      4547 select-ms/op	    200300 sessions/op
+  BenchmarkMergeFromSessions200k-16    	       1	27287096304 ns/op	     22431 copy-ms/op	      4662 select-ms/op	    200300 sessions/op
+   16:24:31 up 104 days,  3:31,  3 users,  load average: 9.93, 14.28, 13.98
+  After:
+   16:24:31 up 104 days,  3:31,  3 users,  load average: 9.93, 14.28, 13.98
+  BenchmarkMergeFromSessions200k-16    	       1	8649459911 ns/op	      3541 copy-ms/op	      4914 select-ms/op	    200300 sessions/op
+  BenchmarkMergeFromSessions200k-16    	       1	8873457235 ns/op	      3766 copy-ms/op	      4898 select-ms/op	    200300 sessions/op
+  BenchmarkMergeFromSessions200k-16    	       1	9183486769 ns/op	      3702 copy-ms/op	      5232 select-ms/op	    200300 sessions/op
+   16:25:29 up 104 days,  3:32,  3 users,  load average: 8.93, 13.33, 13.67
+
+Merged-store fingerprints (same parts, both binaries): per table, SHA-256
+over every column but ingest_seq, in a total order; sessions both decoded
+(sc_sts_sessions) and as stored (sc_sessions with rowid, and
+sc_session_strings). Identical for the one-call merge above and for
+merging the four parts in four separate calls. Only the generation and
+the ingest sequence top differ: 207 before, 8 after.
+
+  sessions                        200000 017abd527b967e586f699482cc0fe55459b647a214cf2ec951607e75535aabe5
+  sc_sessions_raw                 200000 29ca12dbd67ff091733b1a8c46bffe591a44caef2a0c031c3de45bc8a88df4b2
+  sc_session_strings                 462 18fd7e2be8a6d032e834ecf46d9944973965333c3844a9d12551571b35c11437
+  sc_timeline_rows                 18460 9a66fdf362f29e87a6454b6e67b38cf654c90d3e0d84516505e4e86c299a0afd
+  sc_raw_records                       0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  sc_dropped_writes                    0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  sc_coverage                          0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  generation                   [('o', 8)]
+  ingest_seq_top               [(8,)]

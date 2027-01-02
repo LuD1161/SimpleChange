@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -73,37 +72,6 @@ func scanSession(rows *sql.Rows) (timeline.Session, error) {
 	}
 	store.InternSession(&s)
 	return s, nil
-}
-
-// sessionByIdentity reads one session by the key shared with the timeline
-// store's upsert. ok is false when the destination does not have that row.
-func (d *DB) sessionByIdentity(ctx context.Context, org string, want timeline.Session) (got timeline.Session, ok bool, err error) {
-	issued, err := ts(want.IssuedAt)
-	if err != nil {
-		return got, false, err
-	}
-	rows, err := d.db.QueryContext(ctx, sessionSelect+`WHERE org_id = ? AND source_tenant = ? AND source_event_id = ? AND issued_at = ?`, org, want.Tenant, want.EventID, issued)
-	if err != nil {
-		return got, false, d.wrap("session by identity", err)
-	}
-	defer func() { _ = rows.Close() }()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return got, false, d.wrap("session by identity", err)
-		}
-		return got, false, nil
-	}
-	got, err = scanSession(rows)
-	if err != nil {
-		return got, false, d.wrap("session by identity", err)
-	}
-	if rows.Next() {
-		return got, false, errors.New("sqlitestore: duplicate session identity")
-	}
-	if err := rows.Err(); err != nil {
-		return got, false, d.wrap("session by identity", err)
-	}
-	return got, true, nil
 }
 
 // WalkSessions visits an organisation's sessions in stable order without

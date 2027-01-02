@@ -128,7 +128,7 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `store.session_prune.candidates` | Old sessions the full pass read to plan (reachable from a stored change or a recent session, or the newest of their role); every other old session is deleted without being read. |
 | `store.session_prune.interrupted` | 1 when another writer changed the store while the prune deleted, so it stopped early; pruned counts what it deleted. 0 otherwise. |
 | `store.merge.sources` | Number of SQLite source stores passed to `db merge`. |
-| `store.merge.batch_size` | Maximum events or sessions copied per write transaction. |
+| `store.merge.batch_size` | `--batch-size`: rows and sessions read per page, and dropped writes per write transaction. Timeline rows, raw records and sessions are each written in one transaction per source. |
 | `store.merge.events` | Events visited in the sources. |
 | `store.merge.rows` | Timeline rows visited in the sources. |
 | `store.merge.sessions` | Source sessions written: those selected by the combined stored-change reference graph, the web-identity role/provider fallback, and the recent rule. |

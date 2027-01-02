@@ -2,6 +2,7 @@ package sqlitestore
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -466,5 +467,101 @@ func TestMergeFromRefusesStagedSessions(t *testing.T) {
 				t.Fatalf("failed merge changed destination rows: %d, %v", len(rows), err)
 			}
 		})
+	}
+}
+
+// Sessions that more than one input holds: an unchanged copy is neither
+// rewritten nor counted, a changed one is rewritten and the last source
+// wins, and a repeated merge writes nothing. More sessions than one upsert
+// statement carries exercise the full and the partial statement.
+func TestMergeFromSessionCollisions(t *testing.T) {
+	dst, first, second := migrated(t, nil), migrated(t, nil), migrated(t, nil)
+	base := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	sess := func(id, key string, at time.Duration) timeline.Session {
+		s := storetest.Session(id, key, 0)
+		s.IssuedAt, s.Expires = base.Add(-at), base.Add(-at+time.Hour)
+		return s
+	}
+	// In the destination and in first, identical: not written again.
+	inDest := sess("11111111-1111-4111-8111-111111111111", "ASIAEXAMPLEINDEST", 10*time.Minute)
+	// In the destination with another expiry: first's copy replaces it.
+	staleDest := sess("stale-dest", "ASIAEXAMPLESTALE", 11*time.Minute)
+	staleDestOld := staleDest
+	staleDestOld.Expires = staleDest.Expires.Add(time.Hour)
+	// In both sources, identical: written once.
+	shared := sess("22222222-2222-4222-8222-222222222222", "ASIAEXAMPLESHARED", 12*time.Minute)
+	// In both sources, different: written twice, second wins.
+	changed := sess("changed", "ASIAEXAMPLECHANGED", 13*time.Minute)
+	changedLater := changed
+	changedLater.Expires = changed.Expires.Add(30 * time.Minute)
+	changedLater.Caller = timeline.Actor{SourceIdentity: "arn:aws:sts::111111111111:assumed-role/example/chained",
+		Type: "AssumedRole", AccessKeyID: "ASIAEXAMPLECALLER"}
+	for _, s := range []timeline.Session{inDest, staleDestOld} {
+		if err := dst.PutSession(ctx, "o", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bulk := make([]timeline.Session, 0, 2*mergeSessionRows+3)
+	for i := range cap(bulk) {
+		bulk = append(bulk, sess(fmt.Sprintf("%08x-0000-4000-8000-000000000000", i), fmt.Sprintf("ASIAEXAMPLEBULK%05d", i),
+			time.Duration(i)*time.Second))
+	}
+	fill := func(d *DB, ss ...timeline.Session) {
+		t.Helper()
+		if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail,
+			Tenant: ss[0].Tenant, EventID: ss[0].EventID}, SessionsOnly: true, Sessions: ss}}); err != nil {
+			t.Fatal(err)
+		}
+		row := storetest.Row("111111111111", "change-"+ss[0].EventID, "resource", 0)
+		row.OccurredAt = base
+		if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: row.EventKey(), Version: row.NormalizerVersion,
+			Rows: []timeline.Row{row}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill(first, append([]timeline.Session{inDest, staleDest, shared, changed}, bulk...)...)
+	fill(second, shared, changedLater)
+	genBefore, err := dst.Generation(ctx, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := dst.MergeFrom(ctx, []*DB{first, second}, 7, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// first: staleDest, shared, changed and the bulk; second: changedLater.
+	want := int64(3 + len(bulk) + 1)
+	if res.Sessions != want || res.RecentSessions != want {
+		t.Errorf("merge result = %+v, want %d sessions, all recent", res, want)
+	}
+	for _, tc := range []struct{ want timeline.Session }{{inDest}, {staleDest}, {shared}, {changedLater}, {bulk[0]}, {bulk[len(bulk)-1]}} {
+		got, err := dst.SessionsByKey(ctx, "o", tc.want.AccessKeyID, time.Time{}, maxTime)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("session %s: got %d, err %v", tc.want.EventID, len(got), err)
+		}
+		if !got[0].Expires.Equal(tc.want.Expires) || got[0].Caller.AccessKeyID != tc.want.Caller.AccessKeyID || got[0].EventID != tc.want.EventID {
+			t.Errorf("session %s = %+v, want %+v", tc.want.EventID, got[0], tc.want)
+		}
+	}
+	var n int
+	if err := dst.db.QueryRowContext(ctx, `SELECT count(*) FROM sc_sessions`).Scan(&n); err != nil || n != 4+len(bulk) {
+		t.Errorf("stored sessions = %d, want %d (err %v)", n, 4+len(bulk), err)
+	}
+	genAfter, err := dst.Generation(ctx, "o")
+	if err != nil || genAfter <= genBefore {
+		t.Errorf("generation %d -> %d (err %v): a merge that wrote sessions must bump it", genBefore, genAfter, err)
+	}
+	again, err := dst.MergeFrom(ctx, []*DB{first, second}, 7, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The destination holds changedLater, so first rewrites changed and
+	// second rewrites changedLater back, as a merge in source order must.
+	if again.Sessions != 2 || again.RecentSessions != 2 {
+		t.Errorf("repeated merge = %+v, want only the session the two sources disagree on, twice", again)
+	}
+	once, err := dst.MergeFrom(ctx, []*DB{second}, 7, 24*time.Hour)
+	if err != nil || once.Sessions != 0 {
+		t.Errorf("merging the last source again = %+v, err %v: want nothing written", once, err)
 	}
 }

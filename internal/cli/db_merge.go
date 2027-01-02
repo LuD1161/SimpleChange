@@ -31,7 +31,7 @@ func dbMergeCommand() *Command {
 			o.register(fs)
 			fs.Var(&o.from, "from", "source SQLite database URL; repeat for each part (sqlite:///path.db)")
 			fs.Var(&o.fromState, "from-state", "state file used by a source part, to locate its fingerprint.key; repeat once per --from, or omit to use --state for all parts")
-			fs.IntVar(&o.batchSize, "batch-size", 1000, "events and sessions copied per write transaction")
+			fs.IntVar(&o.batchSize, "batch-size", 1000, "rows and sessions read per page from each source, and dropped writes per write transaction; timeline rows, raw records and the chosen sessions are each written in one transaction per source")
 			fs.DurationVar(&o.sessionGrace, "session-grace", 0, "also keep every source session that had not expired this long before that source's newest event, the same rule and window as session cleanup (docs/adr/0015-prune-unused-sessions.md), so a session whose first change is in a part merged later is not lost. 0 takes retention.session_grace from the config file (default 24h)")
 			fs.IntVar(&o.sqliteCacheMB, "sqlite-cache-mb", defaultSQLiteCacheMB, "SQLite page cache for bulk writes, in MiB (SQLite store only); lower it on a small machine")
 			return o

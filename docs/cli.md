@@ -388,7 +388,7 @@ simple-change db merge --db sqlite:///data/final.db --from sqlite:///data/part-1
 
 ```text
   -batch-size int
-    	events and sessions copied per write transaction (default 1000)
+    	rows and sessions read per page from each source, and dropped writes per write transaction; timeline rows, raw records and the chosen sessions are each written in one transaction per source (default 1000)
   -config string
     	config file (docs/config.md): the database keys tune the database connection; on commands that attribute, the Terraform states say which resources are managed in code. A missing default file means no config (default ".simple-change/config.json")
   -cpuprofile string

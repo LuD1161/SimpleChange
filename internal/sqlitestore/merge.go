@@ -2,10 +2,10 @@ package sqlitestore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -483,63 +483,163 @@ func (d *DB) copyReachableSessions(ctx context.Context, org string, sources []*D
 	return d.copyKeptSessions(ctx, org, sources, batchSize, keep, recent, result)
 }
 
-// copyKeptSessions writes every source session in keep into d, source by
-// source. recent marks the keys the recent rule selected, for the count.
+// copyKeptSessions writes every source session in keep into d, one write
+// transaction per source, in the order WalkSessions reads them. recent
+// marks the keys the recent rule selected, for the count.
+//
+// Sessions go in as multi-row upserts with the same conflict rule as every
+// other session write (sessionConflict): a session already in the
+// destination, from an earlier source or an earlier merge, is updated only
+// when a stored column differs, and RETURNING names exactly the rows
+// inserted or updated. So a later source still wins over an earlier one,
+// an unchanged session is not counted or rewritten, and no per-session
+// lookup is needed. The transaction takes one ingest sequence number and
+// bumps the organisation's generation once when it wrote anything. Sessions
+// go straight to sc_sessions: MergeFrom refuses stores with staged sessions.
 func (d *DB) copyKeptSessions(ctx context.Context, org string, sources []*DB, batchSize int, keep, recent map[mergeSessionKey]bool, result *MergeResult) error {
 	started := time.Now()
 	defer func() { result.SessionCopy += time.Since(started) }()
 	for _, src := range sources {
-		pending := make([]timeline.Session, 0, batchSize)
-		flush := func() error {
-			if len(pending) == 0 {
-				return nil
-			}
-			first := pending[0]
-			key := timeline.EventKey{Org: org, Source: timeline.SourceCloudTrail, Tenant: first.Tenant, EventID: first.EventID}
-			if _, err := d.ReplaceEvents(ctx, []store.EventBatch{{Key: key, SessionsOnly: true, Sessions: pending}}); err != nil {
+		var written, recentWritten int64
+		var added map[string]int64
+		err := d.write(ctx, "merge sessions", func(tx *sql.Tx) error {
+			written, recentWritten = 0, 0
+			st := newStmts(ctx, tx)
+			defer st.close()
+			seq, err := st.seq()
+			if err != nil {
 				return err
 			}
-			result.Sessions += int64(len(pending))
-			pending = make([]timeline.Session, 0, batchSize)
-			return nil
-		}
-		if err := src.WalkSessions(ctx, org, batchSize, func(ss []timeline.Session) error {
-			for _, s := range ss {
-				if !keep[sessionKey(org, s)] {
-					continue
-				}
-				old, ok, err := d.sessionByIdentity(ctx, org, s)
-				if err != nil {
-					return err
-				}
-				if ok && sameMergedSession(old, s) {
-					continue
-				}
-				pending = append(pending, s)
-				if recent[sessionKey(org, s)] {
-					result.RecentSessions++
-				}
-				if len(pending) >= batchSize {
-					if err := flush(); err != nil {
+			w := sessionUpserts{st: st, seq: seq}
+			if err := src.WalkSessions(ctx, org, batchSize, func(ss []timeline.Session) error {
+				for i := range ss {
+					k := sessionKey(org, ss[i])
+					if !keep[k] {
+						continue
+					}
+					args, err := d.sessionArgs(st, org, &ss[i])
+					if err != nil {
 						return err
 					}
+					w.add(args, recent[k])
+					if len(w.rows) == mergeSessionRows {
+						if err := w.flush(); err != nil {
+							return err
+						}
+					}
 				}
+				return nil
+			}); err != nil {
+				return err
 			}
-			return nil
-		}); err != nil {
+			if err := w.flush(); err != nil {
+				return err
+			}
+			written, recentWritten = w.written, w.recentN
+			added = st.added
+			if written == 0 {
+				// Nothing changed: leave the sequence and generation
+				// where they were, so a repeated merge is a no-op.
+				return nil
+			}
+			if _, err := d.bumpTx(st, org); err != nil {
+				return err
+			}
+			return st.finishSeq()
+		})
+		if err != nil {
 			return err
 		}
-		if err := flush(); err != nil {
-			return err
-		}
+		d.mergeStrings(added)
+		result.Sessions += written
+		result.RecentSessions += recentWritten
 	}
 	return nil
 }
 
-func sameMergedSession(a, b timeline.Session) bool {
-	return a.Kind == b.Kind && a.AccessKeyID == b.AccessKeyID && a.Expires.Equal(b.Expires) &&
-		a.RoleARN == b.RoleARN && a.SessionName == b.SessionName && a.SessionARN == b.SessionARN &&
-		reflect.DeepEqual(a.Caller, b.Caller) && a.Provider == b.Provider && a.Subject == b.Subject
+// mergeSessionRows is how many sessions one upsert statement carries: 15
+// parameters each, well under SQLite's limit of 32,766.
+const mergeSessionRows = 500
+
+// storedSessionKey is a session's unique key as sc_sessions stores it: the
+// tenant's string id, the encoded event id (eventIDValue: bytes or text)
+// and the issue time.
+type storedSessionKey struct {
+	tenant int64
+	blob   bool
+	event  string
+	issued int64
+}
+
+func storedKey(tenant int64, event any, issued int64) storedSessionKey {
+	// sc_sessions's CHECK allows only text and blob event ids.
+	if b, ok := event.([]byte); ok {
+		return storedSessionKey{tenant: tenant, blob: true, event: string(b), issued: issued}
+	}
+	text, _ := event.(string)
+	return storedSessionKey{tenant: tenant, event: text, issued: issued}
+}
+
+// sessionUpserts collects encoded sessions (sessionArgs) of one
+// organisation and writes them in multi-row upserts.
+type sessionUpserts struct {
+	st   *stmts
+	seq  int64
+	rows [][]any
+	// recentKeys are the pending rows the recent rule selected.
+	recentKeys map[storedSessionKey]bool
+	// written counts the rows inserted or changed, recentN those of them
+	// the recent rule selected.
+	written, recentN int64
+}
+
+func (w *sessionUpserts) add(args []any, recent bool) {
+	if recent {
+		if w.recentKeys == nil {
+			w.recentKeys = map[storedSessionKey]bool{}
+		}
+		w.recentKeys[storedKey(args[1].(int64), args[2], args[3].(int64))] = true
+	}
+	w.rows = append(w.rows, args)
+}
+
+func (w *sessionUpserts) flush() error {
+	if len(w.rows) == 0 {
+		return nil
+	}
+	q := `INSERT INTO sc_sessions (` + sessionColumns + `, ingest_seq) VALUES ` +
+		strings.TrimSuffix(strings.Repeat(`(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), `, len(w.rows)), ", ") +
+		"\n" + sessionConflict + "\nRETURNING tenant, event_id, issued_at"
+	stmt, err := w.st.get(q)
+	if err != nil {
+		return err
+	}
+	args := make([]any, 0, 15*len(w.rows))
+	for _, r := range w.rows {
+		args = append(append(args, r...), w.seq)
+	}
+	rows, err := stmt.QueryContext(w.st.ctx, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var tenant, issued int64
+		var event any
+		if err := rows.Scan(&tenant, &event, &issued); err != nil {
+			return err
+		}
+		w.written++
+		if w.recentKeys[storedKey(tenant, event, issued)] {
+			w.recentN++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	w.rows = w.rows[:0]
+	clear(w.recentKeys)
+	return nil
 }
 
 func (d *DB) walkDropped(ctx context.Context, org string, size int, fn func([]store.DroppedRecord) error) error {

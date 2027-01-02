@@ -79,3 +79,12 @@ not a replacement for the destination's stream state.
 - Synthetic tests establish correctness for cross-part session references,
   idempotent reruns, and refusal cases. Large real-account performance has
   not been measured; no speed claim is made.
+- The chosen sessions of each source are written in one transaction, as
+  multi-row upserts with the conflict rule of every other session write:
+  a session the destination already holds is rewritten only when a stored
+  column differs, and `RETURNING` reports the rows written, so no
+  per-session lookup runs. The sessions and their encoding are the same as
+  when each session went through `ReplaceEvents` after a lookup; only the
+  ingest sequence number and the generation advance once per source
+  instead of once per batch. Telemetry `session_select_us` and
+  `session_copy_us` time the two session phases.
