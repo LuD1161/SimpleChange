@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/store"
@@ -101,8 +103,9 @@ type UpdateOptions struct {
 	// whose answers are of another engine version (ingest leaves the
 	// first fill to `timeline attribute`, which knows the configuration).
 	NoFill bool
-	// Batch is how many answers a fill commits at a time; 0 means 2000.
-	// It bounds the fill's memory.
+	// Batch is how many answers a fill, or an incremental run with many
+	// answers, commits at a time; 0 means fillBatch for a fill and 2000
+	// for an incremental run. It bounds their memory.
 	Batch int
 	// Reopens returns extra links to reopen for the inputs written in
 	// (after, upTo]: deletion records of session cleanup and the like.
@@ -138,23 +141,24 @@ const (
 // fill instead (ModeRefill), on a store that can count its answers
 // (store.AnswerCounter). The incremental path looks each event up by key
 // and replaces its answer in place, keeping the random-keyed event index
-// up to date per answer; the fill streams the events in order and, on
-// SQLite, builds that index once at the end. So a refill of T answers
-// beats an incremental run of P answers when P/T is above the fill's
-// cost per answer divided by the incremental path's. On synthetic SQLite
-// stores with UUID event ids (TestAttrScale: 500,000 filled changes, then
-// a second part of 500,000, 250,000 or 170,000) the incremental path cost
-// 2.5 times the fill's per answer: a refill took 41 s against 55 s with
-// half of the store pending, but 32 s against 26 s with a third, and
-// 29 s against 17 s with a quarter. Two fifths is just above that
-// break-even; where the event index is further beyond the page cache the
-// incremental path costs more per answer and the refill wins by more.
-// Below refillMin the incremental path takes seconds whatever the share.
-// Both paths store the same answers (TestRefillMatchesIncremental).
+// up to date per answer; the fill streams the events in order, works the
+// answers out on several goroutines and, on SQLite, builds that index once
+// at the end. So a refill of T answers beats an incremental run of P
+// answers when P/T is above the fill's cost per answer divided by the
+// incremental path's. On synthetic SQLite stores with UUID event ids
+// (TestAttrScale: 500,000 filled changes, then a second part of 170,000,
+// 100,000 or 50,000, GOMAXPROCS 4) a refill took 12.8 s against 16.4 s for
+// the incremental path with a quarter of the store pending, but 12.2 s
+// against 9.6 s with a sixth and 9.7 s against 4.4 s with an eleventh: the
+// incremental path cost about five times the fill's per answer. A fifth
+// is that break-even; where the event index is further beyond the page
+// cache the incremental path costs more per answer and the refill wins by
+// more. Below refillMin the incremental path takes seconds whatever the
+// share. Both paths store the same answers (TestRefillMatchesIncremental).
 // Ingest (NoFill) never refills: it leaves whole rebuilds to `timeline
 // attribute`. Tests lower them.
 var (
-	refillShare = 0.4
+	refillShare = 0.2
 	refillMin   = 100_000
 )
 
@@ -180,9 +184,15 @@ type UpdateResult struct {
 	// it can change were reopened through the link index (trigger 10).
 	ConfigChanged bool
 	// Pending and Stored, set by a refill, are the answers the incremental
-	// run found to work out and the answers stored before it.
+	// run found to work out and the answers stored before it. When the new
+	// changes alone were enough to refill, Pending counts only them: the
+	// reopen lookups are skipped.
 	Pending int
 	Stored  int64
+	// Write is the time spent in the store's answer writes; Workers, set
+	// by a fill or refill, how many goroutines worked out its answers.
+	Write   time.Duration
+	Workers int
 }
 
 // Ready reports whether the stored answers of org can be read as they are
@@ -496,17 +506,25 @@ func sortedRoles(ctx context.Context, st store.Store, org string) ([]store.Sessi
 	return slices.Compact(roles), nil
 }
 
+// fillBatch is how many answers a fill commits at a time by default. On
+// SQLite each commit (and the WAL checkpoints commits bring) has a fixed
+// cost: on TestAttrScale 20,000 answers a commit took the fill's writes
+// from about 15 s to 11 s against 2,000. An interrupted fill redoes at
+// most one batch, a fraction of a second.
+const fillBatch = 20_000
+
 // fill works out every stored event's answer, in event order, committing
 // o.Batch answers at a time with the last event done in the meta row, so an
 // interrupted fill resumes after it (resume is the meta row it left). The
 // mark is the top sequence number at the fill's start; what was ingested
 // during the fill is above it, and the incremental run after the fill
-// handles it.
+// handles it. One goroutine commits the batches, in order, while the next
+// batch is worked out (fillAnswers).
 func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cfg Config, resume *store.AttrMeta, mode string, o UpdateOptions) (UpdateResult, error) {
 	res := UpdateResult{Mode: mode, Reopened: map[string]int{}}
 	batch := o.Batch
 	if batch <= 0 {
-		batch = 2000
+		batch = fillBatch
 	}
 	var cur store.AttrMeta
 	var s answerState
@@ -530,26 +548,68 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 		}
 		s = answerState{Config: cfg, Roles: roles, Fill: &store.AnswerKey{}}
 		next := store.AttrMeta{Mark: top, Engine: EngineVersion, Config: cfg.Hash(), State: s.encode()}
-		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Meta: &next, Expect: &store.AttrMeta{None: true}}); err != nil {
+		// Part of the fill (Fill): the store keeps the indexes the reset
+		// dropped for the fill's bulk writes.
+		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Meta: &next, Expect: &store.AttrMeta{None: true}, Fill: true}); err != nil {
 			return res, err
 		}
 		cur = next
 	}
 	after := *s.Fill
-	e, owners := answerEngine(ctx, st, org, cfg, s.Roles, o.SessionTel)
 	var put []store.StoredAnswer
 	var codec *answerCodec
+	// The dictionary is chosen from the first batch's uncompressed
+	// answers. Until then the answers stay uncompressed; once it is set
+	// (at the first flush, or already in the state of a resumed fill) the
+	// workers compress the answers they work out, so the writer does not.
+	var dict atomic.Pointer[[]byte]
+	if s.DictSet {
+		d := s.Dict
+		dict.Store(&d)
+		codec = newAnswerCodec(s.Dict)
+	}
+	// The writer commits one batch while the next is collected: at most
+	// two batches are held. After a failed write it writes nothing more,
+	// and the next flush stops the fill.
+	writes := make(chan store.AnswerWrite)
+	var (
+		werr       error
+		wfailed    atomic.Bool
+		written    int
+		writeTime  time.Duration
+		writerDone = make(chan struct{})
+	)
+	go func() {
+		defer close(writerDone)
+		for w := range writes {
+			if werr != nil {
+				continue
+			}
+			wstart := time.Now()
+			if err := ans.PutAnswers(ctx, org, w); err != nil {
+				werr = err
+				wfailed.Store(true)
+				continue
+			}
+			writeTime += time.Since(wstart)
+			written += len(w.Put)
+		}
+	}()
+	errWriteFailed := errors.New("attrib: fill: a write failed")
 	flush := func(done bool) error {
+		if wfailed.Load() {
+			return errWriteFailed
+		}
 		if len(put) == 0 && !done {
 			return nil
 		}
 		if !s.DictSet {
 			s.Dict, s.DictSet = answerDict(put), true
-		}
-		if codec == nil {
 			codec = newAnswerCodec(s.Dict)
+			codec.encodeAll(put)
+			d := s.Dict
+			dict.Store(&d)
 		}
-		codec.encodeAll(put)
 		ns := s
 		if done {
 			ns.Fill = nil
@@ -560,35 +620,19 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 		next := cur
 		next.State = ns.encode()
 		// A fill writes events that have no stored answer yet: the store may
-		// skip its per-answer delete and defer the scattering event index to
-		// one sorted build, which it does on the last write (done).
-		if err := ans.PutAnswers(ctx, org, store.AnswerWrite{Put: put, Meta: &next, Expect: &cur, Fill: true, FillEnd: done}); err != nil {
-			return err
-		}
-		res.Attributed += len(put)
-		cur, s, put = next, ns, put[:0]
+		// skip its per-answer delete and defer the scattering indexes to one
+		// sorted build, which it does on the last write (done).
+		expect := cur
+		writes <- store.AnswerWrite{Put: put, Meta: &next, Expect: &expect, Fill: true, FillEnd: done}
+		cur, s, put = next, ns, make([]store.StoredAnswer, 0, batch)
 		return nil
 	}
-	resuming := after.Key != (timeline.EventKey{})
-	err := st.EventRows(ctx, org, func(page []timeline.Row) error {
-		for len(page) > 0 {
-			k := page[0].EventKey()
-			n := 1
-			for n < len(page) && page[n].EventKey() == k {
-				n++
+	err := fillAnswers(ctx, st, org, cfg, s.Roles, o.SessionTel, after, &dict, func(c *fillChunk) error {
+		for i := range c.ans {
+			if !c.encoded && s.DictSet {
+				c.ans[i].Answer = codec.encode(c.ans[i].Answer)
 			}
-			rows := page[:n]
-			page = page[n:]
-			if resuming && compareAnswerKey(store.AnswerKey{Key: k, OccurredAt: rows[0].OccurredAt}, after) <= 0 {
-				continue
-			}
-			rows = slices.Clone(rows)
-			slices.SortFunc(rows, func(a, b timeline.Row) int { return cmp.Compare(a.Subject, b.Subject) })
-			a, err := answerOf(e, owners, rows)
-			if err != nil {
-				return err
-			}
-			put = append(put, a)
+			put = append(put, c.ans[i])
 			if len(put) >= batch {
 				if err := flush(false); err != nil {
 					return err
@@ -596,12 +640,19 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		return res, fmt.Errorf("attrib: fill: %w", err)
+	}, &res)
+	if err == nil {
+		err = flush(true)
 	}
-	if err := flush(true); err != nil {
-		return res, err
+	close(writes)
+	<-writerDone
+	res.Attributed += written
+	res.Write += writeTime
+	switch {
+	case werr != nil:
+		return res, werr
+	case err != nil:
+		return res, fmt.Errorf("attrib: fill: %w", err)
 	}
 	res.Mark = cur.Mark
 	// Catch up with what was ingested during the fill.
@@ -610,11 +661,197 @@ func fill(ctx context.Context, st store.Store, ans store.Answers, org string, cf
 	res.Attributed += more.Attributed
 	res.Deleted += more.Deleted
 	res.Lookups += more.Lookups
+	res.Write += more.Write
 	for k, v := range more.Reopened {
 		res.Reopened[k] += v
 	}
 	res.Mark = more.Mark
 	return res, err
+}
+
+// fillChunkEvents is how many events a fill hands a worker at a time, and
+// fillInFlight how many chunks per worker may be read or worked out ahead
+// of the writer: it bounds the fill's memory to a few thousand events.
+// Tests lower fillChunkEvents.
+var fillChunkEvents = 256
+
+const fillInFlight = 4
+
+// fillWorkers is how many goroutines work out a fill's answers: one per
+// CPU the process may use, at most maxFillWorkers. Tests set it.
+var fillWorkers = func() int { return min(runtime.GOMAXPROCS(0), maxFillWorkers) }
+
+const maxFillWorkers = 8
+
+// fillChunk is one chunk of consecutive events (in event order) and their
+// answers, compressed when encoded is set.
+type fillChunk struct {
+	seq     int
+	events  [][]timeline.Row
+	ans     []store.StoredAnswer
+	encoded bool
+	err     error
+}
+
+// fillAnswers works out the answer of every stored event after after (in
+// event order) and hands them to put in that order, one chunk at a time, on
+// the calling goroutine, which is the only one that writes. Working out an
+// answer (session lookups, the rules, JSON and DEFLATE) is pure per event,
+// so it runs on fillWorkers goroutines, each with its own engine and owner
+// cache over one shared session cache; one goroutine reads the events.
+// Answers are the same bytes whichever goroutine works them out: each
+// depends only on the event's rows and the store, and the dictionary is
+// fixed before any worker compresses with it. An error stops every
+// goroutine and is returned.
+func fillAnswers(ctx context.Context, st store.Store, org string, cfg Config, roles []store.SessionRole, tel *Telemetry,
+	after store.AnswerKey, dict *atomic.Pointer[[]byte], put func(c *fillChunk) error, res *UpdateResult) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	n := max(fillWorkers(), 1)
+	res.Workers = n
+	jobs := make(chan *fillChunk, n)
+	done := make(chan *fillChunk, n)
+	// One token per chunk between its read and its write: the writer
+	// releases it, so readers and workers stay at most that far ahead.
+	tokens := make(chan struct{}, n*fillInFlight)
+	var readErr error
+	go func() {
+		defer close(jobs)
+		resuming := after.Key != (timeline.EventKey{})
+		c := &fillChunk{}
+		send := func() error {
+			select {
+			case tokens <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			select {
+			case jobs <- c:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			c = &fillChunk{seq: c.seq + 1}
+			return nil
+		}
+		err := st.EventRows(ctx, org, func(page []timeline.Row) error {
+			for len(page) > 0 {
+				k := page[0].EventKey()
+				n := 1
+				for n < len(page) && page[n].EventKey() == k {
+					n++
+				}
+				rows := page[:n]
+				page = page[n:]
+				if resuming && compareAnswerKey(store.AnswerKey{Key: k, OccurredAt: rows[0].OccurredAt}, after) <= 0 {
+					continue
+				}
+				rows = slices.Clone(rows)
+				slices.SortFunc(rows, func(a, b timeline.Row) int { return cmp.Compare(a.Subject, b.Subject) })
+				c.events = append(c.events, rows)
+				if len(c.events) >= fillChunkEvents {
+					if err := send(); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		if err == nil && len(c.events) > 0 {
+			err = send()
+		}
+		readErr = err // read by the writer after jobs and done are closed
+	}()
+	engines := answerEngines(ctx, st, org, cfg, roles, tel, n)
+	var wg sync.WaitGroup
+	for _, w := range engines {
+		wg.Go(func() {
+			var codec *answerCodec
+			for c := range jobs {
+				if ctx.Err() != nil {
+					c.err = ctx.Err()
+				}
+				c.ans = make([]store.StoredAnswer, 0, len(c.events))
+				for _, rows := range c.events {
+					if c.err != nil {
+						break
+					}
+					a, err := answerOf(w.e, w.owners, rows)
+					if err != nil {
+						c.err = err
+						break
+					}
+					c.ans = append(c.ans, a)
+				}
+				c.events = nil
+				if d := dict.Load(); d != nil && c.err == nil {
+					if codec == nil {
+						codec = newAnswerCodec(*d)
+					}
+					codec.encodeAll(c.ans)
+					c.encoded = true
+				}
+				done <- c
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	// Chunks come back in any order; hold the early ones until their turn.
+	var firstErr error
+	held := map[int]*fillChunk{}
+	next := 0
+	for c := range done {
+		if firstErr != nil {
+			continue // drain, so every goroutine ends
+		}
+		held[c.seq] = c
+		for c := held[next]; c != nil; c = held[next] {
+			delete(held, next)
+			next++
+			err := c.err
+			if err == nil {
+				err = put(c)
+			}
+			if err != nil {
+				firstErr = err
+				cancel()
+				break
+			}
+			<-tokens
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if readErr != nil {
+		return readErr
+	}
+	if len(held) > 0 { // cannot happen: every chunk read is worked out
+		return errors.New("attrib: fill: a chunk of answers went missing")
+	}
+	return nil
+}
+
+type fillEngine struct {
+	e      *Engine
+	owners *storeOwners
+}
+
+// answerEngines is n engines for working out answers at once: each its own
+// (an engine that records links serves one goroutine), all looking
+// sessions up through the first one's cache, which is safe to share.
+func answerEngines(ctx context.Context, st store.Store, org string, cfg Config, roles []store.SessionRole, tel *Telemetry, n int) []fillEngine {
+	out := make([]fillEngine, n)
+	for i := range out {
+		e, owners := answerEngine(ctx, st, org, cfg, roles, tel)
+		if i > 0 {
+			e.lookup, e.byARN = out[0].e.lookup, out[0].e.byARN
+		}
+		out[i] = fillEngine{e: e, owners: owners}
+	}
+	return out
 }
 
 // compareAnswerKey orders answers as the store's EventRows and
@@ -687,6 +924,16 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 	}
 	res.New = len(todo)
 	res.Reopened["row"] = len(todo)
+	// The new changes alone can be enough to refill. Then the reopen
+	// lookups below (one per key and session ARN of every session stored
+	// since the mark, millions on a busy day) would be wasted: the refill
+	// works out every answer anyway, so it starts now, and reports only
+	// the new changes as pending.
+	if refill, stored, err := wantRefill(ctx, ans, org, len(todo), res.New, o); err != nil {
+		return res, err
+	} else if refill {
+		return refillAll(ctx, st, ans, org, cfg, o, &res, len(todo), stored, cfgChanged)
+	}
 	if err := ans.ChangedSessions(ctx, org, m.Mark, top, func(ss *timeline.Session) error {
 		from := time.Time{}
 		if !ss.IssuedAt.IsZero() {
@@ -740,15 +987,7 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 	if refill, stored, err := wantRefill(ctx, ans, org, len(todo), res.New, o); err != nil {
 		return res, err
 	} else if refill {
-		rr, err := fill(ctx, st, ans, org, cfg, nil, ModeRefill, o)
-		rr.New, rr.ReopenedExisting, rr.Pending, rr.Stored = res.New, res.ReopenedExisting, len(todo), stored
-		rr.Lookups += res.Lookups
-		rr.Deleted += res.Deleted
-		for k, v := range res.Reopened {
-			rr.Reopened[k] += v
-		}
-		rr.ConfigChanged = cfgChanged
-		return rr, err
+		return refillAll(ctx, st, ans, org, cfg, o, &res, len(todo), stored, cfgChanged)
 	}
 	keys := make([]timeline.EventKey, 0, len(todo))
 	for k := range todo {
@@ -782,9 +1021,11 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 		w.Put = append(w.Put, a)
 		if len(w.Put)+len(w.Delete) >= batch && len(keys) > batch {
 			w.Expect = &m
+			wstart := time.Now()
 			if err := ans.PutAnswers(ctx, org, w); err != nil {
 				return res, err
 			}
+			res.Write += time.Since(wstart)
 			res.Attributed += len(w.Put)
 			res.Deleted += len(w.Delete)
 			w = store.AnswerWrite{}
@@ -794,13 +1035,30 @@ func incremental(ctx context.Context, st store.Store, ans store.Answers, org str
 	ns.Config, ns.Roles = cfg, roles
 	next := store.AttrMeta{Mark: top, Engine: EngineVersion, Config: cfg.Hash(), State: ns.encode()}
 	w.Meta, w.Expect = &next, &m
+	wstart := time.Now()
 	if err := ans.PutAnswers(ctx, org, w); err != nil {
 		return res, err
 	}
+	res.Write += time.Since(wstart)
 	res.Attributed += len(w.Put)
 	res.Deleted += len(w.Delete)
 	res.Mark = top
 	return res, nil
+}
+
+// refillAll is the refill an incremental run chose (wantRefill), with the
+// counts the run found so far (res) carried into its result.
+func refillAll(ctx context.Context, st store.Store, ans store.Answers, org string, cfg Config, o UpdateOptions,
+	res *UpdateResult, pending int, stored int64, cfgChanged bool) (UpdateResult, error) {
+	rr, err := fill(ctx, st, ans, org, cfg, nil, ModeRefill, o)
+	rr.New, rr.ReopenedExisting, rr.Pending, rr.Stored = res.New, res.ReopenedExisting, pending, stored
+	rr.Lookups += res.Lookups
+	rr.Deleted += res.Deleted
+	for k, v := range res.Reopened {
+		rr.Reopened[k] += v
+	}
+	rr.ConfigChanged = cfgChanged
+	return rr, err
 }
 
 // wantRefill reports whether an incremental run with pending answers to

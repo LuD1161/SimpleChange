@@ -271,6 +271,9 @@ func (d *DB) PutAnswers(ctx context.Context, org string, w store.AnswerWrite) er
 			// rebuild it once, after the fill, in one sorted pass. DROP IF
 			// EXISTS is idempotent: only the fill's first batch does work, and
 			// a resumed fill whose earlier run already dropped it is a no-op.
+			// (The link index stays: a fill adds links in answer order, and
+			// most land at the end of their link's range, so keeping it up
+			// cost less than one sorted build of it on TestAttrScale.)
 			if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS sc_attr_answers_event`); err != nil {
 				return err
 			}
@@ -280,59 +283,8 @@ func (d *DB) PutAnswers(ctx context.Context, org string, w store.AnswerWrite) er
 				return err
 			}
 		}
-		linkIDs := map[store.Link]int64{}
-		for i := range w.Put {
-			a := &w.Put[i]
-			if a.Key.Org != org {
-				return &keepError{&store.EventError{EventID: a.Key.EventID, Err: errAnswerOrg}}
-			}
-			// A replaced event may have moved in time: its old answer goes
-			// by key, whatever its time. A fill writes only events with no
-			// stored answer yet (see AnswerWrite.Fill), so it skips this.
-			if !w.Fill {
-				if err := deleteAnswer(st, a.Key); err != nil {
-					return err
-				}
-			}
-			at, err := ts(a.OccurredAt)
-			if err != nil {
-				return &keepError{&store.EventError{EventID: a.Key.EventID, Err: err}}
-			}
-			ins, err := st.get(`INSERT INTO sc_attr_answers (org_id, occurred_at, source_event_id, source_tenant, source, answer)
-VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
-			if err != nil {
-				return err
-			}
-			var id int64
-			if err := ins.QueryRowContext(ctx, org, at, a.Key.EventID, a.Key.Tenant, a.Key.Source, a.Answer).Scan(&id); err != nil {
-				return err
-			}
-			for _, l := range a.Links {
-				lid, ok := linkIDs[l]
-				if !ok {
-					// Most links are already interned: read first, so a
-					// known one costs no write.
-					q, err := st.get(`SELECT id FROM sc_attr_link_values WHERE org_id = ? AND kind = ? AND value = ?`)
-					if err != nil {
-						return err
-					}
-					err = q.QueryRowContext(ctx, org, string(l.Kind), l.Value).Scan(&lid)
-					if errors.Is(err, sql.ErrNoRows) {
-						ins, ierr := st.get(`INSERT INTO sc_attr_link_values (org_id, kind, value) VALUES (?, ?, ?) RETURNING id`)
-						if ierr != nil {
-							return ierr
-						}
-						err = ins.QueryRowContext(ctx, org, string(l.Kind), l.Value).Scan(&lid)
-					}
-					if err != nil {
-						return err
-					}
-					linkIDs[l] = lid
-				}
-				if _, err := st.exec(`INSERT OR IGNORE INTO sc_attr_links (org_id, answer, link) VALUES (?, ?, ?)`, org, id, lid); err != nil {
-					return err
-				}
-			}
+		if err := insertAnswers(st, org, w); err != nil {
+			return err
 		}
 		if w.FillEnd {
 			// The fill is done: rebuild the event index dropped for the bulk
@@ -350,6 +302,178 @@ ON CONFLICT (org_id) DO UPDATE SET mark = excluded.mark, engine = excluded.engin
 		}
 		return nil
 	})
+}
+
+// answerInsertRows and linkInsertRows are how many answers and links one
+// INSERT statement writes. A statement per row made the statement overhead
+// (bind, step, reset through database/sql) most of a fill's write time;
+// these stay far below SQLite's limit of 32,766 bound values.
+const (
+	answerInsertRows = 256
+	linkInsertRows   = 512
+)
+
+// insertAnswers writes w.Put and their links, after removing the answers
+// they replace (unless w.Fill: a fill writes only events with no stored
+// answer yet, see AnswerWrite.Fill). Answer ids are given in the insert,
+// counting up from the largest id stored, which is the id SQLite would
+// choose for each row: the transaction holds the write lock, so no other
+// writer takes one meanwhile.
+func insertAnswers(st *stmts, org string, w store.AnswerWrite) error {
+	if len(w.Put) == 0 {
+		return nil
+	}
+	ats := make([]int64, len(w.Put))
+	for i := range w.Put {
+		a := &w.Put[i]
+		if a.Key.Org != org {
+			return &keepError{&store.EventError{EventID: a.Key.EventID, Err: errAnswerOrg}}
+		}
+		at, err := ts(a.OccurredAt)
+		if err != nil {
+			return &keepError{&store.EventError{EventID: a.Key.EventID, Err: err}}
+		}
+		ats[i] = at
+		// A replaced event may have moved in time: its old answer goes by
+		// key, whatever its time.
+		if !w.Fill {
+			if err := deleteAnswer(st, a.Key); err != nil {
+				return err
+			}
+		}
+	}
+	var first int64
+	if err := st.tx.QueryRowContext(st.ctx, `SELECT coalesce(max(id), 0) + 1 FROM sc_attr_answers`).Scan(&first); err != nil {
+		return err
+	}
+	for lo := 0; lo < len(w.Put); lo += answerInsertRows {
+		hi := min(lo+answerInsertRows, len(w.Put))
+		ins, err := st.get(multiInsert(`INSERT INTO sc_attr_answers (id, org_id, occurred_at, source_event_id, source_tenant, source, answer) VALUES `, 7, hi-lo))
+		if err != nil {
+			return err
+		}
+		args := make([]any, 0, 7*(hi-lo))
+		for i := lo; i < hi; i++ {
+			a := &w.Put[i]
+			args = append(args, first+int64(i), org, ats[i], a.Key.EventID, a.Key.Tenant, a.Key.Source, a.Answer)
+		}
+		if _, err := ins.ExecContext(st.ctx, args...); err != nil {
+			return err
+		}
+	}
+	var uniq []store.Link
+	seen := map[store.Link]struct{}{}
+	for i := range w.Put {
+		for _, l := range w.Put[i].Links {
+			if _, ok := seen[l]; !ok {
+				seen[l] = struct{}{}
+				uniq = append(uniq, l)
+			}
+		}
+	}
+	ids, err := linkIDs(st, org, uniq)
+	if err != nil {
+		return err
+	}
+	args := make([]any, 0, 3*linkInsertRows)
+	flush := func() error {
+		if len(args) == 0 {
+			return nil
+		}
+		ins, err := st.get(multiInsert(`INSERT OR IGNORE INTO sc_attr_links (org_id, answer, link) VALUES `, 3, len(args)/3))
+		if err != nil {
+			return err
+		}
+		_, err = ins.ExecContext(st.ctx, args...)
+		args = args[:0]
+		return err
+	}
+	for i := range w.Put {
+		for _, l := range w.Put[i].Links {
+			args = append(args, org, first+int64(i), ids[l])
+			if len(args) == cap(args) {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return flush()
+}
+
+// linkLookupRows is how many links one statement of linkIDs reads or adds.
+const linkLookupRows = 400
+
+// linkIDs is the interned id of each of links (no repeats), adding those
+// not interned yet: a few statements for a batch, not one per link.
+func linkIDs(st *stmts, org string, links []store.Link) (map[store.Link]int64, error) {
+	ids := make(map[store.Link]int64, len(links))
+	scan := func(q string, args []any) error {
+		rows, err := st.tx.QueryContext(st.ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var l store.Link
+			var kind string
+			var id int64
+			if err := rows.Scan(&kind, &l.Value, &id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			l.Kind = store.LinkKind(kind)
+			ids[l] = id
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		return rows.Close()
+	}
+	for lo := 0; lo < len(links); lo += linkLookupRows {
+		part := links[lo:min(lo+linkLookupRows, len(links))]
+		args := make([]any, 0, 1+2*len(part))
+		args = append(args, org)
+		for _, l := range part {
+			args = append(args, string(l.Kind), l.Value)
+		}
+		if err := scan(multiInsert(`WITH o (org) AS (VALUES (?)), v (kind, value) AS (VALUES `, 2, len(part))+`)
+SELECT v.kind, v.value, l.id FROM o, v JOIN sc_attr_link_values l ON l.org_id = o.org AND l.kind = v.kind AND l.value = v.value`, args); err != nil {
+			return nil, err
+		}
+	}
+	var missing []store.Link
+	for _, l := range links {
+		if _, ok := ids[l]; !ok {
+			missing = append(missing, l)
+		}
+	}
+	for lo := 0; lo < len(missing); lo += linkLookupRows {
+		part := missing[lo:min(lo+linkLookupRows, len(missing))]
+		args := make([]any, 0, 3*len(part))
+		for _, l := range part {
+			args = append(args, org, string(l.Kind), l.Value)
+		}
+		if err := scan(multiInsert(`INSERT INTO sc_attr_link_values (org_id, kind, value) VALUES `, 3, len(part))+` RETURNING kind, value, id`, args); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+// multiInsert is insert followed by rows groups of cols placeholders.
+func multiInsert(insert string, cols, rows int) string {
+	one := "(" + strings.Repeat("?, ", cols-1) + "?)"
+	var b strings.Builder
+	b.Grow(len(insert) + rows*(len(one)+2))
+	b.WriteString(insert)
+	for i := range rows {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(one)
+	}
+	return b.String()
 }
 
 // metaState stores a nil state as an empty blob (the column is NOT NULL).
@@ -404,19 +528,24 @@ const answersEventIndex = `CREATE INDEX IF NOT EXISTS sc_attr_answers_event ON s
 // which drops the random-keyed event index anyway, so it is dropped
 // first: deleting every answer then does not update it row by row. The
 // fill's last write builds it again (or, if the fill never finishes, the
-// next write that is not part of a fill).
+// next write that is not part of a fill). When no other organisation has
+// answers, as in most stores, the tables are emptied without a WHERE,
+// which SQLite does by freeing their pages instead of deleting row by row.
 func (d *DB) ResetAnswers(ctx context.Context, org string) error {
 	return d.write(ctx, "reset answers", func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS sc_attr_answers_event`); err != nil {
 			return err
 		}
-		for _, q := range []string{
-			`DELETE FROM sc_attr_links WHERE org_id = ?`,
-			`DELETE FROM sc_attr_answers WHERE org_id = ?`,
-			`DELETE FROM sc_attr_link_values WHERE org_id = ?`,
-			`DELETE FROM sc_attr_meta WHERE org_id = ?`,
-		} {
-			if _, err := tx.ExecContext(ctx, q, org); err != nil {
+		for _, t := range []string{"sc_attr_links", "sc_attr_answers", "sc_attr_link_values", "sc_attr_meta"} {
+			var others bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+t+` WHERE org_id < ?1) OR EXISTS (SELECT 1 FROM `+t+` WHERE org_id > ?1)`, org).Scan(&others); err != nil {
+				return err
+			}
+			q, args := `DELETE FROM `+t, []any{}
+			if others {
+				q, args = q+` WHERE org_id = ?`, []any{org}
+			}
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
 			}
 		}

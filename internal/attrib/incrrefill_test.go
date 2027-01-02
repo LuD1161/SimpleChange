@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/LuD1161/SimpleChange/internal/sqlitestore"
+	"github.com/LuD1161/SimpleChange/internal/store"
 	"github.com/LuD1161/SimpleChange/internal/timeline"
 )
 
@@ -26,7 +28,7 @@ func setRefill(t *testing.T, minPending int, share float64) {
 func refillStore(t *testing.T) *sqlitestore.DB {
 	t.Helper()
 	d := answerDB(t)
-	scalePart(t, d, "111111111111", 200)
+	scalePart(t, d, "111111111111", 200, 0)
 	var late []timeline.Row
 	for i := range 5 {
 		late = append(late, roleCall(fmt.Sprintf("late-%d", i), 100+i, fmt.Sprintf("ASIAEXAMPLELATE%05d", i)), carolCall(fmt.Sprintf("c-%d", i), 200+i))
@@ -34,7 +36,7 @@ func refillStore(t *testing.T) *sqlitestore.DB {
 	store1(t, d, late)
 	mustUpdate(t, d, UpdateOptions{}, ModeFill)
 
-	scalePart(t, d, "222222222222", 200)
+	scalePart(t, d, "222222222222", 200, 0)
 	var sessions []timeline.Session
 	for i := range 5 {
 		sessions = append(sessions, carolSession(fmt.Sprintf("ls-%d", i), fmt.Sprintf("ASIAEXAMPLELATE%05d", i)))
@@ -58,40 +60,58 @@ func storedOutput(t *testing.T, d *sqlitestore.DB) string {
 }
 
 // A refill stores the answers the incremental path does, and both print
-// what the full engine prints.
+// what the full engine prints: one the new changes alone make a refill
+// (it skips the reopen lookups), and one only the reopened answers push
+// over the share.
 func TestRefillMatchesIncremental(t *testing.T) {
 	setRefill(t, 1<<30, 0.25)
 	inc := refillStore(t)
 	ri := mustUpdate(t, inc, UpdateOptions{}, ModeIncremental)
+	want := storedOutput(t, inc)
+	if n := bytes.Count([]byte(want), []byte("\n")); n != 411 {
+		t.Fatalf("%d events printed, want 411", n)
+	}
+	if ri.ReopenedExisting == 0 || ri.Lookups == 0 {
+		t.Fatalf("the store reopens nothing: %+v", ri)
+	}
+	total := float64(210 + ri.New)
 
+	// New changes alone are a quarter of the store or more.
 	setRefill(t, 1, 0.25)
-	ref := refillStore(t)
+	early := refillStore(t)
 	tel := &IncrTelemetry{}
-	rr := mustUpdate(t, ref, UpdateOptions{Tel: tel}, ModeRefill)
-
-	if rr.New != ri.New || rr.ReopenedExisting != ri.ReopenedExisting || rr.Pending != ri.New+ri.ReopenedExisting {
-		t.Errorf("refill counts %+v, incremental %+v", rr, ri)
-	}
-	if rr.Reopened["K"] == 0 || rr.Reopened["U"] == 0 || rr.Stored != 210 {
-		t.Errorf("refill triggers or stored count: %+v", rr)
-	}
-	if rr.Attributed != 411 {
-		t.Errorf("refill wrote %d answers, want every one (411)", rr.Attributed)
+	re := mustUpdate(t, early, UpdateOptions{Tel: tel}, ModeRefill)
+	if re.New != ri.New || re.Pending != ri.New || re.ReopenedExisting != 0 || re.Lookups != 0 || re.Stored != 210 {
+		t.Errorf("early refill counts %+v, incremental %+v", re, ri)
 	}
 	if got := tel.Snapshot()["runs"].(map[string]uint64)[ModeRefill]; got != 1 {
 		t.Errorf("telemetry runs.refill = %d", got)
 	}
-	a, b := storedOutput(t, inc), storedOutput(t, ref)
-	if a != b {
-		t.Fatalf("refill and incremental answers differ:\nincremental %s\nrefill      %s", a, b)
+
+	// Only with the reopened answers is the share reached.
+	setRefill(t, 1, (float64(ri.New)+float64(ri.ReopenedExisting)/2)/total)
+	late := refillStore(t)
+	rl := mustUpdate(t, late, UpdateOptions{}, ModeRefill)
+	if rl.New != ri.New || rl.ReopenedExisting != ri.ReopenedExisting || rl.Pending != ri.New+ri.ReopenedExisting {
+		t.Errorf("late refill counts %+v, incremental %+v", rl, ri)
 	}
-	if n := bytes.Count([]byte(a), []byte("\n")); n != 411 {
-		t.Fatalf("%d events printed, want 411", n)
+	if rl.Reopened["K"] == 0 || rl.Reopened["U"] == 0 || rl.Stored != 210 {
+		t.Errorf("late refill triggers or stored count: %+v", rl)
+	}
+
+	for name, d := range map[string]*sqlitestore.DB{"early": early, "late": late} {
+		r := map[string]UpdateResult{"early": re, "late": rl}[name]
+		if r.Attributed != 411 {
+			t.Errorf("%s refill wrote %d answers, want every one (411)", name, r.Attributed)
+		}
+		if got := storedOutput(t, d); got != want {
+			t.Fatalf("%s refill and incremental answers differ:\nincremental %s\nrefill      %s", name, want, got)
+		}
+		same(t, d, Config{}, nil)
+		// The answers are current, and the next run adds nothing.
+		mustUpdate(t, d, UpdateOptions{}, ModeCurrent)
 	}
 	same(t, inc, Config{}, nil)
-	same(t, ref, Config{}, nil)
-	// The answers are current, and the next run adds nothing.
-	mustUpdate(t, ref, UpdateOptions{}, ModeCurrent)
 }
 
 // Below either threshold, and on ingest, the run stays incremental.
@@ -113,4 +133,56 @@ func TestRefillThresholds(t *testing.T) {
 			same(t, d, Config{}, nil)
 		})
 	}
+}
+
+// storedBytes is every stored answer of org "o" as the store holds it
+// (key, time and compressed bytes), in event order.
+func storedBytes(t *testing.T, d *sqlitestore.DB) string {
+	t.Helper()
+	var b bytes.Buffer
+	lo := store.AnswerKey{OccurredAt: time.Unix(0, 0).UTC()}
+	hi := store.AnswerKey{OccurredAt: time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if err := d.AnswersBetween(ctx, "o", lo, hi, func(a *store.StoredAnswer) error {
+		fmt.Fprintf(&b, "%s %s %s %x\n", a.OccurredAt.Format(time.RFC3339Nano), a.Key.Tenant, a.Key.EventID, a.Answer)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// A fill worked out on several goroutines, in chunks smaller than a batch
+// so that chunks straddle batches and come back out of order, stores the
+// same bytes as one worked out on one goroutine, links included: the
+// incremental run after each changes the same answers.
+func TestParallelFillMatchesSerial(t *testing.T) {
+	oldWorkers, oldChunk := fillWorkers, fillChunkEvents
+	t.Cleanup(func() { fillWorkers, fillChunkEvents = oldWorkers, oldChunk })
+	setRefill(t, 1<<30, 0.25)
+	run := func(workers, chunk int) (*sqlitestore.DB, UpdateResult) {
+		fillWorkers = func() int { return workers }
+		fillChunkEvents = chunk
+		d := refillStore(t) // filled with these settings, then part B stored
+		return d, mustUpdate(t, d, UpdateOptions{}, ModeIncremental)
+	}
+	one, r1 := run(1, 256)
+	many, r4 := run(4, 7)
+	if r1.Attributed != r4.Attributed || r1.ReopenedExisting != r4.ReopenedExisting || r1.ReopenedExisting == 0 {
+		t.Errorf("incremental after serial fill %+v, after parallel fill %+v", r1, r4)
+	}
+	if a, b := storedBytes(t, one), storedBytes(t, many); a != b {
+		t.Fatalf("stored answers differ:\none worker %s\nfour       %s", a, b)
+	}
+	// And a refill on four workers stores what the incremental path did.
+	setRefill(t, 1, 0.25)
+	fillWorkers, fillChunkEvents = func() int { return 4 }, 5
+	ref := refillStore(t)
+	rr := mustUpdate(t, ref, UpdateOptions{Batch: 50}, ModeRefill)
+	if rr.Workers != 4 {
+		t.Errorf("refill workers %d, want 4", rr.Workers)
+	}
+	if a, b := storedOutput(t, one), storedOutput(t, ref); a != b {
+		t.Fatalf("parallel refill and incremental answers differ:\nincremental %s\nrefill      %s", a, b)
+	}
+	same(t, ref, Config{}, nil)
 }

@@ -387,17 +387,47 @@ simple-change actor list [--all] | simple-change actor revoke --by admin@example
   run, through section 1.
 - **A large catch-up refills.** When a `timeline attribute` run finds at
   least 100,000 answers to work out (new changes and reopened answers) and
-  they are two fifths or more of the store's answers after the run (a
+  they are a fifth or more of the store's answers after the run (a
   `db merge` of a second part, or a long ingest between runs), it rebuilds
   every answer with this fill instead of replacing them one by one (mode
   `refill`, SQLite only: the store must count its answers). The one-by-one
   path looks each event up by key and keeps the random-keyed event index up
   to date per answer; the fill streams events in order and builds that
-  index once. Both store the same answers. Ingest never refills.
-  On a synthetic store (`TestAttrScale`, 500,000 filled changes and
-  500,000 more, UUID event ids) the update took 41 s instead of 55 s; with
-  a third or a quarter of the store pending the one-by-one path was still
-  quicker on that store, which is why the threshold sits at two fifths.
+  index once. Both store the same answers. Ingest never refills. When the
+  new changes alone reach the threshold, the run refills before it looks
+  up the answers that changed sessions reopen (one lookup per key and
+  session ARN of every session stored since the last run). On a synthetic
+  busy day, 2.5 million new sessions made about 5 million such lookups, and
+  the update took 38 s longer than on the same changes without those
+  sessions (80.7 s against 42.6 s); without the lookups it took 16.6 s
+  against 15.4 s.
+- **How the fill spends its time.** One goroutine reads the events in
+  order, several (one per CPU the process may use, at most 8) work the
+  answers out, each with its own engine over one shared session cache, and
+  one commits them, in order, while the next batch is worked out. Working
+  an answer out (session lookups, the rules, JSON and DEFLATE with the
+  org's dictionary) depends only on the event and the store, so the stored
+  bytes are the same whichever goroutine does it
+  (`TestParallelFillMatchesSerial`). A fill commits 20,000 answers at a
+  time (an incremental run 2,000), inserts answers and links with
+  multi-row statements, interns a batch's links in a few statements, and a
+  reset of the only organisation in the store empties the answer tables
+  instead of deleting row by row. Before this, one goroutine did all of it:
+  on a synthetic store (`TestAttrScale`, 500,000 filled changes and 500,000
+  more, UUID event ids, GOMAXPROCS 4) a refill's CPU profile was 40% the
+  store's writes, 18% compressing answers (two thirds of that priming the
+  DEFLATE dictionary again for each answer) and 10% the rules. That
+  refill now takes 15.4 s instead of 42.6 s (3 alternating runs, medians),
+  and the single writer is the limit: about 14 s of it are the store's
+  writes, mostly SQLite B-tree inserts for the answer, its three links
+  and their indexes. On a synthetic busy day (the same changes, plus
+  2,450,000 sessions per part that no change uses: 5 million sessions in
+  all) it takes 16.6 s instead of 80.7 s; reading every answer back, as
+  `timeline attribute` does next, takes about 10 s on either store and
+  either binary. With the refill that much cheaper the threshold moved
+  from two fifths to a fifth: on that store the incremental path costs
+  about five times the fill per answer (a refill 12.8 s against 16.4 s
+  with a quarter of the store pending, 12.2 s against 9.6 s with a sixth).
 - **Until the fill completes**, reads run today's full engine and say so.
 - **Older binaries.** The tables are new and additive. An older binary ignores
   them and runs its full pass; that is safe because session cleanup is

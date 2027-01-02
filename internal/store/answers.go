@@ -149,8 +149,9 @@ type AnswerWrite struct {
 	// table that started empty (ResetAnswers) and a resumed fill skips the
 	// keys already written. A store may use this to skip the delete-before-
 	// insert it would otherwise do per answer, and to defer a scattering
-	// secondary index to one sorted build after the fill. It is only an
-	// optimisation hint: a store may ignore it and stay correct.
+	// secondary index to one sorted build after the fill (the write of the
+	// fill's meta row right after ResetAnswers is marked too). It is only
+	// an optimisation hint: a store may ignore it and stay correct.
 	Fill bool
 	// FillEnd marks the last write of a fill (Fill is also set). A store
 	// that deferred an index for the fill rebuilds it in this write.

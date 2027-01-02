@@ -25,12 +25,18 @@ import (
 //	SIMPLE_CHANGE_ATTR_SCALE_DIR=<directory for the file> (default: the test's temp dir)
 //	SIMPLE_CHANGE_ATTR_SCALE_OUT=<file the JSON result is appended to> (optional)
 //	SIMPLE_CHANGE_ATTR_SCALE_B=<changes in part B> (optional, default: as part A)
+//	SIMPLE_CHANGE_ATTR_SCALE_SESSIONS=<sessions per part no change uses> (optional, default 0)
+//	SIMPLE_CHANGE_ATTR_SCALE_PATH=incremental|refill (optional: never or always refill, to time one path)
+//	SIMPLE_CHANGE_ATTR_SCALE_READ=1 (optional: also time reading every stored answer back, as `timeline attribute` does next)
+//	SIMPLE_CHANGE_ATTR_SCALE_TAG=<label copied into the JSON result> (optional)
 //
 // It stores part A (account 111111111111), fills the answers, stores part
 // B (account 222222222222, the same hours, so the parts interleave in
 // event order) and times the update that follows: part B is half of the
 // store. Each part has one AssumeRole session per ten calls, every call
-// signed by its session's key. Event ids are random-looking UUIDs, as
+// signed by its session's key, and as many more sessions as asked for
+// that no change uses (a busy account issues several sessions per change:
+// most of them only read). Event ids are random-looking UUIDs, as
 // CloudTrail's are, so lookups by event id land on scattered pages. The
 // data is synthetic (invented keys, ids derived from a fixed hash).
 //
@@ -68,6 +74,12 @@ func TestAttrScale(t *testing.T) {
 	defer rm()
 	snap := os.Getenv("SIMPLE_CHANGE_ATTR_SCALE_SNAPSHOT")
 	var buildTook, fillTook time.Duration
+	extra := 0
+	if v := os.Getenv("SIMPLE_CHANGE_ATTR_SCALE_SESSIONS"); v != "" {
+		if extra, err = strconv.Atoi(v); err != nil || extra < 0 {
+			t.Fatalf("SIMPLE_CHANGE_ATTR_SCALE_SESSIONS: %q", v)
+		}
+	}
 	if _, err := os.Stat(snap); snap != "" && err == nil {
 		copyFile(t, snap, path)
 	} else {
@@ -79,13 +91,13 @@ func TestAttrScale(t *testing.T) {
 			t.Fatal(err)
 		}
 		build := time.Now()
-		scalePart(t, d, "111111111111", n)
+		scalePart(t, d, "111111111111", n, extra)
 		fillStart := time.Now()
 		if _, err := Update(ctx, d, d, "o", UpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		fillTook = time.Since(fillStart)
-		scalePart(t, d, "222222222222", nb)
+		scalePart(t, d, "222222222222", nb, extra)
 		buildTook = time.Since(build) - fillTook
 		if err := d.Checkpoint(ctx); err != nil {
 			t.Fatal(err)
@@ -100,12 +112,34 @@ func TestAttrScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	res, err := Update(ctx, d, d, "o", UpdateOptions{})
+	switch os.Getenv("SIMPLE_CHANGE_ATTR_SCALE_PATH") {
+	case "incremental":
+		setRefill(t, 1<<62, refillShare)
+	case "refill":
+		setRefill(t, 1, 0)
+	}
+	var tel Telemetry
+	res, err := Update(ctx, d, d, "o", UpdateOptions{SessionTel: &tel})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ok, why, err := Ready(ctx, d, "o", Config{}); err != nil || !ok {
 		t.Fatalf("not ready after the update: %s %v", why, err)
+	}
+	var readTook time.Duration
+	if os.Getenv("SIMPLE_CHANGE_ATTR_SCALE_READ") == "1" {
+		eng, err := NewForStore(ctx, d, "o", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		readStart, events := time.Now(), 0
+		if err := EachStoredEvent(ctx, d, d, "o", eng, nil, func(*Event) error { events++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		readTook = time.Since(readStart)
+		if events != n+nb {
+			t.Fatalf("read %d events, want %d", events, n+nb)
+		}
 	}
 	out := map[string]any{
 		"changes_part_a":  n,
@@ -120,6 +154,13 @@ func TestAttrScale(t *testing.T) {
 		"update_stored":   res.Stored,
 		"update_s":        res.Duration.Seconds(),
 		"update_per_s":    float64(res.Attributed) / res.Duration.Seconds(),
+		"sessions_extra":  extra,
+		"read_s":          readTook.Seconds(),
+		"update_write_s":  res.Write.Seconds(),
+		"update_workers":  res.Workers,
+		"session_lookups": tel.SessionLookups.Load(),
+		"session_s":       float64(tel.sessionLookupUS.Load()) / 1e6,
+		"tag":             os.Getenv("SIMPLE_CHANGE_ATTR_SCALE_TAG"),
 		"go":              runtime.Version(),
 		"gomaxprocs":      runtime.GOMAXPROCS(0),
 		"numcpu":          runtime.NumCPU(),
@@ -137,8 +178,9 @@ func TestAttrScale(t *testing.T) {
 }
 
 // scalePart stores n calls of one account over six hours, one AssumeRole
-// session per ten calls, in batches of 5,000 events.
-func scalePart(t *testing.T, d *sqlitestore.DB, tenant string, n int) {
+// session per ten calls, and extra sessions no call uses, in batches of
+// 5,000 events.
+func scalePart(t *testing.T, d *sqlitestore.DB, tenant string, n, extra int) {
 	t.Helper()
 	span := 6 * time.Hour
 	var b []store.EventBatch
@@ -169,6 +211,19 @@ func scalePart(t *testing.T, d *sqlitestore.DB, tenant string, n int) {
 			Action: "update", SourceAction: "PutBucketPolicy",
 			Actor: timeline.Actor{Type: "AssumedRole", SourceIdentity: arn, IssuerARN: role, AccessKeyID: key, AssertedIdentity: "s-" + key}}
 		b = append(b, store.EventBatch{Key: r.EventKey(), Rows: []timeline.Row{r}})
+		if len(b) >= 5000 {
+			flush()
+		}
+	}
+	for i := 0; i < extra; i++ {
+		at := t0.Add(time.Duration(int64(span) * int64(i) / int64(extra)))
+		key := fmt.Sprintf("ASIAEXAMPLEX%s%07d", tenant[:1], i)
+		s := timeline.Session{Tenant: tenant, EventID: scaleID("x", tenant, i), Kind: timeline.SessionAssumeRole,
+			AccessKeyID: key, RoleARN: "arn:aws:iam::" + tenant + ":role/reader", SessionName: "r-" + key,
+			SessionARN: "arn:aws:sts::" + tenant + ":assumed-role/reader/r-" + key, IssuedAt: at, Expires: at.Add(time.Hour),
+			Caller: timeline.Actor{Type: "IAMUser", SourceIdentity: carol, AccessKeyID: "AKIAEXAMPLECAROL0001"}}
+		b = append(b, store.EventBatch{Key: timeline.EventKey{Org: "o", Source: timeline.SourceCloudTrail, Tenant: tenant, EventID: s.EventID},
+			SessionsOnly: true, Sessions: []timeline.Session{s}})
 		if len(b) >= 5000 {
 			flush()
 		}
