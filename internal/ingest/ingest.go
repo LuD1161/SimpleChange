@@ -144,6 +144,13 @@ type Run struct {
 	// order the writer reached them. Only the writer goroutine appends to it
 	// (sequential input, or the parallel writeLoop), so it needs no lock.
 	skipped []SkippedInput
+	// pipe times the read phase (telemetry.Pipeline); nil when telemetry is
+	// off. started is when the run began, and storeWait the time the writing
+	// goroutine (sequential reader or parallel writer) waited for the store;
+	// only that goroutine touches it, and it is added to pipe once, at Finish.
+	pipe      *telemetry.Pipeline
+	started   time.Time
+	storeWait time.Duration
 }
 
 // inflight is one ReplaceEvents call running beside the read.
@@ -205,6 +212,11 @@ func New(opt Options) *Run {
 	if opt.Normalizer.Rules != nil {
 		r.ignoredNames = opt.Normalizer.Rules.IgnoredNames()
 		r.readerSkip = skipReadOnly(opt.Normalizer.Rules)
+	}
+	r.started = time.Now()
+	if r.tel != nil {
+		r.pipe = &r.tel.Pipeline
+		r.pipe.Workers.Store(uint64(max(opt.Workers, 1)))
 	}
 	if opt.Workers > 1 {
 		r.par = newParallel(r, opt.Workers)
@@ -841,7 +853,15 @@ func (r *Run) wait() error {
 	if f == nil {
 		return nil
 	}
-	<-f.done
+	select {
+	case <-f.done:
+	default:
+		// Timed only when the store is still busy, so a batch that is
+		// already written costs no clock read.
+		t := time.Now()
+		<-f.done
+		r.storeWait += time.Since(t)
+	}
 	r.inflight = nil
 	if f.merge {
 		if r.tel != nil {
@@ -970,6 +990,11 @@ func (r *Run) Finish(ctx context.Context) error {
 	}
 	if err := r.flush(ctx); err != nil {
 		return err
+	}
+	if p := r.pipe; p != nil {
+		p.AddDur(&p.ReadUS, time.Since(r.started))
+		p.AddDur(&p.StoreWaitUS, r.storeWait)
+		r.storeWait = 0
 	}
 	if err := r.mergeSessions(ctx); err != nil {
 		return err

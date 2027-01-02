@@ -94,6 +94,15 @@ Each line records its inputs so the numbers can be regenerated: `run.run_id`, `r
 | `redaction` | `off` on an ingest or store-mode backfill run that stored values unredacted, secrets included (`--no-redact` or config `redaction.disabled`). Absent when values were redacted. |
 | `error` | Why the command failed, when it did; the counters then cover what was read before the failure. Absent on success. |
 | `not_applicable` | Counters this run cannot measure (backfill pages and throttling waits need the LookupEvents backfill, not built yet). |
+| `ingest_pipeline.workers` | Ingest: files parsed at once (`--workers`); 1 when the run read sequentially. |
+| `ingest_pipeline.files` | File inputs parsed on the workers; 0 when the run read sequentially. |
+| `ingest_pipeline.read_us` | Wall time from the start of the run until every input was written to the store, in microseconds; coverage claims, the session cleanup and the stored answers come after it. |
+| `ingest_pipeline.parse_us` | Time the workers spent opening, decompressing and parsing files, summed over files, without handoff_wait_us. Divided by read_us it is the average number of busy workers. |
+| `ingest_pipeline.handoff_wait_us` | Time the workers were blocked handing parsed events to the single store writer: the writer writes files in input order, so a worker ahead of it waits. High when one large file holds up the files after it. |
+| `ingest_pipeline.worker_idle_us` | Time the workers waited with no file to parse. |
+| `ingest_pipeline.window_wait_us` | Time the input listing waited because as many files as allowed were parsed or being parsed but not yet written. |
+| `ingest_pipeline.writer_wait_us` | Time the store writer waited for the file it writes next to hand it events: the writer is idle, so parsing that file is the limit. |
+| `ingest_pipeline.store_wait_us` | Time the writer (or, with one worker, the reader) waited for a store batch to commit: the store is the limit. |
 | `store.batches` | Write batches (ReplaceEvents calls) ingest made; each is one transaction on postgres. |
 | `store.batch_rows` | Rows those batches carried. |
 | `store.batch_latency_us_histogram.<le>` | Batches by time to apply and commit, in the power-of-two microsecond buckets serve uses (lt_1, lt_2, ... ge_67108864). |

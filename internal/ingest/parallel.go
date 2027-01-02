@@ -96,6 +96,10 @@ type parallel struct {
 	wg   sync.WaitGroup // parse workers
 	seq  int            // next input index; only submit touches it
 
+	// windowWait is the time submit blocked on sem; only submit touches it,
+	// and finish adds it to the run's pipeline telemetry.
+	windowWait time.Duration
+
 	mu       sync.Mutex // guards jobs, closed and firstErr; cond waits on it
 	cond     *sync.Cond
 	jobs     []*fileJob // appended by submit, in seq order
@@ -139,7 +143,13 @@ func (p *parallel) setErr(err error) {
 // be counted at a higher worker count only (read-ahead), and nothing of them
 // is ever stored anyway.
 func (p *parallel) submit(ctx context.Context, in source.Input) error {
-	p.sem <- struct{}{}
+	select {
+	case p.sem <- struct{}{}:
+	default:
+		t := time.Now()
+		p.sem <- struct{}{}
+		p.windowWait += time.Since(t)
+	}
 	j := &fileJob{seq: p.seq, ctx: ctx, ch: make(chan chunkMsg, chunkQueue)}
 	p.seq++
 	p.mu.Lock()
@@ -172,6 +182,9 @@ func (p *parallel) finish(context.Context) error {
 	p.mu.Unlock()
 	p.wg.Wait()
 	<-p.done
+	if pipe := p.r.pipe; pipe != nil {
+		pipe.AddDur(&pipe.WindowWaitUS, p.windowWait)
+	}
 	return p.err()
 }
 
@@ -183,10 +196,20 @@ func (p *parallel) finish(context.Context) error {
 func (p *parallel) writeLoop() {
 	defer close(p.done)
 	failed := false
+	var idle time.Duration // writer waiting for a job to be submitted
+	defer func() {
+		if pipe := p.r.pipe; pipe != nil {
+			pipe.AddDur(&pipe.WriterWaitUS, idle)
+		}
+	}()
 	for idx := 0; ; idx++ {
 		p.mu.Lock()
-		for idx >= len(p.jobs) && !p.closed {
-			p.cond.Wait()
+		if idx >= len(p.jobs) && !p.closed {
+			t := time.Now()
+			for idx >= len(p.jobs) && !p.closed {
+				p.cond.Wait()
+			}
+			idle += time.Since(t)
 		}
 		if idx >= len(p.jobs) {
 			p.mu.Unlock()
@@ -232,7 +255,25 @@ func (p *parallel) writeJob(j *fileJob, skip bool) error {
 	r := p.r
 	storeErr := false
 	var jobErr error
-	for msg := range j.ch {
+	var waited time.Duration // writer waiting for this file's next chunk
+	defer func() {
+		if pipe := r.pipe; pipe != nil {
+			pipe.AddDur(&pipe.WriterWaitUS, waited)
+		}
+	}()
+	for {
+		var msg chunkMsg
+		var ok bool
+		select {
+		case msg, ok = <-j.ch:
+		default:
+			t := time.Now()
+			msg, ok = <-j.ch
+			waited += time.Since(t)
+		}
+		if !ok {
+			break
+		}
 		if !skip && !storeErr && len(msg.events) > 0 {
 			if err := p.writeEvents(j.ctx, msg.events); err != nil {
 				storeErr = true
@@ -303,6 +344,8 @@ func (p *parallel) writeJob(j *fileJob, skip bool) error {
 // to the writer.
 type fileParser struct {
 	r         *Run
+	started   time.Time     // when the worker began the file
+	blocked   time.Duration // time blocked handing chunks to the writer
 	ch        chan<- chunkMsg
 	nf        *normalize.Normalizer
 	tel       *telemetry.Ingest
@@ -320,7 +363,7 @@ type fileParser struct {
 // message carrying the file's metadata and read error. Open, decode and read
 // errors are classified by readFault, exactly as the sequential path does.
 func (r *Run) parseInput(ctx context.Context, in source.Input, ch chan<- chunkMsg) {
-	w := &fileParser{r: r, ch: ch, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{},
+	w := &fileParser{r: r, started: time.Now(), ch: ch, spans: map[timeline.Stream][2]time.Time{}, times: map[string]*seconds{},
 		chunkSize: min(r.opt.BatchSize, chunkEvents)}
 	nf := r.opt.Normalizer
 	if r.tel != nil {
@@ -414,8 +457,22 @@ func (w *fileParser) send() {
 	if len(w.events) == 0 {
 		return
 	}
-	w.ch <- chunkMsg{events: w.events}
+	w.put(chunkMsg{events: w.events})
 	w.events = nil
+}
+
+// put hands one message to the writer, timing the wait only when the
+// file's queue is full (the writer has not reached the file yet, or is still
+// writing what it was handed).
+func (w *fileParser) put(msg chunkMsg) {
+	select {
+	case w.ch <- msg:
+		return
+	default:
+	}
+	t := time.Now()
+	w.ch <- msg
+	w.blocked += time.Since(t)
 }
 
 // finish sends the final chunk with any remaining events and the file's
@@ -423,5 +480,12 @@ func (w *fileParser) send() {
 func (w *fileParser) finish(err error) {
 	msg := chunkMsg{events: w.events, final: true, spans: w.spans, times: w.times, bad: w.bad, tel: w.tel, err: err}
 	w.events = nil
-	w.ch <- msg
+	w.put(msg)
+	// After the final message, but before parseInput returns and the worker
+	// is counted done, so Finish sees these additions.
+	if p := w.r.pipe; p != nil {
+		p.Files.Add(1)
+		p.AddDur(&p.ParseUS, time.Since(w.started)-w.blocked)
+		p.AddDur(&p.HandoffWaitUS, w.blocked)
+	}
 }

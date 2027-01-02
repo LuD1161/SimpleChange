@@ -126,6 +126,9 @@ type Ingest struct {
 	// claims no coverage.
 	FilesSkipped  atomic.Uint64
 	firstRowNanos atomic.Int64 // time from run start to the first stored row
+	// Pipeline times the read phase of a file ingest (ingest.Run). It is not
+	// folded in by Merge: only the run's own Ingest carries it.
+	Pipeline Pipeline
 
 	evidence [numEvidence]atomic.Uint64
 	lag      [lagBuckets]atomic.Uint64
@@ -420,6 +423,9 @@ type Summary struct {
 	Shares            map[string]any    `json:"shares"`
 	FirstRowMS        *float64          `json:"time_to_first_row_ms,omitempty"`
 	NotApplicable     []string          `json:"not_applicable,omitempty"`
+	// Pipeline times the read phase of an ingest (PipelineFields). Its
+	// values are timings, so unlike Ingest they vary from run to run.
+	Pipeline map[string]uint64 `json:"ingest_pipeline,omitempty"`
 	// Attribution holds the attribution counters of a command that
 	// attributes (documented with the attrib package's fields).
 	Attribution map[string]map[string]uint64 `json:"attribution,omitempty"`
@@ -568,6 +574,7 @@ func Summarize(run Run, end time.Time, source, mode, normVersion string, ing *In
 			"sessions_recorded": ing.SessionsRecorded.Load(), "files_skipped": ing.FilesSkipped.Load(), "session_merges": ing.SessionMerges.Load(),
 			"session_merge_us_sum": ing.SessionMergeUS.Load(),
 		}
+		s.Pipeline = ing.Pipeline.Snapshot()
 		s.Evidence = map[string]uint64{}
 		for i, n := range EvidenceNames {
 			s.Evidence[n] = ing.evidence[i].Load()
